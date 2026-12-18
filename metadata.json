@@ -1,0 +1,6 @@
+{
+  "name": "CoachBot IL - ניהול בוט AI לוואטסאפ לעסקי אימונים",
+  "description": "מערכת Full-Stack לניהול בוט AI אוטומטי לוואטסאפ עבור עסקים ומאמני כושר, כולל חיבור WhatsApp Web אמיתי, ניהול שיחות והשתלטות ידנית.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
