@@ -29,19 +29,19 @@ cd C:\nolimits-bot\app
 npm ci
 ```
 
-## 4. הגדרה אוטומטית של קובץ `.env` (פקודה אחת, לעולם לא עולה ל-GitHub)
+## 4. הגדרה או תיקון אוטומטי ובטוח של קובץ `.env` (פקודה אחת)
 מתוך `C:\nolimits-bot\app` הרץ ב-PowerShell:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-production.ps1
 ```
-הסקריפט מבצע אוטומטית:
+הסקריפט יוצר קובץ `.env` חדש אם אינו קיים, **או מתקן בבטחה קובץ `.env` קיים** בלי לדרוס סודות או מפתחות API תקינים:
 - מוודא ש-`.env` מוחרג ב-`.gitignore` ויוצר את התיקיות `C:\nolimits-bot\data`, `C:\nolimits-bot\data\backups` ו-`logs` (בלי למחוק נתונים קיימים).
-- יוצר קובץ `.env` עם `NODE_ENV=production`, `PORT=3000`, `DATA_DIR=C:/nolimits-bot/data`, `WHATSAPP_AUTO_START=true`, `WHATSAPP_ALLOW_MANUAL_CONNECT=false`.
-- מייצר אוטומטית מפתחות הצפנה אקראיים וחזקים (32 בייט hex) ל-`SESSION_SECRET` ו-`WA_CREDENTIALS_KEY`.
-- מבקש הזנה חד-פעמית ונסתרת (ללא תצוגה על המסך) של `GEMINI_API_KEY` — ניתן גם ללחוץ Enter ולהוסיף מאוחר יותר.
-- משאיר `APP_URL`, `ADMIN_PASSCODE`, `ARBOX_API_KEY` והתראות Webhook ריקים (לא ממציא ערכים).
-- **לא דורס** קובץ `.env` קיים, מגביל הרשאות NTFS לקובץ, ומציג סיכום תקינות ללא חשיפת סודות.
-- לבדיקת תקינות בלבד ללא יצירה/שינוי: `powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-production.ps1 -CheckOnly`
+- משלים הגדרות חסרות או לא תקינות: `NODE_ENV=production`, `PORT=3000`, `DATA_DIR=C:/nolimits-bot/data` (אם ריק), `WHATSAPP_AUTO_START=true` (גם אם היה `false`), `WHATSAPP_ALLOW_MANUAL_CONNECT=false`.
+- מייצר מפתח אקראי חזק (64 תווי hex) עבור `SESSION_SECRET` רק אם חסר או ריק.
+- עבור `WA_CREDENTIALS_KEY` (רק אם חסר או ריק): בודק תחילה קריאה-בלבד אם קיימים נתונים מוצפנים (`enc:v1:`) ב-`trainer_bot.db` או `wa_auth.db`. אם קיימים נתונים מוצפנים או שלא ניתן לסרוק מסד קיים (למשל לפני `npm ci`) — **לא יוצר מפתח חדש** ומציג אזהרה ברורה.
+- מבקש הזנה חד-פעמית ונסתרת (ללא תצוגה על המסך) של `GEMINI_API_KEY` **רק אם חסר/ריק** — ניתן ללחוץ Enter ולדלג.
+- שומר ב-UTF-8 ללא BOM (כתיבה אטומית), מגביל הרשאות NTFS, ומציג סיכום תקינות ללא חשיפת סודות.
+- לבדיקת תקינות בלבד ללא שינוי קובץ: `powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-production.ps1 -CheckOnly`
 
 ## 5. בנייה והפעלה ראשונה עם PM2
 ```powershell
