@@ -29,21 +29,19 @@ cd C:\nolimits-bot\app
 npm ci
 ```
 
-## 4. יצירת קובץ `.env` (לעולם לא עולה ל-GitHub)
+## 4. הגדרה אוטומטית של קובץ `.env` (פקודה אחת, לעולם לא עולה ל-GitHub)
+מתוך `C:\nolimits-bot\app` הרץ ב-PowerShell:
 ```powershell
-Copy-Item .env.example .env
-notepad .env
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-production.ps1
 ```
-הגדר בתוך `.env`:
-- `NODE_ENV="production"`
-- `PORT="3000"`
-- `DATA_DIR="C:\nolimits-bot\data"`
-- `WHATSAPP_AUTO_START="true"` *(רק במחשב הייצור הראשי!)*
-- `WHATSAPP_ALLOW_MANUAL_CONNECT="false"` *(כאשר `AUTO_START=true`, חיבור ידני מאושר אוטומטית במערכת הניהול)*
-- `GEMINI_API_KEY="..."`
-- `ADMIN_PASSCODE="..."`
-- `SESSION_SECRET="..."` *(ליצירת מפתח אקראי ב-PowerShell: `[Convert]::ToHexString((1..32 | ForEach-Object { Get-Random -Max 256 }))`)*
-- אופציונלי: `WA_CREDENTIALS_KEY="..."`, `ARBOX_API_KEY="..."`, `ALERT_WEBHOOK_ENABLED="true"` + `ALERT_WEBHOOK_URL="https://..."`.
+הסקריפט מבצע אוטומטית:
+- מוודא ש-`.env` מוחרג ב-`.gitignore` ויוצר את התיקיות `C:\nolimits-bot\data`, `C:\nolimits-bot\data\backups` ו-`logs` (בלי למחוק נתונים קיימים).
+- יוצר קובץ `.env` עם `NODE_ENV=production`, `PORT=3000`, `DATA_DIR=C:/nolimits-bot/data`, `WHATSAPP_AUTO_START=true`, `WHATSAPP_ALLOW_MANUAL_CONNECT=false`.
+- מייצר אוטומטית מפתחות הצפנה אקראיים וחזקים (32 בייט hex) ל-`SESSION_SECRET` ו-`WA_CREDENTIALS_KEY`.
+- מבקש הזנה חד-פעמית ונסתרת (ללא תצוגה על המסך) של `GEMINI_API_KEY` — ניתן גם ללחוץ Enter ולהוסיף מאוחר יותר.
+- משאיר `APP_URL`, `ADMIN_PASSCODE`, `ARBOX_API_KEY` והתראות Webhook ריקים (לא ממציא ערכים).
+- **לא דורס** קובץ `.env` קיים, מגביל הרשאות NTFS לקובץ, ומציג סיכום תקינות ללא חשיפת סודות.
+- לבדיקת תקינות בלבד ללא יצירה/שינוי: `powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-production.ps1 -CheckOnly`
 
 ## 5. בנייה והפעלה ראשונה עם PM2
 ```powershell
