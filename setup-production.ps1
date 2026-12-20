@@ -64,16 +64,24 @@ function Read-DotEnvLines {
   param([Parameter(Mandatory = $true)][string]$Path)
   if (-not (Test-Path -LiteralPath $Path)) { return @() }
   $lines = [System.IO.File]::ReadAllLines($Path, [System.Text.Encoding]::UTF8)
-  if ($lines.Count -gt 0) {
+  if ($null -eq $lines) { return @() }
+  if ($lines.Count -gt 0 -and $null -ne $lines[0]) {
     $lines[0] = $lines[0].TrimStart([char]0xFEFF)
   }
   return @($lines)
 }
 
 function Parse-DotEnvMapFromLines {
-  param([string[]]$Lines)
+  param(
+    [AllowNull()]
+    [AllowEmptyCollection()]
+    [AllowEmptyString()]
+    [string[]]$Lines = @()
+  )
   $map = @{}
+  if ($null -eq $Lines) { return $map }
   foreach ($rawLine in $Lines) {
+    if ($null -eq $rawLine) { continue }
     $line = $rawLine.TrimStart([char]0xFEFF).Trim()
     if (-not $line -or $line.StartsWith('#')) { continue }
     $idx = $line.IndexOf('=')
@@ -92,13 +100,17 @@ function Parse-DotEnvMapFromLines {
 
 function Set-DotEnvKeyInLines {
   param(
-    [Parameter(Mandatory = $true)][System.Collections.Generic.List[string]]$Lines,
+    [Parameter(Mandatory = $true)]
+    [AllowEmptyCollection()]
+    [AllowEmptyString()]
+    [System.Collections.Generic.List[string]]$Lines,
     [Parameter(Mandatory = $true)][string]$Key,
     [Parameter(Mandatory = $true)][string]$FormattedLine
   )
   $pattern = "^\s*(?:export\s+)?$([regex]::Escape($Key))\s*="
   $updated = $false
   for ($i = 0; $i -lt $Lines.Count; $i++) {
+    if ($null -eq $Lines[$i]) { continue }
     if ($Lines[$i] -match $pattern) {
       if (-not $updated) {
         $Lines[$i] = $FormattedLine
@@ -163,8 +175,12 @@ function Set-RestrictedFileAcl {
 function Write-EnvFileAtomically {
   param(
     [Parameter(Mandatory = $true)][string]$TargetPath,
-    [Parameter(Mandatory = $true)][string[]]$Lines
+    [Parameter(Mandatory = $true)]
+    [AllowEmptyCollection()]
+    [AllowEmptyString()]
+    [string[]]$Lines
   )
+  if ($null -eq $Lines) { $Lines = @() }
   $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
   $content = ($Lines -join "`r`n") + "`r`n"
   $tmpPath = "$TargetPath.tmp.$([System.Diagnostics.Process]::GetCurrentProcess().Id)"
@@ -396,10 +412,13 @@ if ($CheckOnly) {
   Write-Host '[REPAIR] Existing .env detected — checking for missing/unsafe production settings without overwriting valid secrets...' -ForegroundColor Cyan
 
   $lineList = New-Object 'System.Collections.Generic.List[string]'
-  foreach ($l in (Read-DotEnvLines -Path $EnvPath)) {
-    $lineList.Add($l)
+  [string[]]$existingLines = @(Read-DotEnvLines -Path $EnvPath)
+  foreach ($l in $existingLines) {
+    if ($null -ne $l) {
+      $lineList.Add([string]$l)
+    }
   }
-  $currentMap = Parse-DotEnvMapFromLines -Lines $lineList.ToArray()
+  $currentMap = Parse-DotEnvMapFromLines -Lines ([string[]]$lineList.ToArray())
   $changes = New-Object 'System.Collections.Generic.List[string]'
 
   # Determine effective DATA_DIR first so DB encryption check targets the right directory
@@ -503,7 +522,7 @@ if ($CheckOnly) {
   }
 
   if ($changes.Count -gt 0) {
-    Write-EnvFileAtomically -TargetPath $EnvPath -Lines $lineList.ToArray()
+    Write-EnvFileAtomically -TargetPath $EnvPath -Lines ([string[]]$lineList.ToArray())
     $aclRestricted = Set-RestrictedFileAcl -Path $EnvPath
     Write-Host ''
     Write-Host '[UPDATED] Safely repaired .env (UTF-8 without BOM) with the following changes:' -ForegroundColor Green
@@ -526,7 +545,7 @@ if ($CheckOnly) {
 Write-Host ''
 Write-Host '=== Validation Summary (secret values are hidden) ===' -ForegroundColor Cyan
 
-$envLinesFinal = Read-DotEnvLines -Path $EnvPath
+[string[]]$envLinesFinal = @(Read-DotEnvLines -Path $EnvPath)
 $envMap = Parse-DotEnvMapFromLines -Lines $envLinesFinal
 $hasErrors = $false
 
