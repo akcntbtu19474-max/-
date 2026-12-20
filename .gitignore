@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+dist-server/
 coverage/
 .DS_Store
 *.log
@@ -10,3 +11,7 @@ data/
 *.db
 *.db-shm
 *.db-wal
+logs/
+wa_instance.lock
+.clean_shutdown
+

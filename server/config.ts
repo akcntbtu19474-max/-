@@ -3,8 +3,84 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const PORT = Number(process.env.PORT) || 3000;
-export const DATA_DIR = path.resolve(process.cwd(), 'data');
+
+const rawDataDir = process.env.DATA_DIR?.trim();
+export const DATA_DIR = rawDataDir ? path.resolve(rawDataDir) : path.resolve(process.cwd(), 'data');
+export const DATA_DIR_IS_EXTERNAL = Boolean(rawDataDir);
 export const DB_PATH = path.join(DATA_DIR, 'trainer_bot.db');
+export const WA_AUTH_DB_PATH = path.join(DATA_DIR, 'wa_auth.db');
+export const DEFAULT_HANDOFF_ALERT_PHONE = '0502792572';
+export const DEFAULT_HANDOFF_ALERT_PHONES: readonly string[] = [
+  '0502792572',
+  '+972543936319',
+];
+
+function parseEnvBoolean(value: string | undefined): boolean | null {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized === 'true' || normalized === '1' || normalized === 'yes') return true;
+  if (normalized === 'false' || normalized === '0' || normalized === 'no') return false;
+  return null;
+}
+
+/**
+ * Safe default: FALSE unless explicitly set to WHATSAPP_AUTO_START=true.
+ * Prevents dev/preview environments (like AI Studio) from opening a competing live WhatsApp session.
+ */
+export function isWhatsAppAutoStartEnabled(): boolean {
+  return parseEnvBoolean(process.env.WHATSAPP_AUTO_START) === true;
+}
+
+/**
+ * Manual connect / QR pairing is permitted ONLY when WHATSAPP_AUTO_START=true (primary runtime)
+ * OR WHATSAPP_ALLOW_MANUAL_CONNECT=true is explicitly set.
+ */
+export function isWhatsAppManualConnectAllowed(): boolean {
+  if (isWhatsAppAutoStartEnabled()) return true;
+  return parseEnvBoolean(process.env.WHATSAPP_ALLOW_MANUAL_CONNECT) === true;
+}
+
+export function isExternalAlertWebhookEnabled(): boolean {
+  return (
+    parseEnvBoolean(process.env.ALERT_WEBHOOK_ENABLED) === true &&
+    Boolean(process.env.ALERT_WEBHOOK_URL?.trim())
+  );
+}
+
+export const ARBOX_ALLOWED_HOST = 'arboxserver.arboxapp.com';
+export const ARBOX_DEFAULT_BASE_URL = `https://${ARBOX_ALLOWED_HOST}/api/public/v3`;
+
+export function getArboxEnvConfig(): {
+  apiKey: string | null;
+  baseUrl: string;
+  locationId: string | null;
+  syncIntervalMinutes: number;
+} {
+  const rawKey = process.env.ARBOX_API_KEY?.trim() || null;
+  const rawUrl = process.env.ARBOX_BASE_URL?.trim() || ARBOX_DEFAULT_BASE_URL;
+  let baseUrl = ARBOX_DEFAULT_BASE_URL;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'https:' && parsed.hostname === ARBOX_ALLOWED_HOST) {
+      baseUrl = parsed.toString().replace(/\/+$/, '');
+    }
+  } catch {
+    baseUrl = ARBOX_DEFAULT_BASE_URL;
+  }
+  const rawLocation = process.env.ARBOX_LOCATION_ID?.trim() || null;
+  const rawInterval = Number(process.env.ARBOX_SYNC_INTERVAL_MINUTES);
+  const syncIntervalMinutes =
+    Number.isFinite(rawInterval) && rawInterval >= 1 && rawInterval <= 60
+      ? Math.round(rawInterval)
+      : 5;
+
+  return {
+    apiKey: rawKey,
+    baseUrl,
+    locationId: rawLocation,
+    syncIntervalMinutes,
+  };
+}
 
 export function ensureDataDirectory(): void {
   if (!fs.existsSync(DATA_DIR)) {

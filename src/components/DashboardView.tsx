@@ -12,7 +12,9 @@ import {
 import type { DashboardSummary } from '../../shared/types.ts';
 import {
   formatDateTime,
+  formatUptime,
   getCategoryLabel,
+  getWhatsAppStatusColorClass,
   getWhatsAppStatusLabel,
 } from '../lib/formatters.ts';
 import type { NavSection } from './Sidebar.tsx';
@@ -23,7 +25,7 @@ interface DashboardViewProps {
   error: string | null;
   togglingBot: boolean;
   onToggleBot: (nextActive: boolean) => void;
-  onNavigate: (section: NavSection, conversationId?: string) => void;
+  onNavigate: (section: NavSection | 'whatsapp' | 'blocked' | 'logs', conversationId?: string) => void;
 }
 
 export function DashboardView({
@@ -68,7 +70,6 @@ export function DashboardView({
   if (!summary) return null;
 
   const waConnected = summary.whatsapp.status === 'connected';
-  const waError = summary.whatsapp.status === 'error';
 
   return (
     <div className="space-y-6">
@@ -108,13 +109,9 @@ export function DashboardView({
           </div>
           <div className="flex items-center justify-between gap-2">
             <span
-              className={`font-display text-base font-bold truncate ${
-                waConnected
-                  ? 'text-emerald-700'
-                  : waError
-                    ? 'text-red-600'
-                    : 'text-slate-900'
-              }`}
+              className={`font-display text-base font-bold truncate ${getWhatsAppStatusColorClass(
+                summary.whatsapp.status
+              )}`}
             >
               {getWhatsAppStatusLabel(summary.whatsapp.status)}
             </span>
@@ -175,12 +172,26 @@ export function DashboardView({
             </span>
           </div>
         </div>
-        <div className="flex items-center gap-4 text-xs text-slate-500 tabular-nums">
+        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 tabular-nums">
           <span>שם הבוט: {summary.botName || 'לא הוגדר'}</span>
           <span aria-hidden="true">·</span>
-          <span>שיחות בהשתלטות ידנית: {summary.metrics.manualTakeoverCount}</span>
+          <span>שיחות בטיפול אנושי: {summary.metrics.manualTakeoverCount}</span>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => onNavigate('blocked')}
+            className="hover:text-teal-700 hover:underline cursor-pointer"
+          >
+            מספרים חסומים לבוט: {summary.metrics.blockedNumbersCount}
+          </button>
           <span aria-hidden="true">·</span>
           <span>שגיאות מתועדות: {summary.metrics.errorCount}</span>
+          <span aria-hidden="true">·</span>
+          <span>ניתוקים (24 ש׳): {summary.whatsapp.disconnectsLast24h}</span>
+          <span aria-hidden="true">·</span>
+          <span>ניסיונות חיבור חוזר: {summary.whatsapp.reconnectAttempts}</span>
+          <span aria-hidden="true">·</span>
+          <span>זמן פעילות שרת: {formatUptime(summary.whatsapp.uptimeSeconds)}</span>
         </div>
       </div>
 
@@ -246,10 +257,18 @@ export function DashboardView({
                       </span>
                       <span
                         className={`text-xs font-medium ${
-                          conv.manualTakeover ? 'text-amber-700' : 'text-teal-700'
+                          conv.isBlocked
+                            ? 'text-red-700'
+                            : conv.manualTakeover
+                              ? 'text-amber-700'
+                              : 'text-teal-700'
                         }`}
                       >
-                        {conv.manualTakeover ? 'השתלטות ידנית' : 'מענה אוטומטי'}
+                        {conv.isBlocked
+                          ? 'חסום לבוט (טיפול אנושי)'
+                          : conv.manualTakeover
+                            ? 'טיפול אנושי'
+                            : 'מענה אוטומטי'}
                       </span>
                     </div>
                     <p className="text-xs text-slate-600 truncate">

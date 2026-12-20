@@ -1,17 +1,41 @@
 import { Router, type Request, type Response } from 'express';
-import { isGeminiConfigured } from './config.ts';
 import {
+  claimInitialAdminPasscode,
+  createRateLimiter,
+  isAdminSetupRequired,
+  issueAdminToken,
+  requireAdminAuth,
+  verifyAdminPasscode,
+  verifyAdminToken,
+} from './auth.ts';
+import { arboxService } from './arboxService.ts';
+import { studioRouter } from './studioRoutes.ts';
+import {
+  isGeminiConfigured,
+  isWhatsAppAutoStartEnabled,
+  isWhatsAppManualConnectAllowed,
+} from './config.ts';
+import { isExternalWebhookConfigured } from './externalAlert.ts';
+import {
+  addBlockedNumber,
   getBotSettings,
   getConversationById,
   getDashboardMetrics,
   getMessagesForConversation,
   listActivityLogs,
+  listArboxBookingRequests,
+  listArboxSessions,
+  listBlockedNumbers,
   listConversations,
+  listHandoffAlerts,
   logActivity,
+  removeBlockedNumber,
   setConversationManualTakeover,
+  updateBlockedNumberNote,
   updateBotSettings,
 } from './db.ts';
 import { eventBus } from './eventBus.ts';
+import { formatInternationalPhoneE164, parsePhoneListE164 } from './phone.ts';
 import { whatsappManager } from './whatsappService.ts';
 import type { ActivityCategory, DashboardSummary } from '../shared/types.ts';
 
@@ -24,6 +48,118 @@ function asBoundedString(value: unknown, maxLength: number): string {
   return value.trim().slice(0, maxLength);
 }
 
+// --- Public Authentication Routes ---
+
+apiRouter.get('/auth/status', (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  res.json({
+    authenticated: verifyAdminToken(token),
+    setupRequired: isAdminSetupRequired(),
+    envConfigured: Boolean(process.env.ADMIN_PASSCODE?.trim()),
+  });
+});
+
+const authRateLimit = createRateLimiter({
+  windowMs: 15 * 60_000,
+  maxRequests: 25,
+  message: 'יותר מדי ניסיונות התחברות. המתן מספר דקות ונסה שוב.',
+});
+
+apiRouter.post('/auth/setup', authRateLimit, (req: Request, res: Response) => {
+  if (!isAdminSetupRequired()) {
+    res.status(409).json({ error: 'סיסמת המנהל כבר הוגדרה במערכת.' });
+    return;
+  }
+
+  const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+  if (passcode.length < 4 || passcode.length > 100) {
+    res.status(400).json({ error: 'סיסמת המנהל חייבת להכיל לפחות 4 תווים.' });
+    return;
+  }
+
+  const claimed = claimInitialAdminPasscode(passcode);
+  if (!claimed) {
+    res.status(409).json({ error: 'סיסמת המנהל כבר הוגדרה במערכת.' });
+    return;
+  }
+
+  const token = issueAdminToken();
+  logActivity({
+    category: 'bot_action',
+    level: 'info',
+    title: 'הוגדרה סיסמת מנהל ראשונית למערכת',
+    details: null,
+  });
+
+  res.status(201).json({ token });
+});
+
+apiRouter.post('/auth/login', authRateLimit, (req: Request, res: Response) => {
+  if (isAdminSetupRequired()) {
+    res.status(409).json({ error: 'יש להגדיר סיסמת מנהל ראשונית תחילה.' });
+    return;
+  }
+
+  const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+  if (!passcode || !verifyAdminPasscode(passcode)) {
+    res.status(401).json({ error: 'סיסמת מנהל שגויה.' });
+    return;
+  }
+
+  const token = issueAdminToken();
+  res.json({ token });
+});
+
+apiRouter.get('/health/live', (_req: Request, res: Response) => {
+  const wa = whatsappManager.getState();
+  const waConnected = wa.status === 'connected' && wa.isSocketOpen;
+  res.json({
+    ok: true,
+    serverActive: true,
+    whatsappStatus: wa.status,
+    isSocketOpen: wa.isSocketOpen,
+    uptimeSeconds: wa.uptimeSeconds,
+    checkedAt: new Date().toISOString(),
+    server: {
+      active: true,
+      uptimeSeconds: wa.uptimeSeconds,
+    },
+    whatsapp: {
+      status: wa.status,
+      connected: waConnected,
+      socketOpen: wa.isSocketOpen,
+      autoStartEnabled: isWhatsAppAutoStartEnabled(),
+      manualConnectAllowed: isWhatsAppManualConnectAllowed(),
+      hasSavedSession: wa.hasSavedSession,
+    },
+    externalAlertsConfigured: isExternalWebhookConfigured(),
+  });
+});
+
+apiRouter.get('/health/whatsapp', (_req: Request, res: Response) => {
+  const wa = whatsappManager.getState();
+  const waConnected = wa.status === 'connected' && wa.isSocketOpen;
+  res.status(waConnected ? 200 : 503).json({
+    ok: waConnected,
+    serverActive: true,
+    whatsappConnected: waConnected,
+    whatsappStatus: wa.status,
+    isSocketOpen: wa.isSocketOpen,
+    checkedAt: new Date().toISOString(),
+  });
+});
+
+// --- Protected Admin Routes ---
+
+apiRouter.use(requireAdminAuth);
+
+apiRouter.use('/', studioRouter);
+
+apiRouter.get('/health', (_req: Request, res: Response) => {
+  res.json(whatsappManager.getHealthSnapshot());
+});
+
 apiRouter.get('/dashboard', (_req: Request, res: Response) => {
   const settings = getBotSettings();
   const metrics = getDashboardMetrics();
@@ -35,6 +171,7 @@ apiRouter.get('/dashboard', (_req: Request, res: Response) => {
     botName: settings.botName,
     whatsapp: whatsappManager.getState(),
     geminiConfigured: isGeminiConfigured(),
+    health: whatsappManager.getHealthSnapshot(),
     metrics,
     recentLogs,
     recentConversations,
@@ -54,7 +191,9 @@ apiRouter.post('/whatsapp/connect', async (_req: Request, res: Response) => {
   } catch (err: unknown) {
     const message =
       err instanceof Error ? err.message : 'שגיאה בהפעלת חיבור WhatsApp';
-    res.status(500).json({ error: message });
+    const isBlocked =
+      message.includes('WHATSAPP_AUTO_START') || message.includes('חיבור כפול נחסם');
+    res.status(isBlocked ? 409 : 500).json({ error: message });
   }
 });
 
@@ -65,6 +204,17 @@ apiRouter.post('/whatsapp/disconnect', async (_req: Request, res: Response) => {
   } catch (err: unknown) {
     const message =
       err instanceof Error ? err.message : 'שגיאה בניתוק חיבור WhatsApp';
+    res.status(500).json({ error: message });
+  }
+});
+
+apiRouter.post('/whatsapp/unpair', async (_req: Request, res: Response) => {
+  try {
+    const state = await whatsappManager.logoutAndResetSession();
+    res.json(state);
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : 'שגיאה בביטול קישור WhatsApp';
     res.status(500).json({ error: message });
   }
 });
@@ -90,6 +240,10 @@ apiRouter.patch('/conversations/:id/takeover', (req: Request, res: Response) => 
   const id = decodeURIComponent(String(req.params.id || ''));
   const manualTakeover = Boolean(req.body?.manualTakeover);
 
+  if (manualTakeover) {
+    whatsappManager.cancelPendingBotWork(id, 'נציג אנושי השתלט על השיחה');
+  }
+
   const updated = setConversationManualTakeover(id, manualTakeover);
   if (!updated) {
     res.status(404).json({ error: 'השיחה המבוקשת לא נמצאה.' });
@@ -100,8 +254,8 @@ apiRouter.patch('/conversations/:id/takeover', (req: Request, res: Response) => 
     category: 'bot_action',
     level: 'info',
     title: manualTakeover
-      ? `הופעלה השתלטות ידנית בשיחה עם ${updated.contactName}`
-      : `השיחה עם ${updated.contactName} הוחזרה למענה אוטומטי`,
+      ? `הופעל טיפול אנושי בשיחה עם ${updated.contactName}`
+      : `השיחה עם ${updated.contactName} הוחזרה למענה אוטומטי של הבוט`,
     details: `טלפון: ${updated.phone}`,
     conversationId: id,
   });
@@ -135,6 +289,85 @@ apiRouter.post('/conversations/:id/messages', async (req: Request, res: Response
   }
 });
 
+// --- Blocked Numbers (Human Handling List) ---
+
+apiRouter.get('/blocked-numbers', (req: Request, res: Response) => {
+  const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+  res.json({ items: listBlockedNumbers(search) });
+});
+
+apiRouter.post('/blocked-numbers', (req: Request, res: Response) => {
+  const rawPhone = asBoundedString(req.body?.phone, 40);
+  const note = asBoundedString(req.body?.note, 300);
+
+  const result = addBlockedNumber({
+    rawPhone,
+    note,
+    addedBy: 'admin',
+  });
+
+  if (!result.ok) {
+    const status = result.code === 'DUPLICATE' ? 409 : 400;
+    res.status(status).json({ error: result.error });
+    return;
+  }
+
+  // Cancel any in-flight bot replies for this phone immediately
+  whatsappManager.cancelPendingBotWork(
+    result.entry.normalizedPhone,
+    'המספר הוסף לרשימת טיפול אנושי'
+  );
+
+  logActivity({
+    category: 'bot_action',
+    level: 'info',
+    title: `המספר ${result.entry.normalizedPhone} נוסף לרשימת טיפול אנושי`,
+    details: result.entry.note ? `הערה: ${result.entry.note}` : null,
+  });
+
+  res.status(201).json({ item: result.entry });
+});
+
+apiRouter.patch('/blocked-numbers/:id', (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'מזהה רשומה אינו תקין.' });
+    return;
+  }
+  const note = asBoundedString(req.body?.note, 300);
+  const updated = updateBlockedNumberNote(id, note);
+  if (!updated) {
+    res.status(404).json({ error: 'המספר לא נמצא ברשימה.' });
+    return;
+  }
+  res.json({ item: updated });
+});
+
+apiRouter.delete('/blocked-numbers/:id', (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'מזהה רשומה אינו תקין.' });
+    return;
+  }
+
+  const removed = removeBlockedNumber(id);
+  if (!removed) {
+    res.status(404).json({ error: 'המספר לא נמצא ברשימה.' });
+    return;
+  }
+
+  logActivity({
+    category: 'bot_action',
+    level: 'info',
+    title: `המספר ${removed.normalizedPhone} הוסר מרשימת טיפול אנושי`,
+    details: null,
+  });
+
+  res.json({ removed });
+});
+
+// --- Bot Settings ---
+
 apiRouter.get('/settings', (_req: Request, res: Response) => {
   res.json({
     settings: getBotSettings(),
@@ -148,14 +381,66 @@ apiRouter.put('/settings', (req: Request, res: Response) => {
   const nextActive =
     typeof body.isActive === 'boolean' ? body.isActive : previous.isActive;
 
+  let nextHandoffAlertPhone = previous.handoffAlertPhone;
+  let nextHandoffAlertPhones = parsePhoneListE164(
+    previous.handoffAlertPhones && previous.handoffAlertPhones.length > 0
+      ? previous.handoffAlertPhones
+      : previous.handoffAlertPhone
+  );
+
+  if (Array.isArray(body.handoffAlertPhones) || typeof body.handoffAlertPhones === 'string') {
+    const rawItems = Array.isArray(body.handoffAlertPhones)
+      ? body.handoffAlertPhones
+      : body.handoffAlertPhones.split(/[,;\n]+/);
+    const validated: string[] = [];
+    for (const item of rawItems) {
+      const trimmed = typeof item === 'string' ? item.trim() : '';
+      if (!trimmed) continue;
+      const normalized = formatInternationalPhoneE164(trimmed);
+      if (!normalized) {
+        res.status(400).json({
+          error: `מספר ה-WhatsApp "${trimmed}" אינו תקין. יש להזין מספר ישראלי או בינלאומי תקין.`,
+        });
+        return;
+      }
+      if (!validated.includes(normalized)) {
+        validated.push(normalized);
+      }
+    }
+    nextHandoffAlertPhones = validated;
+    nextHandoffAlertPhone = validated[0] ?? '';
+  } else if (typeof body.handoffAlertPhone === 'string') {
+    const rawAlert = body.handoffAlertPhone.trim();
+    if (!rawAlert) {
+      nextHandoffAlertPhone = '';
+      nextHandoffAlertPhones = nextHandoffAlertPhones.filter((p) => p !== previous.handoffAlertPhone);
+    } else {
+      const normalized = formatInternationalPhoneE164(rawAlert);
+      if (!normalized) {
+        res.status(400).json({
+          error: 'מספר ה-WhatsApp להתראות אינו תקין. יש להזין מספר ישראלי או בינלאומי תקין (לדוגמה: 050-1234567 או +972501234567).',
+        });
+        return;
+      }
+      nextHandoffAlertPhone = normalized;
+      // Preserve additional configured managers when a legacy client updates only the primary phone
+      const rest = nextHandoffAlertPhones.filter(
+        (p) => p !== previous.handoffAlertPhone && p !== normalized
+      );
+      nextHandoffAlertPhones = [normalized, ...rest];
+    }
+  }
+
   const updated = updateBotSettings({
     isActive: nextActive,
     botName: asBoundedString(body.botName, 120),
     personality: asBoundedString(body.personality, 1500),
     systemInstructions: asBoundedString(body.systemInstructions, 4000),
-    businessInfo: asBoundedString(body.businessInfo, 4000),
-    pricingInfo: asBoundedString(body.pricingInfo, 3000),
-    workingHours: asBoundedString(body.workingHours, 1500),
+    businessInfo: asBoundedString(body.businessInfo, 8000),
+    pricingInfo: asBoundedString(body.pricingInfo, 4000),
+    workingHours: asBoundedString(body.workingHours, 4000),
+    handoffAlertPhone: nextHandoffAlertPhone,
+    handoffAlertPhones: nextHandoffAlertPhones,
   });
 
   const statusChanged = previous.isActive !== updated.isActive;
@@ -167,13 +452,80 @@ apiRouter.put('/settings', (req: Request, res: Response) => {
         ? 'הבוט הופעל למענה אוטומטי'
         : 'הבוט כובה והושהה'
       : 'הגדרות הבוט עודכנו ונשמרו',
-    details: updated.botName ? `שם הבוט: ${updated.botName}` : null,
+    details:
+      updated.handoffAlertPhones && updated.handoffAlertPhones.length > 0
+        ? `מספרי התראות נציג: ${updated.handoffAlertPhones.join(', ')}`
+        : updated.handoffAlertPhone
+          ? `מספר התראות נציג: ${updated.handoffAlertPhone}`
+          : updated.botName
+            ? `שם הבוט: ${updated.botName}`
+            : null,
   });
 
   res.json({
     settings: updated,
     geminiConfigured: isGeminiConfigured(),
   });
+});
+
+// --- Human Handoff WhatsApp Alerts ---
+
+apiRouter.get('/handoff-alerts', (req: Request, res: Response) => {
+  const limit = Number(req.query.limit) || 50;
+  res.json({ alerts: listHandoffAlerts(limit) });
+});
+
+apiRouter.post('/handoff-alerts/test', async (req: Request, res: Response) => {
+  try {
+    const rawPhone =
+      typeof req.body?.phone === 'string' ? req.body.phone.trim() : undefined;
+    const result = await whatsappManager.sendTestHandoffAlert(rawPhone);
+    if (!result.ok) {
+      const status = result.error.includes('אינו מחובר') ? 409 : 502;
+      res.status(status).json({
+        ok: false,
+        error: result.error,
+        alert: result.alert,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      alert: result.alert,
+    });
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : 'שגיאה בשליחת הודעת בדיקה להתראה';
+    res.status(400).json({ ok: false, error: message });
+  }
+});
+
+apiRouter.post('/handoff-alerts/:id/retry', async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ ok: false, error: 'מזהה התראה אינו תקין.' });
+    return;
+  }
+
+  const result = await whatsappManager.retryHandoffAlert(id);
+  if (!result.ok) {
+    if ('code' in result) {
+      res.status(result.code === 'NOT_FOUND' ? 404 : 409).json({
+        ok: false,
+        error: result.error,
+      });
+      return;
+    }
+    const status = result.error.includes('אינו מחובר') ? 409 : 502;
+    res.status(status).json({
+      ok: false,
+      error: result.error,
+      alert: result.alert,
+    });
+    return;
+  }
+
+  res.json({ ok: true, alert: result.alert });
 });
 
 apiRouter.patch('/settings/toggle', (req: Request, res: Response) => {
@@ -211,13 +563,137 @@ apiRouter.get('/logs', (req: Request, res: Response) => {
   res.json({ logs });
 });
 
+// --- Arbox Integration (Protected Admin Only — never exposes raw API key or trainee PII) ---
+
+apiRouter.get('/arbox/status', (_req: Request, res: Response) => {
+  res.json({ status: arboxService.getStatusSummary() });
+});
+
+apiRouter.put('/arbox/config', (req: Request, res: Response) => {
+  const body = req.body ?? {};
+  const patch: Parameters<typeof arboxService.updateConfig>[0] = {};
+
+  if (typeof body.apiKey === 'string') {
+    const trimmed = body.apiKey.trim();
+    if (trimmed) {
+      if (trimmed.length < 6 || trimmed.length > 300) {
+        res.status(400).json({ error: 'מפתח ה-API של Arbox אינו תקין.' });
+        return;
+      }
+      patch.apiKey = trimmed;
+    }
+  }
+  if (typeof body.locationId === 'string') {
+    patch.locationId = body.locationId.trim().slice(0, 64) || null;
+  } else if (body.locationId === null) {
+    patch.locationId = null;
+  }
+  if (typeof body.syncIntervalMinutes === 'number' && Number.isFinite(body.syncIntervalMinutes)) {
+    patch.syncIntervalMinutes = body.syncIntervalMinutes;
+  }
+  if (typeof body.freshnessTtlMinutes === 'number' && Number.isFinite(body.freshnessTtlMinutes)) {
+    patch.freshnessTtlMinutes = body.freshnessTtlMinutes;
+  }
+  if (typeof body.botLiveScheduleEnabled === 'boolean') {
+    patch.botLiveScheduleEnabled = body.botLiveScheduleEnabled;
+  }
+  if (typeof body.bookingApiEnabled === 'boolean') {
+    patch.bookingApiEnabled = body.bookingApiEnabled;
+  }
+
+  const status = arboxService.updateConfig(patch);
+  logActivity({
+    category: 'bot_action',
+    level: 'info',
+    title: 'הגדרות אינטגרציית Arbox עודכנו',
+    details: patch.apiKey ? 'מפתח API עודכן (נשמר בצד השרת בלבד)' : `תדירות סנכרון: ${status.config.syncIntervalMinutes} דק׳`,
+  });
+  res.json({ status });
+});
+
+apiRouter.delete('/arbox/config/key', (_req: Request, res: Response) => {
+  const status = arboxService.clearStoredApiKey();
+  logActivity({
+    category: 'bot_action',
+    level: 'info',
+    title: 'מפתח ה-API של Arbox הוסר מהמערכת',
+    details: null,
+  });
+  res.json({ status });
+});
+
+apiRouter.post('/arbox/test', async (_req: Request, res: Response) => {
+  const result = await arboxService.testConnection();
+  const httpCode = result.ok
+    ? 200
+    : result.status.connectionStatus === 'pending_setup'
+      ? 400
+      : result.status.connectionStatus === 'auth_error'
+        ? 401
+        : 502;
+  res.status(httpCode).json(result);
+});
+
+apiRouter.post('/arbox/sync', async (req: Request, res: Response) => {
+  const fromDate =
+    typeof req.body?.fromDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.fromDate)
+      ? req.body.fromDate
+      : undefined;
+  const toDate =
+    typeof req.body?.toDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.toDate)
+      ? req.body.toDate
+      : undefined;
+
+  const result = await arboxService.syncSchedule({
+    fromDate,
+    toDate,
+    reason: 'manual',
+  });
+  const httpCode = result.ok
+    ? 200
+    : result.status.connectionStatus === 'pending_setup'
+      ? 400
+      : result.status.connectionStatus === 'auth_error'
+        ? 401
+        : 502;
+  res.status(httpCode).json(result);
+});
+
+apiRouter.get('/arbox/sessions', (req: Request, res: Response) => {
+  const fromDate =
+    typeof req.query.fromDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.fromDate)
+      ? req.query.fromDate
+      : undefined;
+  const toDate =
+    typeof req.query.toDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.toDate)
+      ? req.query.toDate
+      : undefined;
+  const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+  const limit = Number(req.query.limit) || 200;
+
+  const sessions = listArboxSessions({ fromDate, toDate, search, limit });
+  res.json({ sessions, status: arboxService.getStatusSummary() });
+});
+
+apiRouter.get('/arbox/errors', (req: Request, res: Response) => {
+  const limit = Number(req.query.limit) || 50;
+  res.json({ errors: arboxService.listErrors(limit) });
+});
+
+apiRouter.get('/arbox/bookings', (req: Request, res: Response) => {
+  const limit = Number(req.query.limit) || 50;
+  res.json({ bookings: listArboxBookingRequests(limit) });
+});
+
 apiRouter.get('/events', (req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
-  res.write(`data: ${JSON.stringify({ type: 'whatsapp_state', payload: whatsappManager.getState() })}\n\n`);
+  res.write(
+    `data: ${JSON.stringify({ type: 'whatsapp_state', payload: whatsappManager.getState() })}\n\n`
+  );
 
   const unsubscribe = eventBus.subscribe((event) => {
     res.write(`data: ${JSON.stringify(event)}\n\n`);

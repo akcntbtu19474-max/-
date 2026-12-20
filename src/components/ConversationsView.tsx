@@ -5,6 +5,7 @@ import {
   Bot,
   Hand,
   MessageSquare,
+  PhoneOff,
   Search,
   Send,
   User,
@@ -28,6 +29,8 @@ interface ConversationsViewProps {
   onSelectConversation: (id: string | null) => void;
   onToggleTakeover: (id: string, manualTakeover: boolean) => Promise<void>;
   onSendManualMessage: (id: string, text: string) => Promise<void>;
+  onBlockPhone?: (phone: string, note: string) => Promise<void>;
+  onOpenBlockedList?: () => void;
 }
 
 export function ConversationsView({
@@ -42,11 +45,14 @@ export function ConversationsView({
   onSelectConversation,
   onToggleTakeover,
   onSendManualMessage,
+  onBlockPhone,
+  onOpenBlockedList,
 }: ConversationsViewProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'bot' | 'manual'>('all');
   const [draftText, setDraftText] = useState('');
   const [sending, setSending] = useState(false);
   const [togglingTakeover, setTogglingTakeover] = useState(false);
+  const [blockingPhone, setBlockingPhone] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -54,8 +60,9 @@ export function ConversationsView({
     conversations.find((c) => c.id === selectedId) ?? null;
 
   const filteredConversations = conversations.filter((conv) => {
-    if (filterMode === 'bot' && conv.manualTakeover) return false;
-    if (filterMode === 'manual' && !conv.manualTakeover) return false;
+    const isHuman = conv.manualTakeover || conv.isBlocked;
+    if (filterMode === 'bot' && isHuman) return false;
+    if (filterMode === 'manual' && !isHuman) return false;
     if (!searchQuery.trim()) return true;
     const q = searchQuery.trim().toLowerCase();
     return (
@@ -104,6 +111,24 @@ export function ConversationsView({
       );
     } finally {
       setTogglingTakeover(false);
+    }
+  }
+
+  async function handleBlockCurrentPhone() {
+    if (!selectedConversation || !onBlockPhone || blockingPhone) return;
+    setBlockingPhone(true);
+    setSendError(null);
+    try {
+      await onBlockPhone(
+        selectedConversation.phone,
+        `הועבר לטיפול אנושי משיחה (${selectedConversation.contactName})`
+      );
+    } catch (err: unknown) {
+      setSendError(
+        err instanceof Error ? err.message : 'שגיאה בהעברה לרשימת החסומים'
+      );
+    } finally {
+      setBlockingPhone(false);
     }
   }
 
@@ -161,7 +186,7 @@ export function ConversationsView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              ידני
+              טיפול אנושי
             </button>
           </div>
         </div>
@@ -209,10 +234,26 @@ export function ConversationsView({
                     </span>
                     <span
                       className={`font-medium shrink-0 ${
-                        conv.manualTakeover ? 'text-amber-700' : 'text-teal-700'
+                        conv.isBlocked
+                          ? 'text-red-700'
+                          : conv.waitingForHuman && conv.handoffAlertStatus === 'failed'
+                            ? 'text-red-700'
+                            : conv.waitingForHuman
+                              ? 'text-amber-700'
+                              : conv.manualTakeover
+                                ? 'text-amber-700'
+                                : 'text-teal-700'
                       }`}
                     >
-                      {conv.manualTakeover ? 'השתלטות ידנית' : 'מענה אוטומטי'}
+                      {conv.isBlocked
+                        ? 'חסום לבוט'
+                        : conv.waitingForHuman && conv.handoffAlertStatus === 'failed'
+                          ? 'ממתין לנציג (כשל בהתראה)'
+                          : conv.waitingForHuman
+                            ? 'ממתין לנציג אנושי'
+                            : conv.manualTakeover
+                              ? 'טיפול אנושי'
+                              : 'מענה אוטומטי'}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 truncate">
@@ -269,42 +310,98 @@ export function ConversationsView({
                     מצב נוכחי:{' '}
                     <span
                       className={`font-medium ${
-                        selectedConversation.manualTakeover
-                          ? 'text-amber-700'
-                          : 'text-teal-700'
+                        selectedConversation.isBlocked
+                          ? 'text-red-700'
+                          : selectedConversation.waitingForHuman &&
+                              selectedConversation.handoffAlertStatus === 'failed'
+                            ? 'text-red-700'
+                            : selectedConversation.manualTakeover
+                              ? 'text-amber-700'
+                              : 'text-teal-700'
                       }`}
                     >
-                      {selectedConversation.manualTakeover
-                        ? 'השתלטות ידנית (הבוט מושהה בשיחה זו)'
-                        : 'בוט AI אוטומטי פעיל'}
+                      {selectedConversation.isBlocked
+                        ? 'חסום ברשימת טיפול אנושי (הבוט לא יענה עד הסרה מהרשימה)'
+                        : selectedConversation.waitingForHuman &&
+                            selectedConversation.handoffAlertStatus === 'failed'
+                          ? 'ממתין לנציג אנושי (שליחת התראת WhatsApp למנהל נכשלה)'
+                          : selectedConversation.waitingForHuman
+                            ? 'ממתין לנציג אנושי (הבוט מושהה בשיחה זו)'
+                            : selectedConversation.manualTakeover
+                              ? 'טיפול אנושי (הבוט מושהה בשיחה זו)'
+                              : 'בוט AI אוטומטי פעיל'}
                     </span>
                   </p>
                 </div>
               </div>
 
-              <button
-                type="button"
-                disabled={togglingTakeover}
-                onClick={handleToggleTakeover}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
-                  selectedConversation.manualTakeover
-                    ? 'bg-teal-700 text-white hover:bg-teal-800'
-                    : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
-                }`}
-              >
-                {selectedConversation.manualTakeover ? (
-                  <>
-                    <Bot className="w-3.5 h-3.5" />
-                    <span>החזר למענה אוטומטי</span>
-                  </>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {selectedConversation.isBlocked ? (
+                  onOpenBlockedList && (
+                    <button
+                      type="button"
+                      onClick={onOpenBlockedList}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <PhoneOff className="w-3.5 h-3.5" />
+                      <span>מנוהל ברשימת החסומים</span>
+                    </button>
+                  )
                 ) : (
-                  <>
-                    <Hand className="w-3.5 h-3.5" />
-                    <span>השתלט ידנית על השיחה</span>
-                  </>
+                  onBlockPhone && (
+                    <button
+                      type="button"
+                      disabled={blockingPhone}
+                      onClick={() => void handleBlockCurrentPhone()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      <PhoneOff className="w-3.5 h-3.5" />
+                      <span>{blockingPhone ? 'חוסם...' : 'חסום בוט לצמיתות'}</span>
+                    </button>
+                  )
                 )}
-              </button>
+
+                <button
+                  type="button"
+                  disabled={togglingTakeover}
+                  onClick={handleToggleTakeover}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                    selectedConversation.manualTakeover
+                      ? 'bg-teal-700 text-white hover:bg-teal-800'
+                      : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                  }`}
+                >
+                  {selectedConversation.manualTakeover ? (
+                    <>
+                      <Bot className="w-3.5 h-3.5" />
+                      <span>החזר למענה אוטומטי</span>
+                    </>
+                  ) : (
+                    <>
+                      <Hand className="w-3.5 h-3.5" />
+                      <span>העבר לטיפול אנושי</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </header>
+
+            {selectedConversation.waitingForHuman &&
+              selectedConversation.handoffAlertStatus === 'failed' && (
+                <div className="bg-red-50 border-b border-red-200 px-5 py-3 flex items-start gap-2.5 text-xs text-red-800">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="font-semibold">
+                      השיחה ממתינה לנציג אנושי, אך שליחת התראת WhatsApp למנהל נכשלה.
+                    </p>
+                    <p className="text-red-700">
+                      {selectedConversation.handoffAlertError
+                        ? `סיבת הכשל: ${selectedConversation.handoffAlertError}`
+                        : 'יש לבדוק את חיבור WhatsApp וללחוץ על "נסה שוב" במסך ההגדרות.'}
+                    </p>
+                  </div>
+                </div>
+              )}
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               {loadingMessages ? (
@@ -385,7 +482,7 @@ export function ConversationsView({
                   disabled={!waConnected || sending}
                   placeholder={
                     waConnected
-                      ? 'כתוב הודעה ידנית למתאמן (תפעיל השתלטות ידנית אוטומטית)...'
+                      ? 'כתוב הודעה ידנית למתאמן (מפעיל טיפול אנושי ומבטל מענה בוט)...'
                       : 'חבר את WhatsApp כדי לשלוח הודעות...'
                   }
                   className="flex-1 px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white disabled:opacity-60"

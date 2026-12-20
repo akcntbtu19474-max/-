@@ -1,24 +1,91 @@
 import type {
   ActivityCategory,
   ActivityLogEntry,
+  AnalyticsSummary,
+  ArboxBookingRequestRecord,
+  ArboxErrorLogEntry,
+  ArboxSessionRecord,
+  ArboxStatusSummary,
+  AuthStatus,
+  BackupFileInfo,
+  BlockedNumberEntry,
+  BotKnowledgeSummary,
   BotSettings,
   ChatMessage,
   ConversationSummary,
+  CustomerRecord,
+  CustomerStatus,
   DashboardSummary,
+  HandoffAlertRecord,
+  LeadRecord,
+  LeadStatus,
+  MessageTemplateRecord,
+  MonitoringSnapshot,
   ServerEvent,
+  StudioClassItem,
+  SystemHealthSummary,
+  TaskNoteRecord,
+  TaskPriority,
+  TaskRecord,
+  TaskStatus,
+  TemplateCategory,
+  TemplateSendLogRecord,
+  TrialPaymentStatus,
+  TrialSessionRecord,
+  TrialStatus,
   WhatsAppState,
 } from '../../shared/types.ts';
 
+// Token lives strictly in memory (never localStorage/URLs)
+let authToken: string | null = null;
+const unauthorizedListeners = new Set<() => void>();
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(): void {
+  authToken = null;
+  for (const listener of unauthorizedListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  };
+
+  if (authToken && !headers.Authorization) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+
   const response = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
     ...init,
+    headers,
   });
 
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && !url.startsWith('/api/auth/')) {
+    notifyUnauthorized();
+  }
+
   if (!response.ok) {
     const message =
       typeof data?.error === 'string' && data.error
@@ -30,6 +97,24 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getAuthStatus(): Promise<AuthStatus> {
+    return requestJson<AuthStatus>('/api/auth/status');
+  },
+
+  setupAdminPasscode(passcode: string): Promise<{ token: string }> {
+    return requestJson<{ token: string }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+    });
+  },
+
+  loginAdmin(passcode: string): Promise<{ token: string }> {
+    return requestJson<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+    });
+  },
+
   getDashboard(): Promise<DashboardSummary> {
     return requestJson<DashboardSummary>('/api/dashboard');
   },
@@ -44,8 +129,18 @@ export const api = {
     });
   },
 
+  getHealth(): Promise<SystemHealthSummary> {
+    return requestJson<SystemHealthSummary>('/api/health');
+  },
+
   disconnectWhatsApp(): Promise<WhatsAppState> {
     return requestJson<WhatsAppState>('/api/whatsapp/disconnect', {
+      method: 'POST',
+    });
+  },
+
+  unpairWhatsApp(): Promise<WhatsAppState> {
+    return requestJson<WhatsAppState>('/api/whatsapp/unpair', {
       method: 'POST',
     });
   },
@@ -89,6 +184,37 @@ export const api = {
     );
   },
 
+  listBlockedNumbers(search?: string): Promise<{ items: BlockedNumberEntry[] }> {
+    const query = search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
+    return requestJson<{ items: BlockedNumberEntry[] }>(`/api/blocked-numbers${query}`);
+  },
+
+  addBlockedNumber(
+    phone: string,
+    note: string
+  ): Promise<{ item: BlockedNumberEntry }> {
+    return requestJson<{ item: BlockedNumberEntry }>('/api/blocked-numbers', {
+      method: 'POST',
+      body: JSON.stringify({ phone, note }),
+    });
+  },
+
+  updateBlockedNumberNote(
+    id: number,
+    note: string
+  ): Promise<{ item: BlockedNumberEntry }> {
+    return requestJson<{ item: BlockedNumberEntry }>(`/api/blocked-numbers/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ note }),
+    });
+  },
+
+  removeBlockedNumber(id: number): Promise<{ removed: BlockedNumberEntry }> {
+    return requestJson<{ removed: BlockedNumberEntry }>(`/api/blocked-numbers/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
   getSettings(): Promise<{ settings: BotSettings; geminiConfigured: boolean }> {
     return requestJson<{ settings: BotSettings; geminiConfigured: boolean }>('/api/settings');
   },
@@ -109,6 +235,27 @@ export const api = {
     });
   },
 
+  listHandoffAlerts(limit = 50): Promise<{ alerts: HandoffAlertRecord[] }> {
+    return requestJson<{ alerts: HandoffAlertRecord[] }>(`/api/handoff-alerts?limit=${limit}`);
+  },
+
+  sendTestHandoffAlert(
+    phone?: string
+  ): Promise<{ ok: true; alert: HandoffAlertRecord }> {
+    return requestJson<{ ok: true; alert: HandoffAlertRecord }>('/api/handoff-alerts/test', {
+      method: 'POST',
+      body: JSON.stringify(phone ? { phone } : {}),
+    });
+  },
+
+  retryHandoffAlert(
+    id: number
+  ): Promise<{ ok: true; alert: HandoffAlertRecord }> {
+    return requestJson<{ ok: true; alert: HandoffAlertRecord }>(`/api/handoff-alerts/${id}/retry`, {
+      method: 'POST',
+    });
+  },
+
   listLogs(params?: {
     category?: ActivityCategory | 'all';
     search?: string;
@@ -121,21 +268,474 @@ export const api = {
     const query = qs.toString() ? `?${qs.toString()}` : '';
     return requestJson<{ logs: ActivityLogEntry[] }>(`/api/logs${query}`);
   },
+
+  getArboxStatus(): Promise<{ status: ArboxStatusSummary }> {
+    return requestJson<{ status: ArboxStatusSummary }>('/api/arbox/status');
+  },
+
+  updateArboxConfig(payload: {
+    apiKey?: string;
+    locationId?: string | null;
+    syncIntervalMinutes?: number;
+    freshnessTtlMinutes?: number;
+    botLiveScheduleEnabled?: boolean;
+    bookingApiEnabled?: boolean;
+  }): Promise<{ status: ArboxStatusSummary }> {
+    return requestJson<{ status: ArboxStatusSummary }>('/api/arbox/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  clearArboxApiKey(): Promise<{ status: ArboxStatusSummary }> {
+    return requestJson<{ status: ArboxStatusSummary }>('/api/arbox/config/key', {
+      method: 'DELETE',
+    });
+  },
+
+  testArboxConnection(): Promise<{
+    ok: boolean;
+    message: string;
+    locationsCount?: number;
+    status: ArboxStatusSummary;
+  }> {
+    return requestJson('/api/arbox/test', { method: 'POST' });
+  },
+
+  syncArboxSchedule(params?: {
+    fromDate?: string;
+    toDate?: string;
+  }): Promise<{
+    ok: boolean;
+    syncedCount: number;
+    error?: string;
+    status: ArboxStatusSummary;
+  }> {
+    return requestJson('/api/arbox/sync', {
+      method: 'POST',
+      body: JSON.stringify(params ?? {}),
+    });
+  },
+
+  listArboxSessions(params?: {
+    fromDate?: string;
+    toDate?: string;
+    search?: string;
+  }): Promise<{ sessions: ArboxSessionRecord[]; status: ArboxStatusSummary }> {
+    const qs = new URLSearchParams();
+    if (params?.fromDate) qs.set('fromDate', params.fromDate);
+    if (params?.toDate) qs.set('toDate', params.toDate);
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<{ sessions: ArboxSessionRecord[]; status: ArboxStatusSummary }>(
+      `/api/arbox/sessions${query}`
+    );
+  },
+
+  listArboxErrors(): Promise<{ errors: ArboxErrorLogEntry[] }> {
+    return requestJson<{ errors: ArboxErrorLogEntry[] }>('/api/arbox/errors');
+  },
+
+  listArboxBookings(): Promise<{ bookings: ArboxBookingRequestRecord[] }> {
+    return requestJson<{ bookings: ArboxBookingRequestRecord[] }>('/api/arbox/bookings');
+  },
+
+  // --- Customers (CRM) ---
+  listCustomers(params?: { search?: string; status?: CustomerStatus | 'all' }): Promise<{ customers: CustomerRecord[] }> {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.status) qs.set('status', params.status);
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/customers${query}`);
+  },
+
+  createCustomer(payload: {
+    fullName: string;
+    phone: string;
+    email?: string | null;
+    status?: CustomerStatus;
+    notes?: string;
+    tags?: string[];
+  }): Promise<{ customer: CustomerRecord }> {
+    return requestJson('/api/customers', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  updateCustomer(
+    id: number,
+    payload: Partial<{
+      fullName: string;
+      phone: string;
+      email: string | null;
+      status: CustomerStatus;
+      notes: string;
+      tags: string[];
+    }>
+  ): Promise<{ customer: CustomerRecord }> {
+    return requestJson(`/api/customers/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+  },
+
+  deleteCustomer(id: number): Promise<{ ok: true }> {
+    return requestJson(`/api/customers/${id}`, { method: 'DELETE' });
+  },
+
+  importCustomersFromConversations(): Promise<{ imported: number; skipped: number }> {
+    return requestJson('/api/customers/import-from-conversations', { method: 'POST' });
+  },
+
+  // --- Leads ---
+  listLeads(params?: { search?: string; status?: LeadStatus | 'all' }): Promise<{ leads: LeadRecord[] }> {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.status) qs.set('status', params.status);
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/leads${query}`);
+  },
+
+  createLead(payload: {
+    fullName: string;
+    phone: string;
+    source?: string;
+    status?: LeadStatus;
+    interestNote?: string;
+    assignedTo?: string;
+    followUpAt?: string | null;
+  }): Promise<{ lead: LeadRecord }> {
+    return requestJson('/api/leads', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  updateLead(
+    id: number,
+    payload: Partial<{
+      fullName: string;
+      phone: string;
+      source: string;
+      status: LeadStatus;
+      interestNote: string;
+      assignedTo: string;
+      followUpAt: string | null;
+    }>
+  ): Promise<{ lead: LeadRecord }> {
+    return requestJson(`/api/leads/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+  },
+
+  convertLead(id: number): Promise<{ lead: LeadRecord; customer: CustomerRecord }> {
+    return requestJson(`/api/leads/${id}/convert`, { method: 'POST' });
+  },
+
+  deleteLead(id: number): Promise<{ ok: true }> {
+    return requestJson(`/api/leads/${id}`, { method: 'DELETE' });
+  },
+
+  // --- Trial Sessions ---
+  listTrials(params?: { search?: string; status?: TrialStatus | 'all' }): Promise<{ trials: TrialSessionRecord[] }> {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.status) qs.set('status', params.status);
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/trials${query}`);
+  },
+
+  createTrial(payload: {
+    fullName: string;
+    phone: string;
+    className: string;
+    sessionDate: string;
+    sessionTime: string;
+    priceNis?: number;
+    status?: TrialStatus;
+    paymentStatus?: TrialPaymentStatus;
+    notes?: string;
+  }): Promise<{ trial: TrialSessionRecord }> {
+    return requestJson('/api/trials', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  updateTrial(
+    id: number,
+    payload: Partial<{
+      fullName: string;
+      phone: string;
+      className: string;
+      sessionDate: string;
+      sessionTime: string;
+      priceNis: number;
+      status: TrialStatus;
+      paymentStatus: TrialPaymentStatus;
+      notes: string;
+    }>
+  ): Promise<{ trial: TrialSessionRecord }> {
+    return requestJson(`/api/trials/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+  },
+
+  deleteTrial(id: number): Promise<{ ok: true }> {
+    return requestJson(`/api/trials/${id}`, { method: 'DELETE' });
+  },
+
+  // --- Schedule ---
+  getSchedule(): Promise<{
+    studioName: string;
+    staticWeeklySchedule: Record<string, StudioClassItem[]>;
+    arboxStatus: ArboxStatusSummary;
+    arboxSessions: ArboxSessionRecord[];
+  }> {
+    return requestJson('/api/schedule');
+  },
+
+  // --- Tasks ---
+  listTasks(params?: {
+    status?: TaskStatus | 'all';
+    assignee?: string;
+    dueDate?: string;
+    search?: string;
+  }): Promise<{
+    tasks: TaskRecord[];
+    summary: {
+      total: number;
+      open: number;
+      inProgress: number;
+      completed: number;
+      overdue: number;
+      dueSoon: number;
+    };
+  }> {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.assignee?.trim()) qs.set('assignee', params.assignee.trim());
+    if (params?.dueDate?.trim()) qs.set('dueDate', params.dueDate.trim());
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/tasks${query}`);
+  },
+
+  createTask(payload: {
+    title: string;
+    description?: string;
+    assignee?: string;
+    dueDate?: string | null;
+    priority?: TaskPriority;
+    status?: TaskStatus;
+  }): Promise<{ task: TaskRecord }> {
+    return requestJson('/api/tasks', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  updateTask(
+    id: number,
+    payload: Partial<{
+      title: string;
+      description: string;
+      assignee: string;
+      dueDate: string | null;
+      priority: TaskPriority;
+      status: TaskStatus;
+    }>
+  ): Promise<{ task: TaskRecord }> {
+    return requestJson(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+  },
+
+  addTaskNote(taskId: number, author: string, content: string): Promise<{ note: TaskNoteRecord }> {
+    return requestJson(`/api/tasks/${taskId}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ author, content }),
+    });
+  },
+
+  deleteTask(id: number): Promise<{ ok: true }> {
+    return requestJson(`/api/tasks/${id}`, { method: 'DELETE' });
+  },
+
+  // --- Message Templates ---
+  listTemplates(category?: TemplateCategory | 'all'): Promise<{ templates: MessageTemplateRecord[] }> {
+    const query = category && category !== 'all' ? `?category=${encodeURIComponent(category)}` : '';
+    return requestJson(`/api/templates${query}`);
+  },
+
+  listTemplateHistory(limit = 100): Promise<{ history: TemplateSendLogRecord[] }> {
+    return requestJson(`/api/templates/history?limit=${limit}`);
+  },
+
+  createTemplate(payload: {
+    name: string;
+    category: TemplateCategory;
+    content: string;
+  }): Promise<{ template: MessageTemplateRecord }> {
+    return requestJson('/api/templates', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  updateTemplate(
+    id: number,
+    payload: Partial<{ name: string; category: TemplateCategory; content: string }>
+  ): Promise<{ template: MessageTemplateRecord }> {
+    return requestJson(`/api/templates/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+  },
+
+  duplicateTemplate(id: number): Promise<{ template: MessageTemplateRecord }> {
+    return requestJson(`/api/templates/${id}/duplicate`, { method: 'POST' });
+  },
+
+  sendTemplate(
+    id: number,
+    payload: {
+      conversationId: string;
+      variables: Record<string, string>;
+      requestKey: string;
+    }
+  ): Promise<{ log: TemplateSendLogRecord; duplicate: boolean }> {
+    return requestJson(`/api/templates/${id}/send`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteTemplate(id: number): Promise<{ ok: true }> {
+    return requestJson(`/api/templates/${id}`, { method: 'DELETE' });
+  },
+
+  // --- Knowledge, Analytics, Monitoring & Backups ---
+  getKnowledge(): Promise<BotKnowledgeSummary> {
+    return requestJson('/api/knowledge');
+  },
+
+  getAnalytics(params?: { fromDate?: string; toDate?: string }): Promise<AnalyticsSummary> {
+    const qs = new URLSearchParams();
+    if (params?.fromDate) qs.set('fromDate', params.fromDate);
+    if (params?.toDate) qs.set('toDate', params.toDate);
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/analytics${query}`);
+  },
+
+  getMonitoring(): Promise<MonitoringSnapshot> {
+    return requestJson('/api/monitoring');
+  },
+
+  listBackups(): Promise<{ backups: BackupFileInfo[] }> {
+    return requestJson('/api/backups');
+  },
+
+  createBackup(label = 'manual'): Promise<{ backup: BackupFileInfo; backups: BackupFileInfo[] }> {
+    return requestJson('/api/backups', {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    });
+  },
+
+  restoreBackup(
+    fileName: string
+  ): Promise<{ ok: true; restoredFrom: string; safetyBackup: BackupFileInfo; backups: BackupFileInfo[] }> {
+    return requestJson(`/api/backups/${encodeURIComponent(fileName)}/restore`, {
+      method: 'POST',
+    });
+  },
+
+  deleteBackup(fileName: string): Promise<{ ok: true; backups: BackupFileInfo[] }> {
+    return requestJson(`/api/backups/${encodeURIComponent(fileName)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async downloadBackup(fileName: string): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const res = await fetch(`/api/backups/${encodeURIComponent(fileName)}/download`, {
+      headers,
+    });
+    if (res.status === 401) {
+      notifyUnauthorized();
+      throw new Error('נדרשת הזדהות מחדש להורדת גיבוי.');
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(typeof data?.error === 'string' ? data.error : 'שגיאה בהורדת קובץ הגיבוי.');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 };
 
 export function subscribeToServerEvents(
   onEvent: (event: ServerEvent) => void
 ): () => void {
-  const source = new EventSource('/api/events');
-  source.onmessage = (msgEvent) => {
-    try {
-      const parsed = JSON.parse(msgEvent.data) as ServerEvent;
-      onEvent(parsed);
-    } catch {
-      // Ignore malformed SSE payload
+  const controller = new AbortController();
+  let stopped = false;
+
+  async function connectStream() {
+    let backoffMs = 1000;
+
+    while (!stopped && !controller.signal.aborted) {
+      const token = authToken;
+      if (!token) {
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/events', {
+          headers: {
+            Accept: 'text/event-stream',
+            Authorization: `Bearer ${token}`,
+          },
+          signal: controller.signal,
+        });
+
+        if (res.status === 401) {
+          notifyUnauthorized();
+          return;
+        }
+
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE status ${res.status}`);
+        }
+
+        backoffMs = 1000;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        while (!stopped && !controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          let sepIndex = buffer.indexOf('\n\n');
+          while (sepIndex !== -1) {
+            const rawChunk = buffer.slice(0, sepIndex);
+            buffer = buffer.slice(sepIndex + 2);
+            sepIndex = buffer.indexOf('\n\n');
+
+            const dataLines = rawChunk
+              .split('\n')
+              .filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).trim());
+
+            if (dataLines.length > 0) {
+              try {
+                const parsed = JSON.parse(dataLines.join('\n')) as ServerEvent;
+                onEvent(parsed);
+              } catch {
+                // Ignore malformed SSE payload
+              }
+            }
+          }
+        }
+      } catch {
+        if (stopped || controller.signal.aborted) {
+          return;
+        }
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      backoffMs = Math.min(backoffMs * 2, 10000);
     }
-  };
+  }
+
+  void connectStream();
+
   return () => {
-    source.close();
+    stopped = true;
+    controller.abort();
   };
 }

@@ -3,26 +3,58 @@ import { Menu, QrCode } from 'lucide-react';
 import type {
   ActivityCategory,
   ActivityLogEntry,
+  ArboxErrorLogEntry,
+  ArboxSessionRecord,
+  ArboxStatusSummary,
+  AuthStatus,
+  BlockedNumberEntry,
   BotSettings,
   ChatMessage,
   ConversationSummary,
   DashboardSummary,
+  HandoffAlertRecord,
+  SystemHealthSummary,
   WhatsAppState,
 } from '../shared/types.ts';
-import { api, subscribeToServerEvents } from './lib/api.ts';
+import {
+  api,
+  onUnauthorized,
+  setAuthToken,
+  subscribeToServerEvents,
+} from './lib/api.ts';
 import { Sidebar, type NavSection } from './components/Sidebar.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { WhatsAppConnectView } from './components/WhatsAppConnectView.tsx';
 import { ConversationsView } from './components/ConversationsView.tsx';
+import { BlockedNumbersView } from './components/BlockedNumbersView.tsx';
 import { BotSettingsView } from './components/BotSettingsView.tsx';
 import { ActivityLogsView } from './components/ActivityLogsView.tsx';
+import { ArboxView } from './components/ArboxView.tsx';
+import { CustomersView } from './components/CustomersView.tsx';
+import { LeadsView } from './components/LeadsView.tsx';
+import { ScheduleView } from './components/ScheduleView.tsx';
+import { TrialsView } from './components/TrialsView.tsx';
+import { TasksView } from './components/TasksView.tsx';
+import { TemplatesView } from './components/TemplatesView.tsx';
+import { BotKnowledgeView } from './components/BotKnowledgeView.tsx';
+import { AnalyticsView } from './components/AnalyticsView.tsx';
+import { MonitoringView } from './components/MonitoringView.tsx';
+import { AuthGate } from './components/AuthGate.tsx';
 
 const SECTION_TITLES: Record<NavSection, string> = {
   dashboard: 'לוח בקרה ראשי',
-  whatsapp: 'חיבור WhatsApp',
-  conversations: 'ניהול שיחות מתאמנים',
-  settings: 'הגדרות הבוט',
-  logs: 'היסטוריית פעילות',
+  conversations: 'שיחות WhatsApp',
+  customers: 'לקוחות (CRM)',
+  leads: 'לידים ומשפך מכירות',
+  schedule: 'אימונים ומערכת שעות',
+  arbox: 'אינטגרציית Arbox',
+  trials: 'אימוני ניסיון',
+  tasks: 'משימות וניהול צוות',
+  templates: 'תבניות הודעות',
+  knowledge: 'ניהול ידע של הבוט',
+  analytics: 'אנליטיקה ודוחות',
+  monitoring: 'ניטור מערכת וגיבויים',
+  settings: 'הגדרות המערכת',
 };
 
 const DEFAULT_WA_STATE: WhatsAppState = {
@@ -32,10 +64,30 @@ const DEFAULT_WA_STATE: WhatsAppState = {
   connectedName: null,
   lastError: null,
   updatedAt: new Date().toISOString(),
+  isSocketOpen: false,
+  isReconnectScheduled: false,
+  manualDisconnect: false,
+  hasSavedSession: false,
+  reconnectAttempts: 0,
+  disconnectsLast24h: 0,
+  lastConnectedAt: null,
+  lastDisconnectedAt: null,
+  lastReconnectedAt: null,
+  lastDisconnectReason: null,
+  lastDisconnectCode: null,
+  lastEventAt: null,
+  lastInboundMessageAt: null,
+  pendingQueueCount: 0,
+  uptimeSeconds: 0,
 };
 
 export default function App() {
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authenticated, setAuthenticated] = useState(false);
+
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+  const [waSubTab, setWaSubTab] = useState<'inbox' | 'connect' | 'blocked'>('inbox');
+  const [monitoringSubTab, setMonitoringSubTab] = useState<'overview' | 'logs'>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
@@ -44,6 +96,7 @@ export default function App() {
   const [togglingBot, setTogglingBot] = useState(false);
 
   const [waState, setWaState] = useState<WhatsAppState>(DEFAULT_WA_STATE);
+  const [health, setHealth] = useState<SystemHealthSummary | null>(null);
   const [waBusy, setWaBusy] = useState(false);
   const [waActionError, setWaActionError] = useState<string | null>(null);
 
@@ -54,21 +107,84 @@ export default function App() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [conversationSearch, setConversationSearch] = useState('');
 
+  const [blockedNumbers, setBlockedNumbers] = useState<BlockedNumberEntry[]>([]);
+  const [loadingBlocked, setLoadingBlocked] = useState(false);
+
   const [settings, setSettings] = useState<BotSettings | null>(null);
   const [geminiConfigured, setGeminiConfigured] = useState(false);
   const [loadingSettings, setLoadingSettings] = useState(false);
+
+  const [handoffAlerts, setHandoffAlerts] = useState<HandoffAlertRecord[]>([]);
+  const [loadingAlerts, setLoadingAlerts] = useState(false);
 
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [logCategory, setLogCategory] = useState<ActivityCategory | 'all'>('all');
   const [logSearch, setLogSearch] = useState('');
 
+  const [arboxStatus, setArboxStatus] = useState<ArboxStatusSummary | null>(null);
+  const [arboxSessions, setArboxSessions] = useState<ArboxSessionRecord[]>([]);
+  const [arboxErrors, setArboxErrors] = useState<ArboxErrorLogEntry[]>([]);
+  const [loadingArbox, setLoadingArbox] = useState(false);
+  const [arboxBusy, setArboxBusy] = useState(false);
+  const [arboxActionMessage, setArboxActionMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const refreshAuthStatus = useCallback(async () => {
+    try {
+      const status = await api.getAuthStatus();
+      setAuthStatus(status);
+      setAuthenticated(status.authenticated);
+    } catch {
+      setAuthStatus({
+        authenticated: false,
+        setupRequired: false,
+        envConfigured: false,
+      });
+      setAuthenticated(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAuthStatus();
+    const unsub = onUnauthorized(() => {
+      setAuthenticated(false);
+      void refreshAuthStatus();
+    });
+    return unsub;
+  }, [refreshAuthStatus]);
+
+  function handleAuthenticated(token: string) {
+    setAuthToken(token);
+    setAuthenticated(true);
+    setAuthStatus((prev) =>
+      prev
+        ? { ...prev, authenticated: true, setupRequired: false }
+        : { authenticated: true, setupRequired: false, envConfigured: false }
+    );
+  }
+
+  function handleLogout() {
+    setAuthToken(null);
+    setAuthenticated(false);
+    setDashboard(null);
+    setConversations([]);
+    setMessages([]);
+    setBlockedNumbers([]);
+    setHandoffAlerts([]);
+    void refreshAuthStatus();
+  }
+
   const loadDashboard = useCallback(async () => {
+    if (!authenticated) return;
     try {
       setDashboardError(null);
       const data = await api.getDashboard();
       setDashboard(data);
       setWaState(data.whatsapp);
+      if (data.health) setHealth(data.health);
       setGeminiConfigured(data.geminiConfigured);
     } catch (err: unknown) {
       setDashboardError(
@@ -77,9 +193,10 @@ export default function App() {
     } finally {
       setLoadingDashboard(false);
     }
-  }, []);
+  }, [authenticated]);
 
   const loadConversations = useCallback(async () => {
+    if (!authenticated) return;
     setLoadingConversations(true);
     try {
       const data = await api.listConversations();
@@ -89,21 +206,39 @@ export default function App() {
     } finally {
       setLoadingConversations(false);
     }
-  }, []);
+  }, [authenticated]);
 
-  const loadMessages = useCallback(async (conversationId: string) => {
-    setLoadingMessages(true);
+  const loadBlockedNumbers = useCallback(async () => {
+    if (!authenticated) return;
+    setLoadingBlocked(true);
     try {
-      const data = await api.getConversationMessages(conversationId);
-      setMessages(data.messages);
+      const data = await api.listBlockedNumbers();
+      setBlockedNumbers(data.items);
     } catch {
-      setMessages([]);
+      // Handled gracefully in UI
     } finally {
-      setLoadingMessages(false);
+      setLoadingBlocked(false);
     }
-  }, []);
+  }, [authenticated]);
+
+  const loadMessages = useCallback(
+    async (conversationId: string) => {
+      if (!authenticated) return;
+      setLoadingMessages(true);
+      try {
+        const data = await api.getConversationMessages(conversationId);
+        setMessages(data.messages);
+      } catch {
+        setMessages([]);
+      } finally {
+        setLoadingMessages(false);
+      }
+    },
+    [authenticated]
+  );
 
   const loadSettings = useCallback(async () => {
+    if (!authenticated) return;
     setLoadingSettings(true);
     try {
       const data = await api.getSettings();
@@ -112,10 +247,24 @@ export default function App() {
     } finally {
       setLoadingSettings(false);
     }
-  }, []);
+  }, [authenticated]);
+
+  const loadHandoffAlerts = useCallback(async () => {
+    if (!authenticated) return;
+    setLoadingAlerts(true);
+    try {
+      const data = await api.listHandoffAlerts(50);
+      setHandoffAlerts(data.alerts);
+    } catch {
+      // Handled gracefully in UI
+    } finally {
+      setLoadingAlerts(false);
+    }
+  }, [authenticated]);
 
   const loadLogs = useCallback(
     async (category = logCategory, search = logSearch) => {
+      if (!authenticated) return;
       setLoadingLogs(true);
       try {
         const data = await api.listLogs({ category, search, limit: 150 });
@@ -124,31 +273,83 @@ export default function App() {
         setLoadingLogs(false);
       }
     },
-    [logCategory, logSearch]
+    [authenticated, logCategory, logSearch]
   );
 
+  const loadArbox = useCallback(async () => {
+    if (!authenticated) return;
+    setLoadingArbox(true);
+    try {
+      const [statusRes, sessionsRes, errorsRes] = await Promise.all([
+        api.getArboxStatus(),
+        api.listArboxSessions(),
+        api.listArboxErrors(),
+      ]);
+      setArboxStatus(statusRes.status);
+      setArboxSessions(sessionsRes.sessions);
+      setArboxErrors(errorsRes.errors);
+    } catch {
+      // Handled gracefully in UI
+    } finally {
+      setLoadingArbox(false);
+    }
+  }, [authenticated]);
+
   useEffect(() => {
+    if (!authenticated) return;
+    setLoadingDashboard(true);
     void loadDashboard();
     void loadConversations();
+    void loadBlockedNumbers();
     void loadSettings();
-  }, [loadDashboard, loadConversations, loadSettings]);
+    void loadHandoffAlerts();
+    void loadArbox();
+  }, [
+    authenticated,
+    loadDashboard,
+    loadConversations,
+    loadBlockedNumbers,
+    loadSettings,
+    loadHandoffAlerts,
+    loadArbox,
+  ]);
 
   useEffect(() => {
-    if (activeSection === 'logs') {
+    if (!authenticated) return;
+    if (activeSection === 'monitoring' && monitoringSubTab === 'logs') {
       void loadLogs(logCategory, logSearch);
+    } else if (activeSection === 'conversations' && waSubTab === 'blocked') {
+      void loadBlockedNumbers();
+    } else if (activeSection === 'settings') {
+      void loadHandoffAlerts();
+    } else if (activeSection === 'arbox') {
+      void loadArbox();
     }
-  }, [activeSection, logCategory, logSearch, loadLogs]);
+  }, [
+    authenticated,
+    activeSection,
+    waSubTab,
+    monitoringSubTab,
+    logCategory,
+    logSearch,
+    loadLogs,
+    loadBlockedNumbers,
+    loadHandoffAlerts,
+    loadArbox,
+  ]);
 
   useEffect(() => {
+    if (!authenticated) return;
     if (selectedConversationId) {
       void loadMessages(selectedConversationId);
     } else {
       setMessages([]);
     }
-  }, [selectedConversationId, loadMessages]);
+  }, [authenticated, selectedConversationId, loadMessages]);
 
   // Real-time SSE updates from server
   useEffect(() => {
+    if (!authenticated) return;
     const unsubscribe = subscribeToServerEvents((event) => {
       if (event.type === 'whatsapp_state') {
         setWaState(event.payload);
@@ -201,11 +402,47 @@ export default function App() {
             : prev
         );
         void loadDashboard();
+      } else if (event.type === 'blocked_numbers_updated') {
+        setBlockedNumbers(event.payload);
+        void loadConversations();
+        void loadDashboard();
+      } else if (event.type === 'handoff_alerts_updated') {
+        setHandoffAlerts(event.payload);
+      } else if (event.type === 'arbox_status_updated') {
+        setArboxStatus(event.payload);
       }
     });
 
     return unsubscribe;
-  }, [selectedConversationId, loadDashboard]);
+  }, [authenticated, selectedConversationId, loadDashboard, loadConversations]);
+
+  // Fallback polling while waiting for QR generation/scan so the UI never misses a real Baileys QR
+  useEffect(() => {
+    if (!authenticated) return;
+    if (waState.status !== 'reconnecting' && waState.status !== 'qr_required') return;
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const latest = await api.getWhatsAppStatus();
+        if (cancelled) return;
+        setWaState(latest);
+        if (latest.status === 'qr_required' || latest.status === 'connected') {
+          setWaActionError(null);
+        }
+      } catch {
+        // Ignore transient poll errors; SSE remains primary channel
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [authenticated, waState.status]);
 
   async function handleToggleBot(nextActive: boolean) {
     setTogglingBot(true);
@@ -244,9 +481,28 @@ export default function App() {
     try {
       const next = await api.disconnectWhatsApp();
       setWaState(next);
+      const nextHealth = await api.getHealth().catch(() => null);
+      if (nextHealth) setHealth(nextHealth);
     } catch (err: unknown) {
       setWaActionError(
         err instanceof Error ? err.message : 'שגיאה בניתוק WhatsApp'
+      );
+    } finally {
+      setWaBusy(false);
+    }
+  }
+
+  async function handleUnpairWhatsApp() {
+    setWaBusy(true);
+    setWaActionError(null);
+    try {
+      const next = await api.unpairWhatsApp();
+      setWaState(next);
+      const nextHealth = await api.getHealth().catch(() => null);
+      if (nextHealth) setHealth(nextHealth);
+    } catch (err: unknown) {
+      setWaActionError(
+        err instanceof Error ? err.message : 'שגיאה בביטול קישור WhatsApp'
       );
     } finally {
       setWaBusy(false);
@@ -257,8 +513,9 @@ export default function App() {
     setWaBusy(true);
     setWaActionError(null);
     try {
-      const next = await api.getWhatsAppStatus();
-      setWaState(next);
+      const nextHealth = await api.getHealth();
+      setHealth(nextHealth);
+      setWaState(nextHealth.whatsapp);
     } catch (err: unknown) {
       setWaActionError(
         err instanceof Error ? err.message : 'שגיאה בקבלת סטטוס WhatsApp'
@@ -284,6 +541,25 @@ export default function App() {
     await loadConversations();
   }
 
+  async function handleAddBlockedNumber(phone: string, note: string) {
+    await api.addBlockedNumber(phone, note);
+    await loadBlockedNumbers();
+    await loadConversations();
+    await loadDashboard();
+  }
+
+  async function handleUpdateBlockedNote(id: number, note: string) {
+    await api.updateBlockedNumberNote(id, note);
+    await loadBlockedNumbers();
+  }
+
+  async function handleRemoveBlockedNumber(id: number) {
+    await api.removeBlockedNumber(id);
+    await loadBlockedNumbers();
+    await loadConversations();
+    await loadDashboard();
+  }
+
   async function handleSaveSettings(payload: Omit<BotSettings, 'updatedAt'>) {
     const res = await api.updateSettings(payload);
     setSettings(res.settings);
@@ -291,11 +567,143 @@ export default function App() {
     await loadDashboard();
   }
 
-  function handleNavigate(section: NavSection, conversationId?: string) {
+  async function handleSendTestAlert(phone: string): Promise<HandoffAlertRecord> {
+    const res = await api.sendTestHandoffAlert(phone || undefined);
+    await loadHandoffAlerts();
+    return res.alert;
+  }
+
+  async function handleRetryAlert(alertId: number): Promise<HandoffAlertRecord> {
+    const res = await api.retryHandoffAlert(alertId);
+    await loadHandoffAlerts();
+    return res.alert;
+  }
+
+  async function handleSaveArboxConfig(payload: {
+    apiKey?: string;
+    locationId?: string | null;
+    syncIntervalMinutes?: number;
+    freshnessTtlMinutes?: number;
+    botLiveScheduleEnabled?: boolean;
+    bookingApiEnabled?: boolean;
+  }) {
+    setArboxBusy(true);
+    setArboxActionMessage(null);
+    try {
+      const res = await api.updateArboxConfig(payload);
+      setArboxStatus(res.status);
+      setArboxActionMessage({ type: 'success', text: 'הגדרות Arbox נשמרו בשרת בהצלחה.' });
+      await loadArbox();
+    } catch (err: unknown) {
+      setArboxActionMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'שגיאה בשמירת הגדרות Arbox',
+      });
+    } finally {
+      setArboxBusy(false);
+    }
+  }
+
+  async function handleClearArboxKey() {
+    setArboxBusy(true);
+    setArboxActionMessage(null);
+    try {
+      const res = await api.clearArboxApiKey();
+      setArboxStatus(res.status);
+      setArboxActionMessage({ type: 'success', text: 'מפתח ה-API של Arbox הוסר.' });
+    } catch (err: unknown) {
+      setArboxActionMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'שגיאה בהסרת מפתח Arbox',
+      });
+    } finally {
+      setArboxBusy(false);
+    }
+  }
+
+  async function handleTestArboxConnection() {
+    setArboxBusy(true);
+    setArboxActionMessage(null);
+    try {
+      const res = await api.testArboxConnection();
+      setArboxStatus(res.status);
+      setArboxActionMessage({ type: res.ok ? 'success' : 'error', text: res.message });
+      await loadArbox();
+    } catch (err: unknown) {
+      setArboxActionMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'בדיקת החיבור ל-Arbox נכשלה',
+      });
+      await loadArbox();
+    } finally {
+      setArboxBusy(false);
+    }
+  }
+
+  async function handleManualArboxSync() {
+    setArboxBusy(true);
+    setArboxActionMessage(null);
+    try {
+      const res = await api.syncArboxSchedule();
+      setArboxStatus(res.status);
+      setArboxActionMessage({
+        type: res.ok ? 'success' : 'error',
+        text: res.ok
+          ? `הסנכרון הושלם — סונכרנו ${res.syncedCount} אימונים מ-Arbox.`
+          : res.error || 'סנכרון Arbox נכשל',
+      });
+      await loadArbox();
+    } catch (err: unknown) {
+      setArboxActionMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'שגיאה בסנכרון מול Arbox',
+      });
+      await loadArbox();
+    } finally {
+      setArboxBusy(false);
+    }
+  }
+
+  function handleNavigate(section: NavSection | 'whatsapp' | 'blocked' | 'logs', conversationId?: string) {
+    if (section === 'whatsapp') {
+      setWaSubTab('connect');
+      setActiveSection('conversations');
+      return;
+    }
+    if (section === 'blocked') {
+      setWaSubTab('blocked');
+      setActiveSection('conversations');
+      return;
+    }
+    if (section === 'logs') {
+      setMonitoringSubTab('logs');
+      setActiveSection('monitoring');
+      return;
+    }
     setActiveSection(section);
+    if (section === 'conversations') {
+      setWaSubTab('inbox');
+    }
     if (conversationId) {
       setSelectedConversationId(conversationId);
     }
+  }
+
+  if (!authStatus) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="text-sm text-slate-500">טוען מערכת...</div>
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <AuthGate
+        authStatus={authStatus}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
   }
 
   return (
@@ -305,8 +713,10 @@ export default function App() {
         onSelectSection={(sec) => setActiveSection(sec)}
         botActive={settings?.isActive ?? dashboard?.botActive ?? false}
         waStatus={waState.status}
+        blockedCount={blockedNumbers.length}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        onLogout={handleLogout}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
@@ -325,41 +735,64 @@ export default function App() {
             </h1>
           </div>
 
-          <div className="hidden md:flex items-center gap-6 text-sm text-slate-600">
+          <div className="hidden md:flex items-center gap-5 text-sm text-slate-600">
             <button
               type="button"
-              onClick={() => setActiveSection('dashboard')}
+              onClick={() => {
+                setActiveSection('dashboard');
+              }}
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               לוח בקרה
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection('conversations')}
+              onClick={() => {
+                setWaSubTab('inbox');
+                setActiveSection('conversations');
+              }}
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               שיחות
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection('settings')}
+              onClick={() => {
+                setWaSubTab('blocked');
+                setActiveSection('conversations');
+              }}
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              הגדרות
+              חסומים ({blockedNumbers.length})
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection('logs')}
+              onClick={() => {
+                setActiveSection('analytics');
+              }}
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              יומן פעילות
+              אנליטיקה
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMonitoringSubTab('overview');
+                setActiveSection('monitoring');
+              }}
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              ניטור וגיבויים
             </button>
           </div>
 
           <div className="shrink-0">
             <button
               type="button"
-              onClick={() => setActiveSection('whatsapp')}
+              onClick={() => {
+                setWaSubTab('connect');
+                setActiveSection('conversations');
+              }}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <QrCode className="w-3.5 h-3.5" />
@@ -380,31 +813,177 @@ export default function App() {
             />
           )}
 
-          {activeSection === 'whatsapp' && (
-            <WhatsAppConnectView
-              waState={waState}
-              busy={waBusy}
-              actionError={waActionError}
-              onConnect={handleConnectWhatsApp}
-              onDisconnect={handleDisconnectWhatsApp}
-              onRefresh={handleRefreshWhatsApp}
+          {activeSection === 'conversations' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+                <button
+                  type="button"
+                  onClick={() => setWaSubTab('inbox')}
+                  className={`px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                    waSubTab === 'inbox' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  שיחות מתאמנים ({conversations.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWaSubTab('connect')}
+                  className={`px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                    waSubTab === 'connect' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  חיבור WhatsApp
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWaSubTab('blocked')}
+                  className={`px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                    waSubTab === 'blocked' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  טיפול אנושי / חסומים ({blockedNumbers.length})
+                </button>
+              </div>
+
+              {waSubTab === 'inbox' && (
+                <ConversationsView
+                  conversations={conversations}
+                  selectedId={selectedConversationId}
+                  messages={messages}
+                  loadingList={loadingConversations}
+                  loadingMessages={loadingMessages}
+                  waStatus={waState.status}
+                  searchQuery={conversationSearch}
+                  onSearchChange={setConversationSearch}
+                  onSelectConversation={setSelectedConversationId}
+                  onToggleTakeover={handleToggleTakeover}
+                  onSendManualMessage={handleSendManualMessage}
+                  onBlockPhone={handleAddBlockedNumber}
+                  onOpenBlockedList={() => setWaSubTab('blocked')}
+                />
+              )}
+
+              {waSubTab === 'connect' && (
+                <WhatsAppConnectView
+                  waState={waState}
+                  health={health}
+                  busy={waBusy}
+                  actionError={waActionError}
+                  onConnect={handleConnectWhatsApp}
+                  onDisconnect={handleDisconnectWhatsApp}
+                  onUnpair={handleUnpairWhatsApp}
+                  onRefresh={handleRefreshWhatsApp}
+                />
+              )}
+
+              {waSubTab === 'blocked' && (
+                <BlockedNumbersView
+                  items={blockedNumbers}
+                  loading={loadingBlocked}
+                  onAdd={handleAddBlockedNumber}
+                  onUpdateNote={handleUpdateBlockedNote}
+                  onRemove={handleRemoveBlockedNumber}
+                />
+              )}
+            </div>
+          )}
+
+          {activeSection === 'customers' && (
+            <CustomersView
+              onOpenConversation={(convId) => {
+                setSelectedConversationId(convId);
+                setWaSubTab('inbox');
+                setActiveSection('conversations');
+              }}
             />
           )}
 
-          {activeSection === 'conversations' && (
-            <ConversationsView
-              conversations={conversations}
-              selectedId={selectedConversationId}
-              messages={messages}
-              loadingList={loadingConversations}
-              loadingMessages={loadingMessages}
-              waStatus={waState.status}
-              searchQuery={conversationSearch}
-              onSearchChange={setConversationSearch}
-              onSelectConversation={setSelectedConversationId}
-              onToggleTakeover={handleToggleTakeover}
-              onSendManualMessage={handleSendManualMessage}
+          {activeSection === 'leads' && <LeadsView />}
+
+          {activeSection === 'schedule' && (
+            <ScheduleView onOpenArbox={() => setActiveSection('arbox')} />
+          )}
+
+          {activeSection === 'arbox' && (
+            <ArboxView
+              status={arboxStatus}
+              sessions={arboxSessions}
+              errors={arboxErrors}
+              loading={loadingArbox}
+              busy={arboxBusy}
+              actionMessage={arboxActionMessage}
+              onRefresh={loadArbox}
+              onSaveConfig={handleSaveArboxConfig}
+              onClearKey={handleClearArboxKey}
+              onTestConnection={handleTestArboxConnection}
+              onManualSync={handleManualArboxSync}
             />
+          )}
+
+          {activeSection === 'trials' && <TrialsView />}
+
+          {activeSection === 'tasks' && <TasksView />}
+
+          {activeSection === 'templates' && (
+            <TemplatesView
+              conversations={conversations}
+              waConnected={waState.status === 'connected'}
+            />
+          )}
+
+          {activeSection === 'knowledge' && (
+            <BotKnowledgeView onOpenSettings={() => setActiveSection('settings')} />
+          )}
+
+          {activeSection === 'analytics' && <AnalyticsView />}
+
+          {activeSection === 'monitoring' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+                <button
+                  type="button"
+                  onClick={() => setMonitoringSubTab('overview')}
+                  className={`px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                    monitoringSubTab === 'overview' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  סטטוס אמינות וגיבויים
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMonitoringSubTab('logs')}
+                  className={`px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                    monitoringSubTab === 'logs' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  היסטוריית פעילות מלאה
+                </button>
+              </div>
+
+              {monitoringSubTab === 'overview' ? (
+                <MonitoringView
+                  onOpenLogs={() => setMonitoringSubTab('logs')}
+                  onOpenWhatsApp={() => {
+                    setWaSubTab('connect');
+                    setActiveSection('conversations');
+                  }}
+                  onOpenConversations={() => {
+                    setWaSubTab('inbox');
+                    setActiveSection('conversations');
+                  }}
+                />
+              ) : (
+                <ActivityLogsView
+                  logs={logs}
+                  loading={loadingLogs}
+                  category={logCategory}
+                  search={logSearch}
+                  onCategoryChange={setLogCategory}
+                  onSearchChange={setLogSearch}
+                  onRefresh={() => void loadLogs(logCategory, logSearch)}
+                />
+              )}
+            </div>
           )}
 
           {activeSection === 'settings' && (
@@ -412,19 +991,13 @@ export default function App() {
               settings={settings}
               geminiConfigured={geminiConfigured}
               loading={loadingSettings}
+              waConnected={waState.status === 'connected'}
+              handoffAlerts={handoffAlerts}
+              loadingAlerts={loadingAlerts}
               onSave={handleSaveSettings}
-            />
-          )}
-
-          {activeSection === 'logs' && (
-            <ActivityLogsView
-              logs={logs}
-              loading={loadingLogs}
-              category={logCategory}
-              search={logSearch}
-              onCategoryChange={setLogCategory}
-              onSearchChange={setLogSearch}
-              onRefresh={() => void loadLogs(logCategory, logSearch)}
+              onSendTestAlert={handleSendTestAlert}
+              onRetryAlert={handleRetryAlert}
+              onRefreshAlerts={() => void loadHandoffAlerts()}
             />
           )}
         </main>

@@ -1,17 +1,93 @@
 export type WhatsAppConnectionStatus =
-  | 'disconnected'
-  | 'connecting'
-  | 'qr_ready'
   | 'connected'
-  | 'error';
+  | 'reconnecting'
+  | 'disconnected'
+  | 'qr_required'
+  | 'error'
+  | 'manual_disconnect'
+  | 'unknown';
+
+export type ConversationQuestionType =
+  | 'pricing_menu'
+  | 'pricing_offer'
+  | 'clarify_pricing'
+  | 'trial_offer'
+  | 'schedule_day'
+  | 'class_confirm'
+  | 'explicit_handoff'
+  | 'small_talk'
+  | 'general';
 
 export type MessageDirection = 'inbound' | 'outbound';
 
 export type MessageSenderType = 'trainee' | 'bot' | 'trainer';
 
+export type MessageProcessingStatus =
+  | 'received'
+  | 'processing'
+  | 'processed'
+  | 'send_pending'
+  | 'sent'
+  | 'failed'
+  | 'skipped_manual'
+  | 'skipped_blocked'
+  | 'skipped_inactive'
+  | 'skipped_unsupported';
+
+export type HealthDimensionStatus = 'healthy' | 'degraded' | 'unhealthy' | 'unknown';
+
+export interface HealthDimension {
+  key:
+    | 'whatsapp_connection'
+    | 'websocket_health'
+    | 'incoming_messages'
+    | 'outgoing_messages'
+    | 'bot_processing'
+    | 'gemini_health'
+    | 'database_health';
+  label: string;
+  status: HealthDimensionStatus;
+  detail: string;
+}
+
 export type ActivityCategory = 'message' | 'error' | 'bot_action' | 'whatsapp';
 
 export type ActivityLevel = 'info' | 'warning' | 'error';
+
+export interface StudioClassItem {
+  time: string;
+  name: string;
+}
+
+export interface ConversationStateRecord {
+  conversationId: string;
+  normalizedPhone: string;
+  greeted: boolean;
+  currentTopic: string;
+  activeDay: string | null;
+  offeredItems: StudioClassItem[];
+  lastBotQuestion: string | null;
+  lastQuestionType?: ConversationQuestionType | null;
+  pendingHandoffItem: string | null;
+  awaitingHandoffConfirm: boolean;
+  lastBotReplyAt: string | null;
+  updatedAt: string;
+}
+
+export interface BlockedNumberEntry {
+  id: number;
+  normalizedPhone: string;
+  rawPhone: string;
+  note: string;
+  addedBy: string;
+  createdAt: string;
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  setupRequired: boolean;
+  envConfigured: boolean;
+}
 
 export interface BotSettings {
   isActive: boolean;
@@ -21,6 +97,36 @@ export interface BotSettings {
   businessInfo: string;
   pricingInfo: string;
   workingHours: string;
+  handoffAlertPhone: string;
+  handoffAlertPhones?: string[];
+  updatedAt: string;
+}
+
+export type HandoffAlertStatus = 'pending' | 'sent' | 'failed';
+
+export type HandoffAlertKind = 'handoff' | 'test';
+
+export interface HandoffAlertRecord {
+  id: number;
+  requestKey: string;
+  kind: HandoffAlertKind;
+  conversationId: string | null;
+  customerPhone: string | null;
+  customerName: string | null;
+  customerMessage: string;
+  targetPhone: string;
+  messageText: string;
+  status: HandoffAlertStatus;
+  waMessageId: string | null;
+  errorMessage: string | null;
+  attempts: number;
+  maxAttempts?: number;
+  nextRetryAt?: string | null;
+  requestedAt: string;
+  lastAttemptAt: string | null;
+  sentAt: string | null;
+  resolvedAt?: string | null;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -31,6 +137,37 @@ export interface WhatsAppState {
   connectedName: string | null;
   lastError: string | null;
   updatedAt: string;
+  isSocketOpen: boolean;
+  isReconnectScheduled: boolean;
+  manualDisconnect: boolean;
+  hasSavedSession: boolean;
+  reconnectAttempts: number;
+  disconnectsLast24h: number;
+  lastConnectedAt: string | null;
+  lastDisconnectedAt: string | null;
+  lastReconnectedAt: string | null;
+  lastDisconnectReason: string | null;
+  lastDisconnectCode: number | null;
+  lastEventAt: string | null;
+  lastInboundMessageAt: string | null;
+  pendingQueueCount: number;
+  uptimeSeconds: number;
+}
+
+export interface SystemHealthSummary {
+  serverActive: boolean;
+  serverUptimeSeconds: number;
+  checkedAt: string;
+  botActive: boolean;
+  whatsapp: WhatsAppState;
+  geminiConfigured: boolean;
+  geminiStatus: 'available' | 'cooldown' | 'persistent_failure' | 'missing_key';
+  pendingQueueCount: number;
+  lastInboundMessageAt: string | null;
+  errorCount: number;
+  lastErrorAt: string | null;
+  lastErrorMessage: string | null;
+  hostingNote: string;
 }
 
 export interface ConversationSummary {
@@ -38,6 +175,10 @@ export interface ConversationSummary {
   phone: string;
   contactName: string;
   manualTakeover: boolean;
+  isBlocked: boolean;
+  waitingForHuman?: boolean;
+  handoffAlertStatus?: HandoffAlertStatus | null;
+  handoffAlertError?: string | null;
   lastMessageAt: string | null;
   lastMessageText: string | null;
   lastMessageDirection: MessageDirection | null;
@@ -52,6 +193,8 @@ export interface ChatMessage {
   direction: MessageDirection;
   senderType: MessageSenderType;
   content: string;
+  processingStatus?: MessageProcessingStatus | null;
+  processingError?: string | null;
   createdAt: string;
 }
 
@@ -70,15 +213,364 @@ export interface DashboardSummary {
   botName: string;
   whatsapp: WhatsAppState;
   geminiConfigured: boolean;
+  health?: SystemHealthSummary;
   metrics: {
     receivedMessages: number;
     sentMessages: number;
     activeConversations: number;
     manualTakeoverCount: number;
+    blockedNumbersCount: number;
     errorCount: number;
   };
   recentLogs: ActivityLogEntry[];
   recentConversations: ConversationSummary[];
+}
+
+export type ArboxConnectionStatus =
+  | 'connected'
+  | 'disconnected'
+  | 'pending_setup'
+  | 'auth_error'
+  | 'server_error';
+
+export type ArboxKeySource = 'env' | 'db' | 'none';
+
+export interface ArboxConfigPublic {
+  baseUrl: string;
+  locationId: string | null;
+  syncIntervalMinutes: number;
+  freshnessTtlMinutes: number;
+  botLiveScheduleEnabled: boolean;
+  bookingApiEnabled: boolean;
+  hasApiKey: boolean;
+  apiKeySource: ArboxKeySource;
+  apiKeyMasked: string | null;
+  encryptionEnabled: boolean;
+  updatedAt: string;
+}
+
+export type ArboxSyncState = 'synced' | 'stale' | 'error' | 'not_synced';
+
+export interface ArboxSessionRecord {
+  arboxScheduleId: string;
+  name: string;
+  date: string; // YYYY-MM-DD (Asia/Jerusalem)
+  startTime: string; // HH:mm
+  endTime: string | null;
+  classType: string | null;
+  coachName: string | null;
+  maxCapacity: number | null;
+  registeredCount: number | null;
+  availableSpots: number | null;
+  waitlistCount: number | null;
+  sessionStatus: string | null;
+  syncStatus: ArboxSyncState;
+  syncedAt: string;
+  locationId: string | null;
+}
+
+export interface ArboxErrorLogEntry {
+  id: number;
+  operation: string;
+  statusCode: number | null;
+  message: string;
+  createdAt: string;
+}
+
+export type ArboxBookingStatus =
+  | 'awaiting_confirmation'
+  | 'confirmed'
+  | 'cancelled'
+  | 'failed'
+  | 'unsupported';
+
+export interface ArboxBookingRequestRecord {
+  id: number;
+  conversationId: string;
+  customerPhone: string;
+  arboxScheduleId: string;
+  sessionName: string;
+  sessionDate: string;
+  sessionTime: string;
+  status: ArboxBookingStatus;
+  arboxBookingId: string | null;
+  errorMessage: string | null;
+  requestedAt: string;
+  confirmedAt: string | null;
+  updatedAt: string;
+}
+
+export interface ArboxStatusSummary {
+  connectionStatus: ArboxConnectionStatus;
+  serviceActive: boolean;
+  syncInProgress: boolean;
+  config: ArboxConfigPublic;
+  lastSyncAt: string | null;
+  lastAttemptAt: string | null;
+  lastErrorMessage: string | null;
+  lastErrorCode: number | null;
+  syncedSessionsCount: number;
+  errorCount: number;
+  isDataFresh: boolean;
+  dataAgeSeconds: number | null;
+  webhookNote: string;
+}
+
+export type CustomerStatus = 'active' | 'inactive' | 'trial' | 'vip' | 'paused';
+
+export interface CustomerRecord {
+  id: number;
+  fullName: string;
+  phone: string;
+  email: string | null;
+  status: CustomerStatus;
+  notes: string;
+  tags: string[];
+  conversationId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type LeadStatus =
+  | 'new'
+  | 'contacted'
+  | 'trial_offered'
+  | 'trial_booked'
+  | 'converted'
+  | 'lost';
+
+export interface LeadRecord {
+  id: number;
+  fullName: string;
+  phone: string;
+  source: string;
+  status: LeadStatus;
+  interestNote: string;
+  assignedTo: string;
+  followUpAt: string | null;
+  conversationId: string | null;
+  convertedCustomerId: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TrialStatus =
+  | 'requested'
+  | 'scheduled'
+  | 'completed'
+  | 'no_show'
+  | 'cancelled';
+
+export type TrialPaymentStatus = 'unpaid' | 'paid' | 'waived' | 'refunded';
+
+export interface TrialSessionRecord {
+  id: number;
+  leadId: number | null;
+  customerId: number | null;
+  fullName: string;
+  phone: string;
+  className: string;
+  sessionDate: string;
+  sessionTime: string;
+  priceNis: number;
+  status: TrialStatus;
+  paymentStatus: TrialPaymentStatus;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export type TaskStatus = 'open' | 'in_progress' | 'completed';
+
+export interface TaskNoteRecord {
+  id: number;
+  taskId: number;
+  author: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface TaskRecord {
+  id: number;
+  title: string;
+  description: string;
+  assignee: string;
+  dueDate: string | null;
+  priority: TaskPriority;
+  status: TaskStatus;
+  relatedConversationId: string | null;
+  isOverdue: boolean;
+  isDueSoon: boolean;
+  notes: TaskNoteRecord[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TemplateCategory =
+  | 'initial_inquiry'
+  | 'trial_workout'
+  | 'pricing'
+  | 'schedule'
+  | 'location'
+  | 'class_reminder'
+  | 'lead_followup'
+  | 'post_trial_thanks'
+  | 'welcome_member'
+  | 'class_change';
+
+export interface MessageTemplateRecord {
+  id: number;
+  name: string;
+  category: TemplateCategory;
+  content: string;
+  variables: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TemplateSendLogRecord {
+  id: number;
+  templateId: number | null;
+  templateName: string | null;
+  conversationId: string;
+  targetPhone: string;
+  renderedContent: string;
+  waMessageId: string | null;
+  status: 'sent' | 'failed';
+  errorMessage: string | null;
+  requestKey: string;
+  sentAt: string;
+}
+
+export interface BotResponseMetricRecord {
+  id: number;
+  conversationId: string;
+  responseSource: string;
+  intent: string;
+  modelUsed: string;
+  endToEndMs: number;
+  geminiMs: number;
+  fallbackUsed: boolean;
+  unansweredFlag: boolean;
+  createdAt: string;
+}
+
+export interface AnalyticsDailyPoint {
+  date: string;
+  inboundMessages: number;
+  outboundMessages: number;
+  newConversations: number;
+  leads: number;
+  trials: number;
+}
+
+export interface AnalyticsHourlyPoint {
+  hour: number;
+  inboundCount: number;
+}
+
+export interface AnalyticsTopicCount {
+  topic: string;
+  count: number;
+}
+
+export interface AnalyticsSummary {
+  range: {
+    fromDate: string;
+    toDate: string;
+  };
+  kpis: {
+    newConversations: number;
+    totalConversations: number;
+    inboundMessages: number;
+    outboundMessages: number;
+    botReplies: number;
+    manualReplies: number;
+    handoffConversations: number;
+    botManagedConversations: number;
+    newCustomers: number;
+    newLeads: number;
+    whatsappLeads: number;
+    trialRequests: number;
+    scheduledTrials: number;
+    convertedLeads: number;
+    conversionRatePercent: number | null;
+    avgResponseMs: number | null;
+    medianResponseMs: number | null;
+    responseSamplesCount: number;
+    within3sPercent: number | null;
+    systemErrors: number;
+    fallbackRepliesCount: number;
+  };
+  dailySeries: AnalyticsDailyPoint[];
+  peakHours: AnalyticsHourlyPoint[];
+  peakDays: Array<{ dayOfWeek: number; label: string; inboundCount: number }>;
+  topTopics: AnalyticsTopicCount[];
+  unansweredTopics: AnalyticsTopicCount[];
+  dataNotes: string[];
+}
+
+export interface BackupFileInfo {
+  fileName: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface HostingEnvironmentInfo {
+  runtime: 'cloud_run_serverless' | 'standard_node';
+  serviceDetected: string | null;
+  alwaysOnGuaranteed: boolean;
+  recommendation: string;
+}
+
+export interface MonitoringSnapshot {
+  health: SystemHealthSummary;
+  overallStatus: HealthDimensionStatus;
+  dimensions: HealthDimension[];
+  dbOk: boolean;
+  dbSizeBytes: number;
+  backupsCount: number;
+  lastBackupAt: string | null;
+  lastOutboundMessageAt: string | null;
+  failedAlertsCount: number;
+  failedTemplateSendsCount: number;
+  silentDisconnectSuspected: boolean;
+  activeManualTakeoverCount: number;
+  totalConversationsCount: number;
+  timeSinceLastInboundSeconds: number | null;
+  timeSinceLastOutboundSeconds: number | null;
+  unfinishedMessagesCount: number;
+  failedMessagesCount: number;
+  skippedManualInboundLast24h: number;
+  stuckQueueCount: number;
+  geminiConsecutiveFailures: number;
+  geminiLastSuccessAt: string | null;
+  geminiLastErrorAt: string | null;
+  geminiLastErrorMessage: string | null;
+  hostingEnvironment: HostingEnvironmentInfo;
+  recentErrors: ActivityLogEntry[];
+}
+
+export interface BotKnowledgeSummary {
+  studioName: string;
+  location: {
+    businessName: string;
+    address: string;
+    streetAndNumber: string;
+    city: string;
+    country: string;
+    googleMapsUrl: string;
+  };
+  pricingBlock: string;
+  onboardingBlock: string;
+  trialPriceNis: number;
+  schedule: Record<string, StudioClassItem[]>;
+  handoffAlertPhone: string;
+  handoffAlertPhones?: string[];
+  settings: BotSettings;
+  geminiConfigured: boolean;
 }
 
 export type ServerEvent =
@@ -86,4 +578,9 @@ export type ServerEvent =
   | { type: 'settings_updated'; payload: BotSettings }
   | { type: 'conversation_updated'; payload: ConversationSummary }
   | { type: 'message_created'; payload: ChatMessage }
-  | { type: 'activity_logged'; payload: ActivityLogEntry };
+  | { type: 'activity_logged'; payload: ActivityLogEntry }
+  | { type: 'blocked_numbers_updated'; payload: BlockedNumberEntry[] }
+  | { type: 'handoff_alerts_updated'; payload: HandoffAlertRecord[] }
+  | { type: 'arbox_status_updated'; payload: ArboxStatusSummary };
+
+
