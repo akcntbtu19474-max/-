@@ -63,8 +63,7 @@ function New-CryptoHexSecret {
 function Read-DotEnvLines {
   param([Parameter(Mandatory = $true)][string]$Path)
   if (-not (Test-Path -LiteralPath $Path)) { return @() }
-  $lines = [System.IO.File]::ReadAllLines($Path, [System.Text.Encoding]::UTF8)
-  if ($null -eq $lines) { return @() }
+  [string[]]$lines = @([System.IO.File]::ReadAllLines($Path, [System.Text.Encoding]::UTF8))
   if ($lines.Count -gt 0 -and $null -ne $lines[0]) {
     $lines[0] = $lines[0].TrimStart([char]0xFEFF)
   }
@@ -201,10 +200,12 @@ function Write-EnvFileAtomically {
 #>
 function Test-EncryptedDataStatus {
   param([Parameter(Mandatory = $true)][string]$DataDirFs)
-  $dbFiles = @(
-    (Join-Path $DataDirFs 'trainer_bot.db'),
-    (Join-Path $DataDirFs 'wa_auth.db')
-  ) | Where-Object { Test-Path -LiteralPath $_ }
+  [string[]]$dbFiles = @(
+    @(
+      (Join-Path $DataDirFs 'trainer_bot.db'),
+      (Join-Path $DataDirFs 'wa_auth.db')
+    ) | Where-Object { Test-Path -LiteralPath $_ }
+  )
 
   if ($dbFiles.Count -eq 0) {
     return 'NO_DB'
@@ -248,11 +249,15 @@ console.log(found ? 'ENCRYPTED_FOUND' : 'NO_ENCRYPTED');
   Push-Location -LiteralPath $AppDir
   try {
     $argsList = @('--input-type=module', '-') + $dbFiles
-    $probeOut = $probeScript | & node @argsList 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    [string[]]$probeOut = @($probeScript | & node @argsList 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $probeOut.Count -eq 0) {
       return 'UNKNOWN_DB_EXISTS'
     }
-    $result = ($probeOut | Select-Object -Last 1).ToString().Trim()
+    $lastLine = $probeOut[$probeOut.Count - 1]
+    if ($null -eq $lastLine) {
+      return 'UNKNOWN_DB_EXISTS'
+    }
+    $result = ([string]$lastLine).Trim()
     if ($result -eq 'ENCRYPTED_FOUND' -or $result -eq 'NO_ENCRYPTED') {
       return $result
     }
@@ -274,7 +279,7 @@ Write-Host ''
 # 1) Verify .gitignore excludes .env before creating/editing secrets
 $gitIgnoreOk = $false
 if (Test-Path -LiteralPath $GitIgnorePath) {
-  $giLines = [System.IO.File]::ReadAllLines($GitIgnorePath)
+  [string[]]$giLines = @([System.IO.File]::ReadAllLines($GitIgnorePath))
   foreach ($l in $giLines) {
     $t = $l.Trim()
     if ($t -eq '.env' -or $t -eq '.env*') {
