@@ -110,8 +110,10 @@ const WA_AUTH_DB_PATH = CONFIG_WA_AUTH_DB_PATH;
 const WA_LOCK_FILE_PATH = path.join(DATA_DIR, 'wa_instance.lock');
 const HANDOFF_RETRY_DELAYS_MS = [10_000, 30_000, 90_000, 240_000];
 const WATCHDOG_INTERVAL_MS = 15_000;
-const SILENT_DISCONNECT_THRESHOLD_MS = 75_000;
+const SILENT_DISCONNECT_THRESHOLD_MS = 90_000;
 const KEEP_ALIVE_INTERVAL_MS = 20_000;
+const WATCHDOG_PROBE_TIMEOUT_MS = 10_000;
+const VERSION_FETCH_TIMEOUT_MS = 5_000;
 const CONNECT_TIMEOUT_MS = 20_000;
 const DEFAULT_QUERY_TIMEOUT_MS = 25_000;
 const SEND_MESSAGE_TIMEOUT_MS = 12_000;
@@ -119,6 +121,10 @@ const BATCH_STALL_TIMEOUT_MS = 25_000;
 const APPEND_CATCHUP_WINDOW_MS = 180_000;
 const MAX_RECONNECT_DELAY_MS = 60_000;
 const BASE_RECONNECT_DELAY_MS = 1_500;
+const DNS_MIN_RECONNECT_DELAY_MS = 2_500;
+const RESTART_REQUIRED_FAST_LIMIT = 2;
+const HIGH_RECONNECT_ALERT_THRESHOLD = 5;
+const CLOCK_JUMP_FACTOR = 2;
 
 const SERVER_STARTED_AT_MS = Date.now();
 const SERVER_INSTANCE_ID = crypto.randomUUID();
@@ -184,6 +190,7 @@ type RawWsLike = {
   isClosed?: boolean;
   isClosing?: boolean;
   isConnecting?: boolean;
+  ping?: (data?: unknown, mask?: boolean, cb?: (err?: Error) => void) => void;
   on?: (event: string, listener: (...args: unknown[]) => void) => void;
   off?: (event: string, listener: (...args: unknown[]) => void) => void;
   removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
@@ -204,36 +211,236 @@ function isSocketTransportOpen(sock: WASocket | null): boolean {
   return false;
 }
 
-export function computeReconnectDelayMs(attempt: number, immediate = false): number {
-  if (immediate) return 800;
-  const exp = Math.min(BASE_RECONNECT_DELAY_MS * Math.pow(2, Math.max(0, attempt - 1)), MAX_RECONNECT_DELAY_MS);
-  const jitterFactor = 0.8 + Math.random() * 0.4; // ±20% jitter
-  return Math.round(Math.min(exp * jitterFactor, MAX_RECONNECT_DELAY_MS));
+export type DisconnectCategory =
+  | 'logged_out'
+  | 'forbidden'
+  | 'multidevice_mismatch'
+  | 'connection_replaced'
+  | 'bad_session'
+  | 'restart_required'
+  | 'timeout_408'
+  | 'dns_error'
+  | 'stream_error'
+  | 'network_error'
+  | 'connection_closed'
+  | 'unavailable'
+  | 'unknown_transient';
+
+export interface ClassifiedDisconnect {
+  category: DisconnectCategory;
+  code: number | null;
+  recoverable: boolean;
+  requiresQr: boolean;
+  stopAutoReconnect: boolean;
+  immediateEligible: boolean;
+  delayFloorMs: number;
+  reportImmediateFault: boolean;
+  reasonHebrew: string;
 }
 
-function describeDisconnectReason(code: number | undefined, rawMessage: string): string {
-  switch (code) {
-    case DisconnectReason.loggedOut:
-      return 'המכשיר נותק מחשבון הוואטסאפ בטלפון (401 Logged Out)';
-    case DisconnectReason.forbidden:
-      return 'הגישה נדחתה על ידי שרתי WhatsApp (403 Forbidden)';
-    case DisconnectReason.multideviceMismatch:
-      return 'אי-התאמה בגרסת מכשירים מקושרים (411 Multidevice Mismatch)';
-    case DisconnectReason.connectionReplaced:
-      return 'חיבור אחר החליף את הסשן הזה (440 Connection Replaced)';
-    case DisconnectReason.badSession:
-      return 'קובץ סשן לא תקין (500 Bad Session)';
-    case DisconnectReason.restartRequired:
-      return 'נדרש אתחול קצר של החיבור (515 Restart Required)';
-    case DisconnectReason.connectionClosed:
-      return 'החיבור נסגר על ידי השרת (428 Connection Closed)';
-    case DisconnectReason.connectionLost:
-      return 'אבד קשר רשת מול שרתי WhatsApp (408 Connection Lost/Timed Out)';
-    case DisconnectReason.unavailableService:
-      return 'שירות WhatsApp אינו זמין זמנית (503 Unavailable)';
-    default:
-      return sanitizeLogText(rawMessage || 'החיבור לשרתי WhatsApp נסגר');
+export function classifyDisconnectError(
+  code: number | undefined | null,
+  rawMessage: string
+): ClassifiedDisconnect {
+  const msg = rawMessage || '';
+  const lower = msg.toLowerCase();
+  const numericCode = typeof code === 'number' && Number.isFinite(code) ? code : null;
+
+  if (numericCode === DisconnectReason.loggedOut) {
+    return {
+      category: 'logged_out',
+      code: numericCode,
+      recoverable: false,
+      requiresQr: true,
+      stopAutoReconnect: true,
+      immediateEligible: false,
+      delayFloorMs: 0,
+      reportImmediateFault: true,
+      reasonHebrew: 'המכשיר נותק מחשבון הוואטסאפ בטלפון (401 Logged Out)',
+    };
   }
+  if (numericCode === DisconnectReason.forbidden) {
+    return {
+      category: 'forbidden',
+      code: numericCode,
+      recoverable: false,
+      requiresQr: true,
+      stopAutoReconnect: true,
+      immediateEligible: false,
+      delayFloorMs: 0,
+      reportImmediateFault: true,
+      reasonHebrew: 'הגישה נדחתה על ידי שרתי WhatsApp (403 Forbidden)',
+    };
+  }
+  if (numericCode === DisconnectReason.multideviceMismatch) {
+    return {
+      category: 'multidevice_mismatch',
+      code: numericCode,
+      recoverable: false,
+      requiresQr: true,
+      stopAutoReconnect: true,
+      immediateEligible: false,
+      delayFloorMs: 0,
+      reportImmediateFault: true,
+      reasonHebrew: 'אי-התאמה בגרסת מכשירים מקושרים (411 Multidevice Mismatch)',
+    };
+  }
+  if (numericCode === DisconnectReason.connectionReplaced) {
+    return {
+      category: 'connection_replaced',
+      code: numericCode,
+      recoverable: false,
+      requiresQr: false,
+      stopAutoReconnect: true,
+      immediateEligible: false,
+      delayFloorMs: 0,
+      reportImmediateFault: true,
+      reasonHebrew: 'חיבור אחר החליף את הסשן הזה (440 Connection Replaced)',
+    };
+  }
+  if (numericCode === DisconnectReason.badSession) {
+    return {
+      category: 'bad_session',
+      code: numericCode,
+      recoverable: false,
+      requiresQr: false,
+      stopAutoReconnect: true,
+      immediateEligible: false,
+      delayFloorMs: 0,
+      reportImmediateFault: true,
+      reasonHebrew: 'קובץ סשן לא תקין (500 Bad Session)',
+    };
+  }
+  if (numericCode === DisconnectReason.restartRequired) {
+    return {
+      category: 'restart_required',
+      code: numericCode,
+      recoverable: true,
+      requiresQr: false,
+      stopAutoReconnect: false,
+      immediateEligible: true,
+      delayFloorMs: 600,
+      reportImmediateFault: false,
+      reasonHebrew: 'נדרש אתחול קצר של החיבור (515 Restart Required)',
+    };
+  }
+  if (
+    numericCode === DisconnectReason.connectionLost ||
+    /\b408\b|timed\s*out|connection\s+was\s+lost|connection\s+lost/i.test(lower)
+  ) {
+    return {
+      category: 'timeout_408',
+      code: numericCode ?? DisconnectReason.connectionLost,
+      recoverable: true,
+      requiresQr: false,
+      stopAutoReconnect: false,
+      immediateEligible: false,
+      delayFloorMs: BASE_RECONNECT_DELAY_MS,
+      reportImmediateFault: true,
+      reasonHebrew: 'אבד קשר רשת / חריגת זמן מול שרתי WhatsApp (408 Connection Lost/Timed Out)',
+    };
+  }
+  if (
+    /enotfound|eai_again|getaddrinfo|enodata|dns|ehostunreach|enetunreach/i.test(lower)
+  ) {
+    return {
+      category: 'dns_error',
+      code: numericCode,
+      recoverable: true,
+      requiresQr: false,
+      stopAutoReconnect: false,
+      immediateEligible: false,
+      delayFloorMs: DNS_MIN_RECONNECT_DELAY_MS,
+      reportImmediateFault: true,
+      reasonHebrew: `שגיאת DNS / זמינות רשת זמנית (${sanitizeLogText(msg || 'ENOTFOUND')})`,
+    };
+  }
+  if (
+    /stream\s+errored|stream:error|xmlstreamend|stream\s+error/i.test(lower)
+  ) {
+    return {
+      category: 'stream_error',
+      code: numericCode,
+      recoverable: true,
+      requiresQr: false,
+      stopAutoReconnect: false,
+      immediateEligible: false,
+      delayFloorMs: BASE_RECONNECT_DELAY_MS,
+      reportImmediateFault: true,
+      reasonHebrew: `תקלת זרם זמנית ב-WhatsApp (${sanitizeLogText(msg || 'stream errored out')})`,
+    };
+  }
+  if (
+    /econnreset|econnrefused|epipe|etimedout|socket\s+hang\s+up|network|websocket\s+error|closed\s+before/i.test(lower)
+  ) {
+    return {
+      category: 'network_error',
+      code: numericCode,
+      recoverable: true,
+      requiresQr: false,
+      stopAutoReconnect: false,
+      immediateEligible: false,
+      delayFloorMs: BASE_RECONNECT_DELAY_MS,
+      reportImmediateFault: true,
+      reasonHebrew: `שגיאת רשת זמנית (${sanitizeLogText(msg)})`,
+    };
+  }
+  if (numericCode === DisconnectReason.connectionClosed) {
+    return {
+      category: 'connection_closed',
+      code: numericCode,
+      recoverable: true,
+      requiresQr: false,
+      stopAutoReconnect: false,
+      immediateEligible: false,
+      delayFloorMs: BASE_RECONNECT_DELAY_MS,
+      reportImmediateFault: true,
+      reasonHebrew: 'החיבור נסגר על ידי השרת (428 Connection Closed)',
+    };
+  }
+  if (numericCode === DisconnectReason.unavailableService) {
+    return {
+      category: 'unavailable',
+      code: numericCode,
+      recoverable: true,
+      requiresQr: false,
+      stopAutoReconnect: false,
+      immediateEligible: false,
+      delayFloorMs: DNS_MIN_RECONNECT_DELAY_MS,
+      reportImmediateFault: true,
+      reasonHebrew: 'שירות WhatsApp אינו זמין זמנית (503 Unavailable)',
+    };
+  }
+
+  return {
+    category: 'unknown_transient',
+    code: numericCode,
+    recoverable: true,
+    requiresQr: false,
+    stopAutoReconnect: false,
+    immediateEligible: false,
+    delayFloorMs: BASE_RECONNECT_DELAY_MS,
+    reportImmediateFault: true,
+    reasonHebrew: sanitizeLogText(msg || 'החיבור לשרתי WhatsApp נסגר'),
+  };
+}
+
+export function computeReconnectDelayMs(
+  attempt: number,
+  immediate = false,
+  options?: { baseDelayMs?: number; maxDelayMs?: number; floorMs?: number }
+): number {
+  const base = options?.baseDelayMs ?? BASE_RECONNECT_DELAY_MS;
+  const max = options?.maxDelayMs ?? MAX_RECONNECT_DELAY_MS;
+  if (immediate) {
+    const fastBase = Math.min(900, base);
+    const jitter = 0.75 + Math.random() * 0.5; // random jitter to avoid hammering
+    return Math.round(Math.min(fastBase * jitter, max));
+  }
+  const exp = Math.min(base * Math.pow(2, Math.max(0, attempt - 1)), max);
+  const withFloor = options?.floorMs ? Math.max(exp, Math.min(options.floorMs, max)) : exp;
+  const jitterFactor = 0.8 + Math.random() * 0.4; // ±20% jitter
+  return Math.round(Math.min(withFloor * jitterFactor, max));
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -450,11 +657,15 @@ export interface WhatsAppManagerOptions {
   deps?: Partial<SocketFactoryDeps>;
   watchdogIntervalMs?: number;
   silentThresholdMs?: number;
+  probeTimeoutMs?: number;
+  versionTimeoutMs?: number;
   sendTimeoutMs?: number;
   batchStallTimeoutMs?: number;
   baseReconnectDelayMs?: number;
   maxReconnectDelayMs?: number;
+  highReconnectAlertThreshold?: number;
   enableConsoleLogs?: boolean;
+  probeSocket?: (sock: WASocket, timeoutMs: number) => Promise<boolean>;
 }
 
 export class WhatsAppManager {
@@ -462,25 +673,38 @@ export class WhatsAppManager {
   private readonly deps: SocketFactoryDeps;
   private readonly watchdogIntervalMs: number;
   private readonly silentThresholdMs: number;
+  private readonly probeTimeoutMs: number;
+  private readonly versionTimeoutMs: number;
   private readonly sendTimeoutMs: number;
   private readonly batchStallTimeoutMs: number;
   private readonly baseReconnectDelayMs: number;
   private readonly maxReconnectDelayMs: number;
+  private readonly highReconnectAlertThreshold: number;
   private readonly enableConsoleLogs: boolean;
+  private readonly probeSocketOverride?: (sock: WASocket, timeoutMs: number) => Promise<boolean>;
 
   private sock: WASocket | null = null;
+  private socketGeneration = 0;
+  private cachedWaVersion: [number, number, number] | undefined = undefined;
   private authClose: (() => void) | null = null;
   private wsDetachers: Array<() => void> = [];
   private credsWriteChain: Promise<void> = Promise.resolve();
 
   private manualDisconnect = false;
+  private nonRecoverableStop = false;
   private shuttingDown = false;
   private everConnectedThisRun = false;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private watchdogTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
+  private consecutiveRestartRequiredCount = 0;
+  private consecutiveProbeFailures = 0;
+  private lastReconnectDelayMs: number | null = null;
+  private disconnectedSinceMs = 0;
   private connectInFlight: Promise<WhatsAppState> | null = null;
+  private reconnectInFlight: Promise<void> | null = null;
   private lastEventAtMs = 0;
+  private lastWatchdogTickMs = 0;
   private lastInboundMessageAtMs = 0;
   private connectedSinceMs = 0;
 
@@ -506,11 +730,16 @@ export class WhatsAppManager {
     this.deps = { ...defaultSocketFactory, ...(options?.deps ?? {}) };
     this.watchdogIntervalMs = options?.watchdogIntervalMs ?? WATCHDOG_INTERVAL_MS;
     this.silentThresholdMs = options?.silentThresholdMs ?? SILENT_DISCONNECT_THRESHOLD_MS;
+    this.probeTimeoutMs = options?.probeTimeoutMs ?? WATCHDOG_PROBE_TIMEOUT_MS;
+    this.versionTimeoutMs = options?.versionTimeoutMs ?? VERSION_FETCH_TIMEOUT_MS;
     this.sendTimeoutMs = options?.sendTimeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
     this.batchStallTimeoutMs = options?.batchStallTimeoutMs ?? BATCH_STALL_TIMEOUT_MS;
     this.baseReconnectDelayMs = options?.baseReconnectDelayMs ?? BASE_RECONNECT_DELAY_MS;
     this.maxReconnectDelayMs = options?.maxReconnectDelayMs ?? MAX_RECONNECT_DELAY_MS;
+    this.highReconnectAlertThreshold =
+      options?.highReconnectAlertThreshold ?? HIGH_RECONNECT_ALERT_THRESHOLD;
     this.enableConsoleLogs = options?.enableConsoleLogs ?? true;
+    this.probeSocketOverride = options?.probeSocket;
 
     const meta = getWaConnectionMeta();
     this.manualDisconnect = meta.manualDisconnect;
@@ -525,14 +754,12 @@ export class WhatsAppManager {
     waConsoleLog(level, event, detail);
   }
 
-  private computeDelay(attempt: number, immediate = false): number {
-    if (immediate) return Math.min(800, this.baseReconnectDelayMs);
-    const exp = Math.min(
-      this.baseReconnectDelayMs * Math.pow(2, Math.max(0, attempt - 1)),
-      this.maxReconnectDelayMs
-    );
-    const jitter = 0.8 + Math.random() * 0.4;
-    return Math.round(Math.min(exp * jitter, this.maxReconnectDelayMs));
+  private computeDelay(attempt: number, immediate = false, floorMs?: number): number {
+    return computeReconnectDelayMs(attempt, immediate, {
+      baseDelayMs: this.baseReconnectDelayMs,
+      maxDelayMs: this.maxReconnectDelayMs,
+      floorMs,
+    });
   }
 
   getPendingQueueCount(): number {
@@ -681,8 +908,7 @@ export class WhatsAppManager {
     const lastEventAgeMs = this.lastEventAtMs ? nowMs - this.lastEventAtMs : 0;
     const isWsOpen = isSocketTransportOpen(this.sock);
     const silentDisconnectSuspected =
-      this.status === 'connected' &&
-      (!isWsOpen || (this.lastEventAtMs > 0 && lastEventAgeMs > SILENT_DISCONNECT_THRESHOLD_MS * 2));
+      this.status === 'connected' && (!isWsOpen || this.consecutiveProbeFailures > 0);
 
     const effectiveInboundIso = health.lastInboundMessageAt ?? pipeline.lastInboundCreatedAt;
     const effectiveOutboundIso = lastOutboundMessageAt ?? pipeline.lastOutboundCreatedAt;
@@ -719,9 +945,11 @@ export class WhatsAppManager {
           : 'unhealthy';
     const wsDimDetail =
       this.status === 'connected' && isWsOpen && !silentDisconnectSuspected
-        ? `פתוח ופעיל · אירוע אחרון לפני ${Math.round(lastEventAgeMs / 1000)} שנ׳`
+        ? `פתוח ומגיב · אות פרוטוקול אחרון לפני ${Math.round(lastEventAgeMs / 1000)} שנ׳`
         : silentDisconnectSuspected
-          ? `חשד לניתוק שקט (אין אירוע WS כבר ${Math.round(lastEventAgeMs / 1000)} שנ׳)`
+          ? !isWsOpen
+            ? 'חיבור WebSocket נסגר בפועל'
+            : `בדיקת זמינות (Ping) נכשלה (${this.consecutiveProbeFailures} ברצף)`
           : 'חיבור WebSocket אינו פתוח כרגע';
 
     const incomingDimStatus: HealthDimensionStatus =
@@ -874,19 +1102,120 @@ export class WhatsAppManager {
 
   private startWatchdog(): void {
     if (this.watchdogTimer || this.shuttingDown) return;
+    this.lastWatchdogTickMs = Date.now();
     this.watchdogTimer = setInterval(() => {
       void this.runWatchdogCheck();
     }, this.watchdogIntervalMs);
     this.watchdogTimer.unref?.();
   }
 
+  /**
+   * Active transport-level liveness probe.
+   * Uses Baileys IQ w:p <ping/> query (the same mechanism WhatsApp Web keepalive relies on)
+   * so quiet chats with zero customer messages are NEVER mistaken for a dead socket.
+   */
+  private async probeSocketLiveness(sock: WASocket): Promise<boolean> {
+    if (this.probeSocketOverride) {
+      try {
+        return await withTimeout(
+          this.probeSocketOverride(sock, this.probeTimeoutMs),
+          this.probeTimeoutMs + 1000,
+          'WA_PING_PROBE'
+        );
+      } catch {
+        return false;
+      }
+    }
+
+    const queryFn = (sock as unknown as { query?: (node: unknown, timeoutMs?: number) => Promise<unknown> }).query;
+    if (typeof queryFn === 'function') {
+      const id = `wd_ping_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        await withTimeout(
+          queryFn(
+            {
+              tag: 'iq',
+              attrs: { id, to: 's.whatsapp.net', type: 'get', xmlns: 'w:p' },
+              content: [{ tag: 'ping', attrs: {} }],
+            },
+            this.probeTimeoutMs
+          ),
+          this.probeTimeoutMs + 500,
+          'WA_IQ_PING_PROBE'
+        );
+        return true;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err ?? '');
+        this.logLine('warn', 'watchdog_iq_probe_failed', sanitizeLogText(msg));
+        return false;
+      }
+    }
+
+    const rawWs = getRawWs(sock);
+    const wsPing = rawWs?.ping;
+    const wsOn = rawWs?.on;
+    if (rawWs && typeof wsPing === 'function' && typeof wsOn === 'function') {
+      return await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (rawWs.off) rawWs.off('pong', onPong);
+          else if (rawWs.removeListener) rawWs.removeListener('pong', onPong);
+          resolve(ok);
+        };
+        const onPong = () => finish(true);
+        const timer = setTimeout(() => finish(false), this.probeTimeoutMs);
+        timer.unref?.();
+        wsOn.call(rawWs, 'pong', onPong);
+        try {
+          wsPing.call(rawWs);
+        } catch {
+          finish(false);
+        }
+      });
+    }
+
+    // Fallback when mock/minimal socket exposes no ping mechanism: trust socket.isOpen
+    return isSocketTransportOpen(sock);
+  }
+
   async runWatchdogCheck(): Promise<void> {
-    if (this.shuttingDown || this.manualDisconnect || this.watchdogInFlight) return;
+    if (
+      this.shuttingDown ||
+      this.manualDisconnect ||
+      this.watchdogInFlight ||
+      this.connectInFlight ||
+      this.reconnectInFlight
+    ) {
+      return;
+    }
     this.watchdogInFlight = true;
 
     try {
       const sock = this.sock;
+      const sockGen = this.socketGeneration;
       const now = Date.now();
+      const prevTick = this.lastWatchdogTickMs;
+      this.lastWatchdogTickMs = now;
+      const clockJumpThresholdMs = this.watchdogIntervalMs * CLOCK_JUMP_FACTOR + 5_000;
+      const detectedClockJump = prevTick > 0 && now - prevTick > clockJumpThresholdMs;
+
+      if (detectedClockJump) {
+        const jumpSec = Math.round((now - prevTick) / 1000);
+        this.logLine(
+          'warn',
+          'watchdog_clock_jump',
+          `Process/OS wake gap detected (${jumpSec}s). Probing socket before reconnecting.`
+        );
+        logActivity({
+          category: 'whatsapp',
+          level: 'warning',
+          title: 'זוהתה השהיית מערכת / התעוררות משינה',
+          details: `חלפו ${jumpSec} שנ׳ מאז הבדיקה הקודמת — מריץ בדיקת זמינות (Ping) לחיבור הקיים לפני כל החלטה על ניתוק.`,
+        });
+      }
 
       // Detect any genuinely stuck conversation queue regardless of socket state
       const stuckCount = this.getStuckQueueCount();
@@ -907,7 +1236,6 @@ export class WhatsAppManager {
 
       if (this.status === 'connected') {
         const wsOpen = isSocketTransportOpen(sock);
-        const sinceLastEventMs = this.lastEventAtMs > 0 ? now - this.lastEventAtMs : 0;
 
         if (!wsOpen) {
           this.logLine('warn', 'watchdog_ws_closed', 'WebSocket reported closed while status=connected');
@@ -917,29 +1245,71 @@ export class WhatsAppManager {
             title: 'זוהה ניתוק שקט (WebSocket סגור) — יוזם התחברות מחדש',
             details: 'הסשן השמור נשמר ללא מחיקה.',
           });
-          await this.triggerControlledReconnect(sock, 'זוהה ניתוק שקט — ה-WebSocket נסגר', null, false);
+          await this.triggerControlledReconnect(
+            sock,
+            'זוהה ניתוק שקט — ה-WebSocket נסגר',
+            DisconnectReason.connectionLost,
+            false,
+            'timeout_408'
+          );
           return;
         }
 
-        if (this.lastEventAtMs > 0 && sinceLastEventMs > this.silentThresholdMs) {
+        // Only consider silence when NO transport/protocol frame arrived (NEVER customer messages!)
+        const sinceLastTransportMs = this.lastEventAtMs > 0 ? now - this.lastEventAtMs : 0;
+        const needsProbe =
+          detectedClockJump || (this.lastEventAtMs > 0 && sinceLastTransportMs > this.silentThresholdMs);
+
+        if (needsProbe && sock) {
+          const silenceSec = Math.round(sinceLastTransportMs / 1000);
           this.logLine(
-            'warn',
-            'watchdog_silent_timeout',
-            `No WS activity for ${Math.round(sinceLastEventMs / 1000)}s (threshold ${Math.round(this.silentThresholdMs / 1000)}s)`
+            'info',
+            'watchdog_probe_start',
+            `reason=${detectedClockJump ? 'clock_jump' : 'transport_idle'} idleSec=${silenceSec} thresholdSec=${Math.round(this.silentThresholdMs / 1000)}`
           );
-          logActivity({
-            category: 'whatsapp',
-            level: 'warning',
-            title: 'זוהה קיפאון / חוסר תגובה בחיבור WhatsApp — מרענן חיבור אוטומטית',
-            details: `לא התקבל אירוע או Pong במשך ${Math.round(sinceLastEventMs / 1000)} שניות.`,
-          });
-          await this.triggerControlledReconnect(
-            sock,
-            `ניתוק שקט: אין פעילות WS במשך ${Math.round(sinceLastEventMs / 1000)} שניות`,
-            null,
-            false
-          );
-          return;
+
+          const alive = await this.probeSocketLiveness(sock);
+
+          // Ignore probe result if socket changed or we started disconnecting/reconnecting meanwhile
+          if (this.sock !== sock || this.socketGeneration !== sockGen || this.shuttingDown || this.manualDisconnect) {
+            return;
+          }
+
+          if (alive) {
+            this.lastEventAtMs = Date.now();
+            this.consecutiveProbeFailures = 0;
+            this.logLine(
+              'info',
+              'watchdog_probe_ok',
+              `Socket is alive after ${silenceSec}s without frames (quiet connection preserved)`
+            );
+          } else {
+            this.consecutiveProbeFailures += 1;
+            const stillOpen = isSocketTransportOpen(sock);
+            this.logLine(
+              'warn',
+              'watchdog_probe_failed',
+              `failures=${this.consecutiveProbeFailures} wsOpen=${stillOpen} idleSec=${silenceSec} clockJump=${detectedClockJump}`
+            );
+            logActivity({
+              category: 'whatsapp',
+              level: 'warning',
+              title: 'בדיקת זמינות (Ping) נכשלה — מרענן חיבור WhatsApp',
+              details: detectedClockJump
+                ? `לאחר התעוררות מערכת (${silenceSec} שנ׳), בדיקת החיבור לא נענתה. הסשן השמור נשמר.`
+                : `לא התקבל אות פרוטוקול במשך ${silenceSec} שנ׳ ובדיקת Ping נכשלה. הסשן השמור נשמר.`,
+            });
+            await this.triggerControlledReconnect(
+              sock,
+              detectedClockJump
+                ? `החיבור לא הגיב לאחר השהיית מערכת (${silenceSec} שנ׳)`
+                : `ניתוק שקט מאומת: בדיקת Ping נכשלה לאחר ${silenceSec} שנ׳`,
+              DisconnectReason.connectionLost,
+              false,
+              'timeout_408'
+            );
+            return;
+          }
         }
 
         // Process any due durable handoff & manager alert retries while connection is healthy
@@ -948,16 +1318,27 @@ export class WhatsAppManager {
         return;
       }
 
-      // If disconnected unexpectedly (not manual, not qr_required, not already reconnecting) with saved session
+      // Recover automatically if stranded in error/disconnected with a saved session
+      // (never auto-reconnect on manual_disconnect, qr_required, 440, 500, or 401/403/411)
       if (
-        !this.connectInFlight &&
+        !this.nonRecoverableStop &&
         !this.reconnectTimer &&
-        this.status === 'error' &&
+        (this.status === 'error' || this.status === 'disconnected') &&
         this.hasSavedAuthFile() &&
-        !this.lastError?.includes('440') &&
-        !this.lastError?.includes('500')
+        isWhatsAppManualConnectAllowed()
       ) {
-        this.scheduleReconnect('התאוששות אוטומטית ממצב שגיאה', null, false);
+        this.logLine(
+          'warn',
+          'watchdog_stranded_recovery',
+          `status=${this.status} scheduling automatic reconnect`
+        );
+        this.scheduleReconnect(
+          'התאוששות אוטומטית ממצב מנותק',
+          null,
+          false,
+          'unknown_transient',
+          this.baseReconnectDelayMs
+        );
       }
     } catch (err: unknown) {
       const msg = sanitizeLogText(err instanceof Error ? err.message : 'watchdog error');
@@ -978,31 +1359,38 @@ export class WhatsAppManager {
     this.wsDetachers = [];
   }
 
-  private attachWsListeners(sock: WASocket): void {
+  private attachWsListeners(sock: WASocket, generation: number): void {
     this.detachWsListeners();
     const ws = getRawWs(sock);
     if (!ws?.on) return;
 
     const markAlive = () => {
-      if (this.sock !== sock) return;
+      if (this.sock !== sock || this.socketGeneration !== generation) return;
       this.lastEventAtMs = Date.now();
+      if (this.consecutiveProbeFailures > 0) {
+        this.consecutiveProbeFailures = 0;
+      }
     };
 
     const onWsError = (err: unknown) => {
-      if (this.sock !== sock) return;
+      if (this.sock !== sock || this.socketGeneration !== generation) return;
       const msg = err instanceof Error ? err.message : String(err ?? 'ws error');
-      this.logLine('warn', 'ws_error', msg);
+      const classified = classifyDisconnectError(null, msg);
+      this.logLine('warn', 'ws_error', `category=${classified.category} msg=${msg}`);
     };
 
     const onWsClose = () => {
-      if (this.sock !== sock) return;
+      if (this.sock !== sock || this.socketGeneration !== generation) return;
       this.logLine('warn', 'ws_close', 'Raw WebSocket close event received');
     };
 
+    // Listen to 'frame' as well — Baileys emits 'frame' on EVERY decoded binary/IQ keepalive frame!
     const events: Array<[string, (...args: unknown[]) => void]> = [
       ['open', markAlive],
+      ['ping', markAlive],
       ['pong', markAlive],
       ['message', markAlive],
+      ['frame', markAlive],
       ['error', onWsError],
       ['close', onWsClose],
     ];
@@ -1021,6 +1409,8 @@ export class WhatsAppManager {
       return;
     }
 
+    // Bump generation immediately so any in-flight events/probes for the dying socket become no-ops
+    this.socketGeneration += 1;
     this.detachWsListeners();
 
     const sockToClose = this.sock;
@@ -1059,27 +1449,74 @@ export class WhatsAppManager {
     sourceSock: WASocket | null,
     reason: string,
     code: number | null,
-    immediate: boolean
+    immediate: boolean,
+    category: DisconnectCategory = 'unknown_transient'
   ): Promise<void> {
     if (sourceSock && this.sock !== sourceSock) return;
-    if (this.manualDisconnect || this.shuttingDown) return;
+    if (this.manualDisconnect || this.shuttingDown || this.nonRecoverableStop) return;
+    if (this.reconnectInFlight) {
+      return this.reconnectInFlight;
+    }
 
-    recordWaDisconnectEvent(reason, code, true);
-    await this.cleanupSocket(sourceSock);
-    this.scheduleReconnect(reason, code, immediate);
+    const task = (async () => {
+      if (!this.disconnectedSinceMs) {
+        this.disconnectedSinceMs = Date.now();
+      }
+      recordWaDisconnectEvent(reason, code, true);
+      await this.cleanupSocket(sourceSock);
+      if (this.manualDisconnect || this.shuttingDown || this.nonRecoverableStop) return;
+      this.scheduleReconnect(reason, code, immediate, category);
+    })().finally(() => {
+      this.reconnectInFlight = null;
+    });
+
+    this.reconnectInFlight = task;
+    return task;
   }
 
-  private scheduleReconnect(reason: string, code: number | null, immediate: boolean): void {
-    if (this.manualDisconnect || this.shuttingDown) {
-      this.logLine('info', 'reconnect_skipped', 'manual disconnect or shutdown active');
+  private scheduleReconnect(
+    reason: string,
+    code: number | null,
+    immediate: boolean,
+    category: DisconnectCategory = 'unknown_transient',
+    floorMs?: number
+  ): void {
+    if (this.manualDisconnect || this.shuttingDown || this.nonRecoverableStop) {
+      this.logLine('info', 'reconnect_skipped', 'manual disconnect, shutdown, or non-recoverable stop active');
       return;
     }
     if (this.reconnectTimer) {
-      return; // Already scheduled (single timer guarantee)
+      this.logLine(
+        'info',
+        'reconnect_already_scheduled',
+        `attempt=${this.reconnectAttempts} nextDelay=${this.lastReconnectDelayMs ?? 'unknown'}ms`
+      );
+      return; // Single timer guarantee — no competing reconnect timers
+    }
+
+    if (!this.disconnectedSinceMs) {
+      this.disconnectedSinceMs = Date.now();
+    }
+
+    // Dampen repeated 515 Restart Required loops into exponential backoff
+    let useImmediate = immediate;
+    if (category === 'restart_required') {
+      this.consecutiveRestartRequiredCount += 1;
+      if (this.consecutiveRestartRequiredCount > RESTART_REQUIRED_FAST_LIMIT) {
+        useImmediate = false;
+        this.logLine(
+          'warn',
+          'restart_required_loop_dampened',
+          `consecutive515=${this.consecutiveRestartRequiredCount} switching to exponential backoff`
+        );
+      }
+    } else {
+      this.consecutiveRestartRequiredCount = 0;
     }
 
     this.reconnectAttempts += 1;
-    const delayMs = this.computeDelay(this.reconnectAttempts, immediate);
+    const delayMs = this.computeDelay(this.reconnectAttempts, useImmediate, floorMs);
+    this.lastReconnectDelayMs = delayMs;
 
     this.setState({
       status: 'reconnecting',
@@ -1092,19 +1529,42 @@ export class WhatsAppManager {
     this.logLine(
       'warn',
       'reconnect_scheduled',
-      `attempt=${this.reconnectAttempts} delay=${delayMs}ms code=${code ?? 'none'} reason=${reason}`
+      `attempt=${this.reconnectAttempts} category=${category} code=${code ?? 'none'} delay=${delayMs}ms immediate=${useImmediate} reason=${reason}`
     );
 
     logActivity({
       category: 'whatsapp',
       level: 'warning',
       title: `החיבור נסגר — מתוזמן חיבור מחדש אוטומטי (ניסיון ${this.reconnectAttempts})`,
-      details: `${reason} · בעוד ${(delayMs / 1000).toFixed(1)} שניות (הסשן השמור נשמר).`,
+      details: `[${category}] ${reason} · ממתין ${(delayMs / 1000).toFixed(1)} שנ׳ (הסשן השמור נשמר).`,
     });
+
+    // Escalate to managers after threshold failures while continuing controlled retries
+    if (
+      this.reconnectAttempts === this.highReconnectAlertThreshold ||
+      (this.reconnectAttempts > this.highReconnectAlertThreshold &&
+        (this.reconnectAttempts - this.highReconnectAlertThreshold) % 10 === 0)
+    ) {
+      const downtimeSec = this.disconnectedSinceMs
+        ? Math.max(0, Math.round((Date.now() - this.disconnectedSinceMs) / 1000))
+        : 0;
+      const alertDetail = `כשל ב-${this.reconnectAttempts} ניסיונות חיבור חוזר ברצף (${downtimeSec} שנ׳). סיבה אחרונה: [${category}] ${reason}. המערכת ממשיכה לנסות להתחבר אוטומטית עם הסשן השמור.`;
+      reportSystemFault({
+        alertKey: 'wa_reconnect_repeated_failures',
+        title: `קושי בחיבור מחדש ל-WhatsApp (${this.reconnectAttempts} ניסיונות)`,
+        detail: alertDetail,
+        severity: 'critical',
+      });
+      void this.dispatchOperationalAlert(
+        'wa_reconnect_repeated_failures',
+        `קושי בחיבור מחדש ל-WhatsApp (${this.reconnectAttempts} ניסיונות)`,
+        alertDetail
+      );
+    }
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.manualDisconnect || this.shuttingDown) return;
+      if (this.manualDisconnect || this.shuttingDown || this.nonRecoverableStop) return;
       void this.connect();
     }, delayMs);
     this.reconnectTimer.unref?.();
@@ -1186,32 +1646,62 @@ export class WhatsAppManager {
       return;
     }
 
+    let authToClose: (() => void) | null = null;
     try {
       const auth = await this.deps.createAuth(this.authDbPath);
+      authToClose = auth.close;
       const isPaired = Boolean(auth.state.creds?.me?.id);
       auth.close();
+      authToClose = null;
       if (isPaired) {
         this.logLine('info', 'restore_paired_session', 'Starting automatic reconnect from saved session');
         logActivity({
           category: 'whatsapp',
           level: 'info',
           title: 'נמצאו פרטי חיבור שמורים — משחזר חיבור WhatsApp',
-          details: null,
+          details: 'הסשן השמור נשמר במלואו (ללא צורך בסריקת QR).',
         });
         await this.connect();
       } else {
         this.setState({ status: 'disconnected' });
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'שגיאה בבדיקת סשן שמור';
-      this.logLine('error', 'restore_failed', msg);
-      this.setState({ status: 'error', lastError: sanitizeLogText(msg) });
+      if (authToClose) {
+        try {
+          authToClose();
+        } catch {
+          // Ignore close errors
+        }
+      }
+      const rawMsg = err instanceof Error ? err.message : 'שגיאה בבדיקת סשן שמור';
+      const errCode = (err as NodeJS.ErrnoException | undefined)?.code;
+      const classified = classifyDisconnectError(null, [errCode, rawMsg].filter(Boolean).join(' '));
+      const msg = sanitizeLogText(rawMsg);
+      this.logLine('error', 'restore_failed', `category=${classified.category} msg=${msg}`);
+      this.setState({ status: 'error', lastError: msg });
       logActivity({
         category: 'error',
         level: 'error',
         title: 'כשל בשחזור חיבור WhatsApp שמור',
-        details: sanitizeLogText(msg),
+        details: msg,
       });
+      // If a transient error or fast PM2 restart blocked boot restore, keep trying safely with saved session
+      if (
+        !this.manualDisconnect &&
+        !this.shuttingDown &&
+        !this.nonRecoverableStop &&
+        this.hasSavedAuthFile() &&
+        isWhatsAppManualConnectAllowed()
+      ) {
+        this.startWatchdog();
+        this.scheduleReconnect(
+          classified.reasonHebrew,
+          classified.code,
+          false,
+          classified.category,
+          classified.delayFloorMs
+        );
+      }
     }
   }
 
@@ -1292,12 +1782,35 @@ export class WhatsAppManager {
 
     this.acquireInstanceLock();
     this.manualDisconnect = false;
+    this.nonRecoverableStop = false;
     updateWaConnectionMeta({ manualDisconnect: false });
 
     this.connectInFlight = this.performConnect().finally(() => {
       this.connectInFlight = null;
     });
     return this.connectInFlight;
+  }
+
+  private async resolveWaVersionSafely(): Promise<[number, number, number] | undefined> {
+    try {
+      const fetched = await withTimeout(
+        this.deps.getVersion(),
+        this.versionTimeoutMs,
+        'WA_FETCH_VERSION'
+      );
+      if (fetched) {
+        this.cachedWaVersion = fetched;
+      }
+      return fetched ?? this.cachedWaVersion;
+    } catch (err: unknown) {
+      const msg = sanitizeLogText(err instanceof Error ? err.message : 'version lookup failed');
+      this.logLine(
+        'warn',
+        'version_fetch_skipped',
+        `using=${this.cachedWaVersion ? this.cachedWaVersion.join('.') : 'bundled'} err=${msg}`
+      );
+      return this.cachedWaVersion;
+    }
   }
 
   private async performConnect(): Promise<WhatsAppState> {
@@ -1320,6 +1833,9 @@ export class WhatsAppManager {
     });
 
     try {
+      // Fetch/cache WA version BEFORE opening SQLite auth DB so DNS outages never stall with open DB handles
+      const version = await this.resolveWaVersionSafely();
+
       const auth = await this.deps.createAuth(this.authDbPath);
       this.authClose = auth.close;
 
@@ -1331,8 +1847,7 @@ export class WhatsAppManager {
         // Ignore unsupported chmod
       }
 
-      const version = await this.deps.getVersion();
-
+      const generation = ++this.socketGeneration;
       const sock = this.deps.createSocket({
         ...(version ? { version } : {}),
         auth: auth.state,
@@ -1349,11 +1864,12 @@ export class WhatsAppManager {
 
       this.sock = sock;
       this.lastEventAtMs = Date.now();
-      this.attachWsListeners(sock);
+      this.consecutiveProbeFailures = 0;
+      this.attachWsListeners(sock, generation);
       this.startWatchdog();
 
       sock.ev.on('creds.update', () => {
-        if (this.sock !== sock) return;
+        if (this.sock !== sock || this.socketGeneration !== generation) return;
         this.lastEventAtMs = Date.now();
         this.credsWriteChain = this.credsWriteChain
           .then(async () => {
@@ -1375,7 +1891,7 @@ export class WhatsAppManager {
       });
 
       sock.ev.on('connection.update', async (update) => {
-        if (this.sock !== sock) {
+        if (this.sock !== sock || this.socketGeneration !== generation) {
           this.logLine('info', 'stale_socket_event_ignored', 'Ignoring connection.update from old socket');
           return;
         }
@@ -1390,9 +1906,10 @@ export class WhatsAppManager {
           }
           try {
             const qrCodeDataUrl = await this.deps.renderQr(qr);
-            if (this.sock !== sock) return;
+            if (this.sock !== sock || this.socketGeneration !== generation) return;
             if (this.status === 'connected' && isSocketTransportOpen(sock)) return;
             this.reconnectAttempts = 0;
+            this.consecutiveRestartRequiredCount = 0;
             this.setState({
               status: 'qr_required',
               qrCodeDataUrl,
@@ -1420,12 +1937,32 @@ export class WhatsAppManager {
         }
 
         if (connection === 'open') {
-          if (this.sock !== sock) return;
-          const nowIso = new Date().toISOString();
-          const wasReconnect = this.everConnectedThisRun || this.reconnectAttempts > 0;
+          if (this.sock !== sock || this.socketGeneration !== generation) return;
+          // Verify actual open socket state before claiming Connected!
+          if (!isSocketTransportOpen(sock)) {
+            this.logLine(
+              'warn',
+              'connection_open_not_verified',
+              'Received connection=open while socket transport is not open yet; deferring connected state'
+            );
+            return;
+          }
+
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const attemptsBeforeOpen = this.reconnectAttempts;
+          const downtimeSec = this.disconnectedSinceMs
+            ? Math.max(0, Math.round((nowMs - this.disconnectedSinceMs) / 1000))
+            : 0;
+          const wasReconnect = this.everConnectedThisRun || attemptsBeforeOpen > 0;
           this.everConnectedThisRun = true;
-          this.connectedSinceMs = Date.now();
+          this.connectedSinceMs = nowMs;
+          this.disconnectedSinceMs = 0;
           this.reconnectAttempts = 0;
+          this.consecutiveRestartRequiredCount = 0;
+          this.consecutiveProbeFailures = 0;
+          this.nonRecoverableStop = false;
+          this.lastReconnectDelayMs = null;
           this.clearReconnectTimer();
 
           const phone = extractPhoneFromJid(sock.user?.id);
@@ -1445,14 +1982,23 @@ export class WhatsAppManager {
             lastError: null,
           });
 
-          this.logLine('info', wasReconnect ? 'connection_reopened' : 'connection_open', 'Authenticated and open');
+          this.logLine(
+            'info',
+            wasReconnect ? 'connection_reopened' : 'connection_open',
+            `Authenticated and verified open | attempts=${attemptsBeforeOpen} downtimeSec=${downtimeSec}`
+          );
           logActivity({
             category: 'whatsapp',
             level: 'info',
             title: wasReconnect
               ? 'חיבור WhatsApp שוחזר ואומת בהצלחה'
               : 'WhatsApp מחובר ומאומת בהצלחה',
-            details: phone ? `מספר מחובר: ${phone}` : null,
+            details: [
+              phone ? `מספר מחובר: ${phone}` : null,
+              wasReconnect ? `לאחר ${attemptsBeforeOpen} ניסיונות (${downtimeSec} שנ׳)` : null,
+            ]
+              .filter(Boolean)
+              .join(' · ') || null,
           });
 
           // Recover any fresh unfinished messages saved before a crash or transient disconnect
@@ -1464,134 +2010,166 @@ export class WhatsAppManager {
             title: 'חיבור WhatsApp',
             detail: phone ? `החיבור חזר ופועל (${phone}).` : 'החיבור חזר ופועל.',
           });
+          resolveSystemFault({
+            alertKey: 'wa_reconnect_repeated_failures',
+            title: 'התאוששות מחיבור חוזר',
+            detail: phone
+              ? `החיבור שוחזר בהצלחה (${phone}) לאחר ${attemptsBeforeOpen} ניסיונות.`
+              : `החיבור שוחזר בהצלחה לאחר ${attemptsBeforeOpen} ניסיונות.`,
+          });
           void flushPendingManagerAlerts(undefined, { ignoreBackoff: true });
         }
 
         if (connection === 'close') {
-          if (this.sock !== sock) return;
+          if (this.sock !== sock || this.socketGeneration !== generation) return;
+          if (this.reconnectInFlight) return;
 
-          const boomError = lastDisconnect?.error as
-            | { output?: { statusCode?: number }; message?: string }
-            | undefined;
-          const statusCode = boomError?.output?.statusCode;
-          const reasonText = describeDisconnectReason(statusCode, boomError?.message || '');
+          const closeTask = (async () => {
+            const boomError = lastDisconnect?.error as
+              | { output?: { statusCode?: number }; message?: string; code?: string }
+              | undefined;
+            const statusCode = boomError?.output?.statusCode;
+            const rawMessage = [boomError?.code, boomError?.message].filter(Boolean).join(' ');
+            const classified = classifyDisconnectError(statusCode, rawMessage);
 
-          this.logLine('warn', 'connection_close', `code=${statusCode ?? 'none'} reason=${reasonText}`);
-
-          await this.cleanupSocket(sock);
-
-          if (this.shuttingDown) {
-            return;
-          }
-
-          if (this.manualDisconnect) {
-            recordWaDisconnectEvent('ניתוק ידני על ידי המנהל', statusCode ?? null, false);
-            this.setState({
-              status: 'manual_disconnect',
-              qrCodeDataUrl: null,
-              connectedPhone: null,
-              connectedName: null,
-              lastError: null,
-            });
-            return;
-          }
-
-          recordWaDisconnectEvent(reasonText, statusCode ?? null, true);
-
-          // Non-recoverable auth logout / mismatch -> require fresh QR, DO NOT auto-reconnect loop!
-          if (
-            statusCode === DisconnectReason.loggedOut ||
-            statusCode === DisconnectReason.forbidden ||
-            statusCode === DisconnectReason.multideviceMismatch
-          ) {
-            this.reconnectAttempts = 0;
-            this.setState({
-              status: 'qr_required',
-              qrCodeDataUrl: null,
-              connectedPhone: null,
-              connectedName: null,
-              lastError:
-                'המכשיר נותק מחשבון הוואטסאפ או דורש אימות מחדש. יש לבטל קישור/להתחבר ולסרוק QR מחדש.',
-            });
-            logActivity({
-              category: 'whatsapp',
-              level: 'warning',
-              title: 'נדרשת סריקת QR מחדש ל-WhatsApp',
-              details: reasonText,
-            });
-            void this.dispatchOperationalAlert(
-              'wa_qr_required',
-              'נדרשת סריקת QR חדשה לחיבור WhatsApp',
-              `${reasonText} — לא ניתן לחדש חיבור אוטומטית.`
+            this.logLine(
+              'warn',
+              'connection_close',
+              `category=${classified.category} code=${classified.code ?? 'none'} recoverable=${classified.recoverable} reason=${classified.reasonHebrew}`
             );
-            return;
-          }
 
-          // Another WhatsApp session replaced this one -> DO NOT fight in a reconnect loop!
-          if (statusCode === DisconnectReason.connectionReplaced) {
-            this.reconnectAttempts = 0;
-            this.setState({
-              status: 'disconnected',
-              qrCodeDataUrl: null,
-              connectedPhone: null,
-              connectedName: null,
-              lastError:
-                'חיבור WhatsApp אחר החליף את הסשן הפעיל (440). כדי למנוע התנגשות, החיבור האוטומטי הופסק.',
-            });
-            logActivity({
-              category: 'whatsapp',
-              level: 'warning',
-              title: 'חיבור WhatsApp הוחלף על ידי סשן אחר (440)',
-              details: 'החיבור האוטומטי הושהה למניעת לולאת ניתוקים.',
-            });
-            void this.dispatchOperationalAlert(
-              'wa_connection_replaced',
-              'החיבור הוחלף על ידי סשן WhatsApp אחר (440)',
-              'החיבור האוטומטי נעצר למניעת התנגשות.'
+            await this.cleanupSocket(sock);
+
+            if (this.shuttingDown) {
+              return;
+            }
+
+            if (this.manualDisconnect) {
+              recordWaDisconnectEvent('ניתוק ידני על ידי המנהל', classified.code, false);
+              this.setState({
+                status: 'manual_disconnect',
+                qrCodeDataUrl: null,
+                connectedPhone: null,
+                connectedName: null,
+                lastError: null,
+              });
+              return;
+            }
+
+            if (!this.disconnectedSinceMs) {
+              this.disconnectedSinceMs = Date.now();
+            }
+            recordWaDisconnectEvent(classified.reasonHebrew, classified.code, true);
+
+            // Non-recoverable auth logout / mismatch -> require fresh QR, DO NOT auto-reconnect loop or wipe wa_auth.db!
+            if (classified.requiresQr) {
+              this.nonRecoverableStop = true;
+              this.reconnectAttempts = 0;
+              this.consecutiveRestartRequiredCount = 0;
+              this.setState({
+                status: 'qr_required',
+                qrCodeDataUrl: null,
+                connectedPhone: null,
+                connectedName: null,
+                lastError:
+                  'המכשיר נותק מחשבון הוואטסאפ או דורש אימות מחדש. יש לבטל קישור/להתחבר ולסרוק QR מחדש.',
+              });
+              logActivity({
+                category: 'whatsapp',
+                level: 'warning',
+                title: 'נדרשת סריקת QR מחדש ל-WhatsApp',
+                details: classified.reasonHebrew,
+              });
+              void this.dispatchOperationalAlert(
+                'wa_qr_required',
+                'נדרשת סריקת QR חדשה לחיבור WhatsApp',
+                `${classified.reasonHebrew} — לא ניתן לחדש חיבור אוטומטית.`
+              );
+              return;
+            }
+
+            // Another WhatsApp session replaced this one -> DO NOT fight in a reconnect loop!
+            if (classified.category === 'connection_replaced') {
+              this.nonRecoverableStop = true;
+              this.reconnectAttempts = 0;
+              this.consecutiveRestartRequiredCount = 0;
+              this.setState({
+                status: 'disconnected',
+                qrCodeDataUrl: null,
+                connectedPhone: null,
+                connectedName: null,
+                lastError:
+                  'חיבור WhatsApp אחר החליף את הסשן הפעיל (440). כדי למנוע התנגשות, החיבור האוטומטי הופסק.',
+              });
+              logActivity({
+                category: 'whatsapp',
+                level: 'warning',
+                title: 'חיבור WhatsApp הוחלף על ידי סשן אחר (440)',
+                details: 'החיבור האוטומטי הושהה למניעת לולאת ניתוקים.',
+              });
+              void this.dispatchOperationalAlert(
+                'wa_connection_replaced',
+                'החיבור הוחלף על ידי סשן WhatsApp אחר (440)',
+                'החיבור האוטומטי נעצר למניעת התנגשות.'
+              );
+              return;
+            }
+
+            // Corrupted session -> stop loop and surface explicit diagnostic (never auto-wipe silently)
+            if (classified.category === 'bad_session') {
+              this.nonRecoverableStop = true;
+              this.reconnectAttempts = 0;
+              this.consecutiveRestartRequiredCount = 0;
+              this.setState({
+                status: 'error',
+                qrCodeDataUrl: null,
+                connectedPhone: null,
+                connectedName: null,
+                lastError:
+                  'זוהתה תקלה בקובץ הסשן (500). לחץ על "בטל קישור ונקה סשן" ואז סרוק QR מחדש.',
+              });
+              logActivity({
+                category: 'error',
+                level: 'error',
+                title: 'שגיאת סשן WhatsApp (500)',
+                details: classified.reasonHebrew,
+              });
+              void this.dispatchOperationalAlert(
+                'wa_bad_session',
+                'תקלה בקובץ סשן WhatsApp (500)',
+                'נדרשת התערבות מנהל וניקוי/חיבור מחדש.'
+              );
+              return;
+            }
+
+            // All transient disconnects (408, 515, DNS/ENOTFOUND, stream errored out, 428, 503, network drop):
+            // Persistent Exponential Backoff + Jitter keeping saved session intact!
+            if (classified.reportImmediateFault) {
+              reportSystemFault({
+                alertKey: 'wa_disconnected',
+                title: 'ניתוק מחיבור WhatsApp',
+                detail: classified.reasonHebrew,
+                severity: 'warning',
+              });
+            }
+            this.scheduleReconnect(
+              classified.reasonHebrew,
+              classified.code,
+              classified.immediateEligible,
+              classified.category,
+              classified.delayFloorMs
             );
-            return;
-          }
-
-          // Corrupted session -> stop loop and surface explicit diagnostic (never auto-wipe silently)
-          if (statusCode === DisconnectReason.badSession) {
-            this.reconnectAttempts = 0;
-            this.setState({
-              status: 'error',
-              qrCodeDataUrl: null,
-              connectedPhone: null,
-              connectedName: null,
-              lastError:
-                'זוהתה תקלה בקובץ הסשן (500). לחץ על "בטל קישור ונקה סשן" ואז סרוק QR מחדש.',
-            });
-            logActivity({
-              category: 'error',
-              level: 'error',
-              title: 'שגיאת סשן WhatsApp (500)',
-              details: reasonText,
-            });
-            void this.dispatchOperationalAlert(
-              'wa_bad_session',
-              'תקלה בקובץ סשן WhatsApp (500)',
-              'נדרשת התערבות מנהל וניקוי/חיבור מחדש.'
-            );
-            return;
-          }
-
-          // All transient disconnects (408, 428, 503, 515, network drop, unknown):
-          // Persistent Exponential Backoff + Jitter keeping saved session intact!
-          reportSystemFault({
-            alertKey: 'wa_disconnected',
-            title: 'ניתוק מחיבור WhatsApp',
-            detail: reasonText,
-            severity: 'warning',
+          })().finally(() => {
+            this.reconnectInFlight = null;
           });
-          const immediate = statusCode === DisconnectReason.restartRequired;
-          this.scheduleReconnect(reasonText, statusCode ?? null, immediate);
+
+          this.reconnectInFlight = closeTask;
+          await closeTask;
         }
       });
 
       sock.ev.on('messages.upsert', async (event) => {
-        if (this.sock !== sock) return;
+        if (this.sock !== sock || this.socketGeneration !== generation) return;
         this.lastEventAtMs = Date.now();
 
         const isNotify = event.type === 'notify';
@@ -1630,12 +2208,28 @@ export class WhatsAppManager {
       return this.getState();
     } catch (err: unknown) {
       await this.cleanupSocket();
-      const message = sanitizeLogText(
-        err instanceof Error ? err.message : 'שגיאה באתחול חיבור WhatsApp Web'
-      );
-      this.logLine('error', 'connect_failed', message);
-      if (!this.manualDisconnect && !this.shuttingDown && this.hasSavedAuthFile()) {
-        this.scheduleReconnect(message, null, false);
+      const rawErr = err instanceof Error ? err.message : 'שגיאה באתחול חיבור WhatsApp Web';
+      const errCode = (err as NodeJS.ErrnoException | undefined)?.code;
+      const classified = classifyDisconnectError(null, [errCode, rawErr].filter(Boolean).join(' '));
+      const message = sanitizeLogText(rawErr);
+      this.logLine('error', 'connect_failed', `category=${classified.category} msg=${message}`);
+      if (!this.manualDisconnect && !this.shuttingDown && !this.nonRecoverableStop && this.hasSavedAuthFile()) {
+        if (!this.disconnectedSinceMs) {
+          this.disconnectedSinceMs = Date.now();
+        }
+        reportSystemFault({
+          alertKey: 'wa_disconnected',
+          title: 'כשל באתחול חיבור WhatsApp',
+          detail: classified.reasonHebrew,
+          severity: 'warning',
+        });
+        this.scheduleReconnect(
+          classified.reasonHebrew,
+          classified.code,
+          false,
+          classified.category,
+          classified.delayFloorMs
+        );
         return this.getState();
       }
       this.releaseInstanceLock();
@@ -1664,9 +2258,13 @@ export class WhatsAppManager {
    */
   async disconnect(): Promise<WhatsAppState> {
     this.manualDisconnect = true;
+    this.nonRecoverableStop = false;
     this.clearReconnectTimer();
     this.stopWatchdog();
     this.reconnectAttempts = 0;
+    this.consecutiveRestartRequiredCount = 0;
+    this.consecutiveProbeFailures = 0;
+    this.disconnectedSinceMs = 0;
 
     updateWaConnectionMeta({
       manualDisconnect: true,
@@ -1703,9 +2301,13 @@ export class WhatsAppManager {
    */
   async logoutAndResetSession(): Promise<WhatsAppState> {
     this.manualDisconnect = true;
+    this.nonRecoverableStop = false;
     this.clearReconnectTimer();
     this.stopWatchdog();
     this.reconnectAttempts = 0;
+    this.consecutiveRestartRequiredCount = 0;
+    this.consecutiveProbeFailures = 0;
+    this.disconnectedSinceMs = 0;
 
     updateWaConnectionMeta({
       manualDisconnect: true,
