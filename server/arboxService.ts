@@ -1,3 +1,4 @@
+import { reportSystemFault, resolveSystemFault } from './alertService.ts';
 import {
   ARBOX_ALLOWED_HOST,
   ARBOX_DEFAULT_BASE_URL,
@@ -117,16 +118,37 @@ function asCleanString(value: unknown, maxLen = 120): string | null {
 function extractTimeHm(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
+  // Convert timezone-qualified ISO timestamps (e.g. 2026-12-21T16:00:00Z) to Israel local time
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const parsed = Date.parse(trimmed);
+    if (!Number.isNaN(parsed)) {
+      return new Intl.DateTimeFormat('en-GB', {
+        timeZone: ISRAEL_TZ,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      })
+        .format(new Date(parsed))
+        .replace(/^24:/, '00:');
+    }
+  }
   const matchHm = trimmed.match(/(\d{1,2}):(\d{2})/);
   if (!matchHm) return null;
-  const hh = matchHm[1]!.padStart(2, '0');
-  const mm = matchHm[2]!;
-  return `${hh}:${mm}`;
+  const hour = Number(matchHm[1]);
+  const min = Number(matchHm[2]);
+  if (hour < 0 || hour > 23 || min < 0 || min > 59) return null;
+  return `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
 }
 
 function extractDateYmd(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const parsed = Date.parse(trimmed);
+    if (!Number.isNaN(parsed)) {
+      return formatIsraelDateYmd(new Date(parsed));
+    }
+  }
   const isoMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
   if (isoMatch) return isoMatch[1]!;
   const dmyMatch = trimmed.match(/^(\d{2})[/.-](\d{2})[/.-](\d{4})/);
@@ -136,6 +158,63 @@ function extractDateYmd(raw: unknown): string | null {
     return formatIsraelDateYmd(new Date(parsed));
   }
   return null;
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * Privacy-safe counter: extracts only the integer count of non-cancelled entries in an array.
+ * NEVER reads, copies, logs, or stores trainee names, phones, emails, or IDs.
+ */
+function countActiveArrayItems(value: unknown): number | null {
+  if (!Array.isArray(value)) return null;
+  let count = 0;
+  for (const entry of value) {
+    const obj = asObject(entry);
+    if (obj) {
+      const status = typeof obj.status === 'string' ? obj.status.trim().toLowerCase() : '';
+      if (
+        obj.is_cancelled === true ||
+        obj.cancelled === true ||
+        status === 'cancelled' ||
+        status === 'canceled'
+      ) {
+        continue;
+      }
+    }
+    count++;
+  }
+  return count;
+}
+
+function firstNonNegativeInt(values: unknown[]): number | null {
+  for (const v of values) {
+    const n = asNonNegativeInt(v);
+    if (n !== null) return n;
+  }
+  return null;
+}
+
+function extractRawScheduleItems(payload: unknown): unknown[] {
+  if (Array.isArray(payload)) return payload;
+  const root = asObject(payload);
+  if (!root) return [];
+
+  if (Array.isArray(root.data)) return root.data;
+  const dataObj = asObject(root.data);
+  if (dataObj) {
+    for (const key of ['items', 'schedule', 'schedules', 'sessions', 'classes', 'results']) {
+      if (Array.isArray(dataObj[key])) return dataObj[key] as unknown[];
+    }
+  }
+  for (const key of ['items', 'schedule', 'schedules', 'sessions', 'classes', 'results']) {
+    if (Array.isArray(root[key])) return root[key] as unknown[];
+  }
+  return [];
 }
 
 /**
@@ -149,74 +228,147 @@ export function mapRawArboxScheduleItem(
   syncedAtIso: string,
   fallbackLocationId: string | null = null
 ): ArboxSessionRecord | null {
-  const idRaw = raw.schedule_id ?? raw.id ?? raw.session_id;
+  const idRaw = raw.schedule_id ?? raw.scheduleId ?? raw.id ?? raw.session_id ?? raw.sessionId;
   const arboxScheduleId =
     typeof idRaw === 'number' || typeof idRaw === 'string'
       ? String(idRaw).trim()
       : '';
   if (!arboxScheduleId) return null;
 
+  const classObj = asObject(raw.class);
+  const occupancyObj = asObject(raw.occupancy);
+  const capacityObj = asObject(raw.capacity);
+
   const name =
     asCleanString(raw.class_name) ??
+    asCleanString(raw.className) ??
     asCleanString(raw.title) ??
     asCleanString(raw.name) ??
-    asCleanString(
-      (raw.class as Record<string, unknown> | undefined)?.name
-    ) ??
+    asCleanString(classObj?.name) ??
+    asCleanString(classObj?.title) ??
     'אימון';
 
   const date =
     extractDateYmd(raw.date) ??
     extractDateYmd(raw.session_date) ??
+    extractDateYmd(raw.sessionDate) ??
     extractDateYmd(raw.start_date) ??
+    extractDateYmd(raw.startDate) ??
     extractDateYmd(raw.start_time) ??
+    extractDateYmd(raw.startTime) ??
     extractDateYmd(raw.start);
   if (!date) return null;
 
   const startTime =
     extractTimeHm(raw.start_time) ??
+    extractTimeHm(raw.startTime) ??
     extractTimeHm(raw.hour) ??
     extractTimeHm(raw.time) ??
     extractTimeHm(raw.start);
   if (!startTime) return null;
 
   const endTime =
-    extractTimeHm(raw.end_time) ?? extractTimeHm(raw.end) ?? null;
+    extractTimeHm(raw.end_time) ??
+    extractTimeHm(raw.endTime) ??
+    extractTimeHm(raw.end) ??
+    null;
 
   const classType =
     asCleanString(raw.class_type) ??
+    asCleanString(raw.classType) ??
     asCleanString(raw.category_name) ??
+    asCleanString(raw.categoryName) ??
     asCleanString(raw.type) ??
+    asCleanString(classObj?.category_name) ??
     null;
 
   // Coach name only if explicitly provided as a staff field (never trainee data)
+  const coachObj = asObject(raw.coach);
   const coachName =
     asCleanString(raw.coach_name) ??
+    asCleanString(raw.coachName) ??
     asCleanString(raw.instructor_name) ??
+    asCleanString(raw.instructorName) ??
     asCleanString(raw.coach) ??
+    asCleanString(coachObj?.name) ??
     null;
 
-  const maxCapacity =
-    asNonNegativeInt(raw.max_users) ??
-    asNonNegativeInt(raw.capacity) ??
-    asNonNegativeInt(raw.max_participants) ??
-    asNonNegativeInt(raw.limit) ??
-    null;
+  const maxCapacity = firstNonNegativeInt([
+    raw.max_users,
+    raw.maxUsers,
+    raw.capacity,
+    raw.max_participants,
+    raw.maxParticipants,
+    raw.max_bookings,
+    raw.maxBookings,
+    raw.max_spots,
+    raw.maxSpots,
+    raw.spots_total,
+    raw.total_spots,
+    raw.class_size,
+    raw.limit,
+    classObj?.max_users,
+    classObj?.capacity,
+    occupancyObj?.max_capacity,
+    occupancyObj?.capacity,
+    capacityObj?.max,
+    capacityObj?.total,
+  ]);
 
   const registeredCount =
-    asNonNegativeInt(raw.booked_count) ??
-    asNonNegativeInt(raw.registered_count) ??
-    asNonNegativeInt(raw.bookings_count) ??
-    asNonNegativeInt(raw.registered) ??
-    asNonNegativeInt(raw.participants_count) ??
+    firstNonNegativeInt([
+      raw.booked_count,
+      raw.bookedCount,
+      raw.registered_count,
+      raw.registeredCount,
+      raw.bookings_count,
+      raw.bookingsCount,
+      raw.registered,
+      raw.participants_count,
+      raw.participantsCount,
+      raw.members_count,
+      raw.membersCount,
+      raw.current_bookings,
+      raw.currentBookings,
+      raw.total_bookings,
+      raw.totalBookings,
+      raw.reservations_count,
+      raw.reservationsCount,
+      raw.registered_users_count,
+      raw.enrolled_count,
+      raw.attending_count,
+      raw.booked,
+      occupancyObj?.registered,
+      occupancyObj?.booked,
+      occupancyObj?.count,
+      capacityObj?.booked,
+      capacityObj?.used,
+    ]) ??
+    countActiveArrayItems(raw.bookings) ??
+    countActiveArrayItems(raw.participants) ??
+    countActiveArrayItems(raw.registered_users) ??
+    countActiveArrayItems(raw.attendees) ??
     null;
 
-  // Compute available spots strictly only when BOTH real capacity and real registered count are available
-  // (or when Arbox explicitly provides available_spots)
-  const explicitAvailable =
-    asNonNegativeInt(raw.available_spots) ??
-    asNonNegativeInt(raw.spots_left) ??
-    asNonNegativeInt(raw.remaining_spots);
+  // Compute available spots strictly only when explicitly provided OR when BOTH real capacity
+  // and real registered count are available — never fabricate missing numbers.
+  const explicitAvailable = firstNonNegativeInt([
+    raw.available_spots,
+    raw.availableSpots,
+    raw.spots_left,
+    raw.spotsLeft,
+    raw.remaining_spots,
+    raw.remainingSpots,
+    raw.free_spots,
+    raw.freeSpots,
+    raw.open_spots,
+    raw.openSpots,
+    raw.remaining,
+    occupancyObj?.available,
+    occupancyObj?.remaining,
+    capacityObj?.available,
+    capacityObj?.remaining,
+  ]);
 
   const availableSpots =
     explicitAvailable !== null
@@ -226,16 +378,25 @@ export function mapRawArboxScheduleItem(
         : null;
 
   const waitlistCount =
-    asNonNegativeInt(raw.waitlist_count) ??
-    asNonNegativeInt(raw.standby_count) ??
-    asNonNegativeInt(raw.waiting_list_count) ??
+    firstNonNegativeInt([
+      raw.waitlist_count,
+      raw.waitlistCount,
+      raw.standby_count,
+      raw.standbyCount,
+      raw.waiting_list_count,
+      raw.waitingListCount,
+      raw.waitlist,
+      occupancyObj?.waitlist,
+    ]) ??
+    countActiveArrayItems(raw.waitlist) ??
+    countActiveArrayItems(raw.waiting_list) ??
     null;
 
   const sessionStatus =
     asCleanString(raw.status, 40) ??
     (raw.is_cancelled === true || raw.cancelled === true ? 'cancelled' : null);
 
-  const locRaw = raw.location_id ?? raw.branch_id ?? fallbackLocationId;
+  const locRaw = raw.location_id ?? raw.locationId ?? raw.branch_id ?? fallbackLocationId;
   const locationId =
     typeof locRaw === 'number' || typeof locRaw === 'string'
       ? String(locRaw).trim() || null
@@ -286,6 +447,7 @@ function buildValidatedUrl(baseUrl: string, apiPath: string, query?: Record<stri
 export class ArboxService {
   private pollTimer: NodeJS.Timeout | null = null;
   private syncInFlight: Promise<{ ok: boolean; syncedCount: number; error?: string; status: ArboxStatusSummary }> | null = null;
+  private syncInFlightRange: { fromDate: string; toDate: string } | null = null;
   private inFlightGets = new Map<string, Promise<unknown>>();
   private lastRequestAtMs = 0;
   private fetchImpl: FetchLike = fetch;
@@ -587,6 +749,33 @@ export class ArboxService {
         title: `שגיאה בחיבור ל-Arbox (${operation})`,
         details: err.message,
       });
+
+      const currentCfg = getStoredArboxConfig();
+      if (err.kind === 'auth_error') {
+        try {
+          reportSystemFault({
+            alertKey: 'arbox_auth_error',
+            title: 'שגיאת הרשאה מול Arbox API',
+            detail: `הבקשה ל-Arbox (${operation}) נכשלה בקוד ${err.statusCode ?? '401/403'}. יש לבדוק את ARBOX_API_KEY והרשאות הסניף. ${err.message}`,
+            severity: 'critical',
+            cooldownMs: 30 * 60_000,
+          });
+        } catch {
+          // Non-fatal alert error
+        }
+      } else if (currentCfg.errorCount >= 3) {
+        try {
+          reportSystemFault({
+            alertKey: 'arbox_repeated_failures',
+            title: `כשלים חוזרים בסנכרון מול Arbox (${currentCfg.errorCount} רצופים)`,
+            detail: `פעולה: ${operation}${err.statusCode ? ` (קוד ${err.statusCode})` : ''}. ${err.message}`,
+            severity: 'warning',
+            cooldownMs: 15 * 60_000,
+          });
+        } catch {
+          // Non-fatal alert error
+        }
+      }
     }
 
     return this.emitStatus();
@@ -660,7 +849,22 @@ export class ArboxService {
         connectionStatus: 'connected',
         lastErrorMessage: null,
         lastErrorCode: null,
+        resetErrorCount: true,
       });
+      try {
+        resolveSystemFault({
+          alertKey: 'arbox_auth_error',
+          title: 'חיבור והרשאה ל-Arbox חזרו לפעול',
+          detail: `בדיקת החיבור הצליחה (${list.length} סניפים).`,
+        });
+        resolveSystemFault({
+          alertKey: 'arbox_repeated_failures',
+          title: 'החיבור ל-Arbox חזר לתפקוד תקין',
+          detail: `בדיקת החיבור הצליחה (${list.length} סניפים).`,
+        });
+      } catch {
+        // Non-fatal
+      }
       const status = this.emitStatus();
       this.logLine('info', 'test_connection_ok', `locations=${list.length}`);
       logActivity({
@@ -741,7 +945,8 @@ export class ArboxService {
             operation: 'sync_schedule',
           });
 
-          const rawItems = Array.isArray(res.data) ? res.data : [];
+          const rawItems = extractRawScheduleItems(res);
+          let addedThisPage = 0;
           for (const item of rawItems) {
             if (!item || typeof item !== 'object') continue;
             const mapped = mapRawArboxScheduleItem(
@@ -754,9 +959,10 @@ export class ArboxService {
             if (seenIds.has(mapped.arboxScheduleId)) continue;
             seenIds.add(mapped.arboxScheduleId);
             allSessions.push(mapped);
+            addedThisPage++;
           }
 
-          if (rawItems.length < limit) {
+          if (rawItems.length < limit || addedThisPage === 0) {
             break;
           }
         }
@@ -767,8 +973,22 @@ export class ArboxService {
           lastSyncAt: attemptAt,
           lastErrorMessage: null,
           lastErrorCode: null,
-          resetErrorCount: false,
+          resetErrorCount: true,
         });
+        try {
+          resolveSystemFault({
+            alertKey: 'arbox_auth_error',
+            title: 'חיבור והרשאה ל-Arbox חזרו לפעול',
+            detail: `סנכרון לוח האימונים הצליח (${allSessions.length} אימונים).`,
+          });
+          resolveSystemFault({
+            alertKey: 'arbox_repeated_failures',
+            title: 'סנכרון Arbox חזר לפעול כסדרו',
+            detail: `סונכרנו בהצלחה ${allSessions.length} אימונים (${fromDate} עד ${toDate}).`,
+          });
+        } catch {
+          // Non-fatal
+        }
 
         const status = this.emitStatus();
         this.logLine(
@@ -802,10 +1022,12 @@ export class ArboxService {
 
     const promise = run();
     this.syncInFlight = promise;
+    this.syncInFlightRange = { fromDate, toDate };
     this.emitStatus();
     promise.finally(() => {
       if (this.syncInFlight === promise) {
         this.syncInFlight = null;
+        this.syncInFlightRange = null;
         this.emitStatus();
       }
     });
@@ -816,23 +1038,61 @@ export class ArboxService {
     fromDate: string;
     toDate: string;
     allowRefresh?: boolean;
+    forceRefresh?: boolean;
   }): Promise<{
     sessions: ArboxSessionRecord[];
     status: ArboxStatusSummary;
     freshness: 'fresh' | 'stale' | 'unavailable' | 'pending_setup';
+    isLiveFetch?: boolean;
+    lastLiveError?: string | null;
   }> {
     let status = this.getStatusSummary();
     if (status.connectionStatus === 'pending_setup') {
-      return { sessions: [], status, freshness: 'pending_setup' };
+      return {
+        sessions: [],
+        status,
+        freshness: 'pending_setup',
+        isLiveFetch: false,
+        lastLiveError: null,
+      };
     }
 
-    if (params.allowRefresh && !status.isDataFresh && !this.syncInFlight) {
-      const synced = await this.syncSchedule({
-        fromDate: params.fromDate,
-        toDate: params.toDate,
-        reason: 'on_demand',
-      });
-      status = synced.status;
+    let isLiveFetch = false;
+    let lastLiveError: string | null = null;
+
+    const shouldRefresh = Boolean(params.forceRefresh || (params.allowRefresh && !status.isDataFresh));
+    if (shouldRefresh) {
+      let coveredByInFlight = false;
+      if (this.syncInFlight) {
+        const activeRange = this.syncInFlightRange;
+        const coversRequested = Boolean(
+          activeRange &&
+            activeRange.fromDate <= params.fromDate &&
+            activeRange.toDate >= params.toDate
+        );
+        const waited = await this.syncInFlight;
+        status = waited.status;
+        if (coversRequested) {
+          coveredByInFlight = true;
+          isLiveFetch = waited.ok;
+          if (!waited.ok) {
+            lastLiveError = waited.error ?? waited.status.lastErrorMessage ?? null;
+          }
+        }
+      }
+
+      if (!coveredByInFlight) {
+        const synced = await this.syncSchedule({
+          fromDate: params.fromDate,
+          toDate: params.toDate,
+          reason: 'on_demand',
+        });
+        status = synced.status;
+        isLiveFetch = synced.ok;
+        if (!synced.ok) {
+          lastLiveError = synced.error ?? synced.status.lastErrorMessage ?? null;
+        }
+      }
     }
 
     const sessions = listArboxSessions({
@@ -841,8 +1101,33 @@ export class ArboxService {
       limit: 200,
     });
 
-    if (status.isDataFresh) {
-      return { sessions, status, freshness: 'fresh' };
+    if (params.forceRefresh && !isLiveFetch) {
+      if (sessions.length > 0 && status.lastSyncAt) {
+        return {
+          sessions: sessions.map((s) => ({ ...s, syncStatus: 'stale' })),
+          status,
+          freshness: 'stale',
+          isLiveFetch: false,
+          lastLiveError,
+        };
+      }
+      return {
+        sessions: [],
+        status,
+        freshness: 'unavailable',
+        isLiveFetch: false,
+        lastLiveError,
+      };
+    }
+
+    if (isLiveFetch || status.isDataFresh) {
+      return {
+        sessions,
+        status,
+        freshness: 'fresh',
+        isLiveFetch,
+        lastLiveError: null,
+      };
     }
 
     if (sessions.length > 0 && status.lastSyncAt) {
@@ -850,10 +1135,18 @@ export class ArboxService {
         sessions: sessions.map((s) => ({ ...s, syncStatus: 'stale' })),
         status,
         freshness: 'stale',
+        isLiveFetch: false,
+        lastLiveError,
       };
     }
 
-    return { sessions: [], status, freshness: 'unavailable' };
+    return {
+      sessions: [],
+      status,
+      freshness: 'unavailable',
+      isLiveFetch: false,
+      lastLiveError,
+    };
   }
 
   /**
@@ -952,6 +1245,7 @@ export class ArboxService {
       fromDate: params.sessionDate,
       toDate: params.sessionDate,
       allowRefresh: true,
+      forceRefresh: true,
     });
     const sessionNow = recheck.sessions.find(
       (s) => s.arboxScheduleId === params.arboxScheduleId

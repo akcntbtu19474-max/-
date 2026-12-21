@@ -7,6 +7,7 @@ import {
   DB_PATH,
   DEFAULT_HANDOFF_ALERT_PHONE,
   DEFAULT_HANDOFF_ALERT_PHONES,
+  PERMANENT_SYSTEM_ALERT_PHONES,
   decryptCredentialPayload,
   encryptCredentialPayload,
   ensureDataDirectory,
@@ -232,12 +233,18 @@ for (const colDef of [
   }
 }
 
-try {
-  db.exec(
-    'CREATE INDEX IF NOT EXISTS idx_messages_processing_status ON messages(processing_status, created_at)'
-  );
-} catch {
-  // Index already exists
+for (const idxSql of [
+  'CREATE INDEX IF NOT EXISTS idx_messages_processing_status ON messages(processing_status, created_at)',
+  'CREATE INDEX IF NOT EXISTS idx_conversations_phone ON conversations(phone)',
+  'CREATE INDEX IF NOT EXISTS idx_conversations_last_message ON conversations(last_message_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_handoff_alerts_conv_status ON handoff_alerts(conversation_id, status)',
+  'CREATE INDEX IF NOT EXISTS idx_processed_wa_processed_at ON processed_wa_messages(processed_at)',
+]) {
+  try {
+    db.exec(idxSql);
+  } catch {
+    // Index already exists
+  }
 }
 
 const DEFAULT_HANDOFF_ALERT_E164 =
@@ -274,8 +281,21 @@ if (!existingSettings) {
     const mergedList = parsePhoneListE164([
       existingSettings.handoff_alert_phone ?? '',
       ...DEFAULT_HANDOFF_ALERT_PHONES,
+      ...PERMANENT_SYSTEM_ALERT_PHONES,
     ]);
     if (mergedList.length > 0) {
+      db.prepare(
+        'UPDATE bot_settings SET handoff_alert_phones = ?, updated_at = ? WHERE id = 1'
+      ).run(mergedList.join(','), new Date().toISOString());
+    }
+  } else {
+    // Additive safeguard: ensure permanent system alert recipients are always persisted in DB
+    const existingList = parsePhoneListE164(currentListRaw);
+    const mergedList = parsePhoneListE164([
+      ...existingList,
+      ...PERMANENT_SYSTEM_ALERT_PHONES,
+    ]);
+    if (mergedList.length > existingList.length) {
       db.prepare(
         'UPDATE bot_settings SET handoff_alert_phones = ?, updated_at = ? WHERE id = 1'
       ).run(mergedList.join(','), new Date().toISOString());
@@ -417,12 +437,11 @@ export function getBotSettings(): BotSettings {
 
 export function getConfiguredHandoffAlertPhones(settings?: BotSettings): string[] {
   const s = settings ?? getBotSettings();
-  const list = parsePhoneListE164(
+  const baseList =
     s.handoffAlertPhones && s.handoffAlertPhones.length > 0
       ? s.handoffAlertPhones
-      : s.handoffAlertPhone
-  );
-  return list;
+      : [s.handoffAlertPhone];
+  return parsePhoneListE164([...baseList, ...PERMANENT_SYSTEM_ALERT_PHONES]);
 }
 
 export function updateBotSettings(
@@ -437,12 +456,13 @@ export function updateBotSettings(
   const normalizedAlertPhone = input.handoffAlertPhone.trim()
     ? (formatInternationalPhoneE164(input.handoffAlertPhone) ?? normalizedList[0] ?? '')
     : (normalizedList[0] ?? '');
-  const finalList =
+  const rawFinal =
     normalizedList.length > 0
       ? normalizedList
       : normalizedAlertPhone
         ? [normalizedAlertPhone]
         : [];
+  const finalList = parsePhoneListE164([...rawFinal, ...PERMANENT_SYSTEM_ALERT_PHONES]);
   db.prepare(
     `UPDATE bot_settings
      SET is_active = ?,
@@ -2551,4 +2571,55 @@ export function getPipelineHealthStats(): PipelineHealthStats {
     lastInboundCreatedAt: lastIn?.created_at ?? null,
     lastOutboundCreatedAt: lastOut?.created_at ?? null,
   };
+}
+
+/**
+ * Safely prunes old transient/operational telemetry rows to keep SQLite compact and fast.
+ * NEVER touches customers, leads, conversations, messages, settings, or backups.
+ */
+export function pruneOldTransientRecords(options?: {
+  processedWaDays?: number;
+  activityLogsDays?: number;
+  metricsDays?: number;
+}): {
+  processedWaDeleted: number;
+  activityLogsDeleted: number;
+  metricsDeleted: number;
+} {
+  const processedWaDays = Math.max(7, options?.processedWaDays ?? 14);
+  const activityLogsDays = Math.max(14, options?.activityLogsDays ?? 45);
+  const metricsDays = Math.max(14, options?.metricsDays ?? 45);
+
+  const now = Date.now();
+  const waCutoff = new Date(now - processedWaDays * 86_400_000).toISOString();
+  const logsCutoff = new Date(now - activityLogsDays * 86_400_000).toISOString();
+  const metricsCutoff = new Date(now - metricsDays * 86_400_000).toISOString();
+
+  let processedWaDeleted = 0;
+  let activityLogsDeleted = 0;
+  let metricsDeleted = 0;
+
+  try {
+    processedWaDeleted = db
+      .prepare('DELETE FROM processed_wa_messages WHERE processed_at < ?')
+      .run(waCutoff).changes;
+  } catch {
+    // Non-fatal
+  }
+  try {
+    activityLogsDeleted = db
+      .prepare('DELETE FROM activity_logs WHERE created_at < ?')
+      .run(logsCutoff).changes;
+  } catch {
+    // Non-fatal
+  }
+  try {
+    metricsDeleted = db
+      .prepare('DELETE FROM bot_response_metrics WHERE created_at < ?')
+      .run(metricsCutoff).changes;
+  } catch {
+    // Non-fatal
+  }
+
+  return { processedWaDeleted, activityLogsDeleted, metricsDeleted };
 }

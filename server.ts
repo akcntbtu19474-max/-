@@ -16,11 +16,56 @@ const CLEAN_SHUTDOWN_MARKER = path.join(DATA_DIR, '.clean_shutdown');
 
 async function bootstrap() {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Security headers compatible with iframe preview embedding (do NOT set X-Frame-Options)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
 
   app.use(express.json({ limit: '64kb' }));
 
   app.use('/api', apiRouter);
+
+  // Clean JSON error handler for malformed JSON bodies or unexpected /api errors (no stack leaks)
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const errObj = err as { status?: number; statusCode?: number; type?: string; message?: string };
+      const isMalformedJson =
+        err instanceof SyntaxError &&
+        (errObj.status === 400 || errObj.statusCode === 400 || errObj.type === 'entity.parse.failed');
+      if (isMalformedJson) {
+        res.status(400).json({ error: 'מבנה ה-JSON בבקשה אינו תקין.' });
+        return;
+      }
+      if (errObj?.type === 'entity.too.large' || errObj?.status === 413) {
+        res.status(413).json({ error: 'גודל הבקשה חורג מהמותר.' });
+        return;
+      }
+      if (req.path.startsWith('/api')) {
+        console.error(
+          `[SERVER] API error on ${req.method} ${req.path}:`,
+          err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)
+        );
+        res.status(500).json({ error: 'אירעה שגיאה פנימית בשרת. נסו שוב מאוחר יותר.' });
+        return;
+      }
+      next(err);
+    }
+  );
 
   const isProduction = process.env.NODE_ENV === 'production';
 

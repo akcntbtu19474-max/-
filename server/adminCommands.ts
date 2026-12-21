@@ -39,7 +39,49 @@ import {
 import type { WhatsAppState } from '../shared/types.ts';
 
 const CONFIRM_TTL_MS = 2 * 60 * 1000;
+const COMMAND_DEBOUNCE_MS = 2500;
 const WA_MAX_CHUNK_CHARS = 3000;
+
+const COMMAND_ALIASES: Record<string, string> = {
+  '!סטוטס': '!סטטוס',
+  '!סטטס': '!סטטוס',
+  '!פקדות': '!פקודות',
+  '!עזרה': '!פקודות',
+  '!בריות': '!בריאות',
+  '!חיבר': '!חיבור',
+  '!תקלה': '!תקלות',
+  '!לוג': '!לוגים',
+  '!בקאפ': '!גיבוי',
+  '!גיבויים': '!גיבוי',
+  '!דוחיומי': '!דוח',
+  '!דו״ח': '!דוח',
+  "!דו'ח": '!דוח',
+  '!התראה': '!התראות',
+  '!תור': '!תורים',
+  '!לקוח': '!לקוחות',
+  '!חדש': '!חדשים',
+  '!שיח': '!שיחות',
+  '!ליד': '!לידים',
+  '!חיפוס': '!חיפוש',
+  '!גמינ': '!גמיני',
+  '!בדיקהai': '!בדיקתAI',
+  '!בדיקתai': '!בדיקתAI',
+  '!מצב': '!מצבבוט',
+  '!הפעלה': '!הפעל',
+  '!השה': '!השהה',
+  '!נציג': '!נציגים',
+  '!סגרה': '!סגירה',
+  '!חזרה': '!חזרהלבוט',
+  '!מחיר': '!מחירים',
+  '!מיקם': '!מיקום',
+  '!כתובת': '!מיקום',
+  '!שעה': '!שעות',
+  '!ארבקס': '!ארבוקס',
+  '!ארבקוס': '!ארבוקס',
+  '!arbox': '!ארבוקס',
+};
+
+const recentCommandTimestamps = new Map<string, number>();
 
 interface PendingConfirmation {
   command: '!השהה' | '!סגירה' | '!חזרהלבוט';
@@ -55,7 +97,15 @@ const pendingConfirmations = new Map<string, PendingConfirmation>();
 export interface AdminCommandDeps {
   getWaState: () => WhatsAppState;
   getStartedAtMs: () => number;
-  getArboxStatus?: () => { configured: boolean; lastSyncAt?: string | null; error?: string | null };
+  getArboxStatus?: () => {
+    configured: boolean;
+    connectionStatus?: string;
+    lastSyncAt?: string | null;
+    syncedSessionsCount?: number;
+    isDataFresh?: boolean;
+    errorCount?: number;
+    error?: string | null;
+  };
   getQueueCount?: () => number;
   onSettingsChanged?: () => void;
   onConversationChanged?: (convId: string) => void;
@@ -117,12 +167,13 @@ function formatUptimeHe(ms: number): string {
 
 function formatCommandsCatalog(): string {
   return [
-    '📋 פקודות ניהול — No Limits Bot (30 פקודות)',
+    '📋 פקודות ניהול — No Limits Bot (31 פקודות)',
     '',
     '1️⃣ מערכת ובריאות:',
     '• !פקודות — רשימת כל הפקודות',
     '• !סטטוס — מצב כללי של הבוט, השרת והחיבור',
     '• !חיבור — פרטי חיבור WhatsApp והמספר המחובר',
+    '• !ארבוקס — סטטוס סנכרון, אימונים ושגיאות מול Arbox',
     '• !בריאות — בריאות DB, זיכרון, זמן פעילות ותור',
     '• !תקלות — תקלות פעילות ואחרונות במערכת',
     '• !לוגים — לוגים אחרונים (מסוננים מסודות)',
@@ -161,11 +212,19 @@ function formatCommandsCatalog(): string {
     '• !מחירים — מחירון No Limits הרשמי',
     '• !מיקום — כתובת וניווט Google Maps',
     '• !שעות — לוח האימונים השבועי',
+    '',
+    '💡 טיפ: הפקודות תומכות גם בשגיאות הקלדה נפוצות (למשל !סטוטס, !פקדות, !ארבקס).',
   ].join('\n');
 }
 
 export function clearPendingConfirmationsForTest(): void {
   pendingConfirmations.clear();
+  recentCommandTimestamps.clear();
+}
+
+export function resolveAdminCommandAlias(rawCmd: string): string {
+  const lowered = rawCmd.trim().toLowerCase();
+  return COMMAND_ALIASES[lowered] ?? COMMAND_ALIASES[rawCmd.trim()] ?? rawCmd.trim();
 }
 
 export function parseAdminCommandText(rawText: string): {
@@ -280,8 +339,26 @@ export async function tryHandleAdminCommand(
 
   const senderNorm = normalizePhoneNumber(input.senderPhone!)!;
   const senderE164 = formatInternationalPhoneE164(senderNorm) ?? senderNorm;
-  const cmd = parsed.command;
+  const cmd = resolveAdminCommandAlias(parsed.command);
   const args = parsed.args;
+
+  // Short duplicate-command debounce (never blocks !אישור / !ביטול)
+  if (cmd !== '!אישור' && cmd !== '!ביטול') {
+    const nowMs = Date.now();
+    if (recentCommandTimestamps.size > 200) {
+      for (const [k, ts] of recentCommandTimestamps) {
+        if (nowMs - ts > COMMAND_DEBOUNCE_MS * 4) {
+          recentCommandTimestamps.delete(k);
+        }
+      }
+    }
+    const dedupKey = `${senderNorm}|${cmd}|${args.toLowerCase()}`;
+    const lastRunMs = recentCommandTimestamps.get(dedupKey);
+    if (lastRunMs !== undefined && nowMs - lastRunMs < COMMAND_DEBOUNCE_MS) {
+      return { handled: true, command: cmd, ok: true, reason: 'debounced_duplicate' };
+    }
+    recentCommandTimestamps.set(dedupKey, nowMs);
+  }
 
   let replyText = '';
   let ok = true;
@@ -348,6 +425,38 @@ export async function tryHandleAdminCommand(
       ]
         .filter(Boolean)
         .join('\n');
+    } else if (cmd === '!ארבוקס') {
+      const arbox = deps.getArboxStatus?.();
+      if (!arbox) {
+        replyText = 'ℹ️ מידע סטטוס Arbox אינו זמין כרגע.';
+      } else {
+        const statusLabel =
+          arbox.connectionStatus === 'connected'
+            ? 'מחובר ✅'
+            : arbox.connectionStatus === 'auth_error'
+              ? 'שגיאת הרשאה (401/403) ❌'
+              : arbox.connectionStatus === 'server_error'
+                ? 'שגיאת שרת/רשת ⚠️'
+                : arbox.connectionStatus === 'pending_setup'
+                  ? 'ממתין להגדרת API Key ⏳'
+                  : arbox.connectionStatus || (arbox.configured ? 'מוגדר' : 'לא מוגדר');
+        replyText = [
+          '🏋️ סטטוס חיבור Arbox',
+          `• מצב: ${statusLabel}`,
+          `• מפתח API מוגדר: ${arbox.configured ? 'כן ✅' : 'לא ❌'}`,
+          `• אימונים מסונכרנים: ${typeof arbox.syncedSessionsCount === 'number' ? arbox.syncedSessionsCount : 'לא זמין'}`,
+          `• סנכרון אחרון: ${arbox.lastSyncAt ? arbox.lastSyncAt.slice(0, 16).replace('T', ' ') : 'אין סנכרון עדיין'}`,
+          typeof arbox.isDataFresh === 'boolean'
+            ? `• עדכניות נתונים: ${arbox.isDataFresh ? 'עדכני ✅' : 'מיושן / לא מסונכרן ⚠️'}`
+            : '',
+          typeof arbox.errorCount === 'number' && arbox.errorCount > 0
+            ? `• רצף שגיאות: ${arbox.errorCount}`
+            : '',
+          arbox.error ? `• שגיאה אחרונה: ${sanitizeSecretText(arbox.error).slice(0, 180)}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      }
     } else if (cmd === '!בריאות') {
       const dbHealth = getDatabaseHealthInfo();
       const mem = process.memoryUsage();
@@ -711,7 +820,7 @@ export async function tryHandleAdminCommand(
     } else {
       // Unknown !command from authorized manager — helpful safe hint
       ok = false;
-      replyText = `ℹ️ פקודה לא מוכרת: ${cmd.slice(0, 40)}. שלח !פקודות כדי לראות את כל 30 הפקודות הזמינות.`;
+      replyText = `ℹ️ פקודה לא מוכרת: ${cmd.slice(0, 40)}. שלח !פקודות כדי לראות את כל 31 הפקודות הזמינות.`;
     }
   } catch (err) {
     ok = false;

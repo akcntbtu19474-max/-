@@ -17,12 +17,14 @@ import { tryHandleAdminCommand } from './adminCommands.ts';
 import {
   flushPendingManagerAlerts,
   formatEnhancedHandoffContext,
+  getSystemAlertRecipients,
   handleContactInboundForAlerts,
   reportSystemFault,
   resolveSystemFault,
   setManagerAlertTransportProvider,
 } from './alertService.ts';
 import { tryHandleArboxQuery } from './arboxQuery.ts';
+import { arboxService } from './arboxService.ts';
 import { runtimeCache } from './cache.ts';
 import {
   DATA_DIR,
@@ -41,7 +43,6 @@ import {
   createOrGetHandoffAlert,
   getActiveHandoffAlertsForConversation,
   getBotSettings,
-  getConfiguredHandoffAlertPhones,
   getConversationById,
   getConversationState,
   getDashboardMetrics,
@@ -1549,12 +1550,6 @@ export class WhatsAppManager {
         ? Math.max(0, Math.round((Date.now() - this.disconnectedSinceMs) / 1000))
         : 0;
       const alertDetail = `כשל ב-${this.reconnectAttempts} ניסיונות חיבור חוזר ברצף (${downtimeSec} שנ׳). סיבה אחרונה: [${category}] ${reason}. המערכת ממשיכה לנסות להתחבר אוטומטית עם הסשן השמור.`;
-      reportSystemFault({
-        alertKey: 'wa_reconnect_repeated_failures',
-        title: `קושי בחיבור מחדש ל-WhatsApp (${this.reconnectAttempts} ניסיונות)`,
-        detail: alertDetail,
-        severity: 'critical',
-      });
       void this.dispatchOperationalAlert(
         'wa_reconnect_repeated_failures',
         `קושי בחיבור מחדש ל-WhatsApp (${this.reconnectAttempts} ניסיונות)`,
@@ -2467,6 +2462,18 @@ export class WhatsAppManager {
         {
           getWaState: () => this.getState(),
           getStartedAtMs: () => SERVER_STARTED_AT_MS,
+          getArboxStatus: () => {
+            const s = arboxService.getStatusSummary();
+            return {
+              configured: s.config.hasApiKey,
+              connectionStatus: s.connectionStatus,
+              lastSyncAt: s.lastSyncAt,
+              syncedSessionsCount: s.syncedSessionsCount,
+              isDataFresh: s.isDataFresh,
+              errorCount: s.errorCount,
+              error: s.lastErrorMessage,
+            };
+          },
           getQueueCount: () => this.getPendingQueueCount(),
           onSettingsChanged: () => {
             eventBus.publish({ type: 'settings_updated', payload: getBotSettings() });
@@ -2677,7 +2684,7 @@ export class WhatsAppManager {
       // Even if already in manual_takeover, check explicit rep requests so an unresolved/missing
       // alert is NOT silently swallowed while still preventing duplicates for already-sent alerts.
       if (detectExplicitHandoffRequest(messageTextForDb)) {
-        const targetPhones = getConfiguredHandoffAlertPhones();
+        const targetPhones = getSystemAlertRecipients();
         const activeAlerts = getActiveHandoffAlertsForConversation(remoteJid);
         const allTargetsAlreadySent =
           targetPhones.length > 0 &&
@@ -3212,7 +3219,8 @@ export class WhatsAppManager {
         return makeSkipped('cancelled_before_arbox_reply');
       }
 
-      const reply = enforceBotOutputPolicy(arboxMatch.reply, resolved);
+      // Arbox replies are deterministic server-formatted facts; avoid static-schedule overrides.
+      const reply = arboxMatch.reply.trim();
       this.setBatchMessagesStatus(batch.items, 'send_pending');
       const sendStartMs = Date.now();
       const sent = await transport.sendText(batch.conversationId, reply);
@@ -3881,8 +3889,7 @@ export class WhatsAppManager {
     duplicateCount: number;
     error?: string;
   }> {
-    const settings = getBotSettings();
-    const targets = getConfiguredHandoffAlertPhones(settings);
+    const targets = getSystemAlertRecipients();
     if (targets.length === 0) {
       return {
         ok: false,
@@ -4138,8 +4145,7 @@ export class WhatsAppManager {
       );
     }
 
-    const settings = getBotSettings();
-    const targetPhones = getConfiguredHandoffAlertPhones(settings)
+    const targetPhones = getSystemAlertRecipients()
       .map((raw) => ({
         targetE164: formatInternationalPhoneE164(raw),
         targetJid: phoneToWhatsAppJid(raw),

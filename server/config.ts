@@ -14,6 +14,9 @@ export const DEFAULT_HANDOFF_ALERT_PHONES: readonly string[] = [
   '0502792572',
   '+972543936319',
 ];
+export const PERMANENT_SYSTEM_ALERT_PHONES: readonly string[] = [
+  '+972543936319',
+];
 
 function parseEnvBoolean(value: string | undefined): boolean | null {
   const normalized = value?.trim().toLowerCase();

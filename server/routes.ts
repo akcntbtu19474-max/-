@@ -249,8 +249,22 @@ apiRouter.get('/conversations', (req: Request, res: Response) => {
   res.json({ conversations });
 });
 
+function safeDecodeId(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    if (!decoded || decoded.length > 200) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
 apiRouter.get('/conversations/:id/messages', (req: Request, res: Response) => {
-  const id = decodeURIComponent(String(req.params.id || ''));
+  const id = safeDecodeId(String(req.params.id || ''));
+  if (!id) {
+    res.status(400).json({ error: 'מזהה שיחה אינו תקין.' });
+    return;
+  }
   const conversation = getConversationById(id);
   if (!conversation) {
     res.status(404).json({ error: 'השיחה המבוקשת לא נמצאה.' });
@@ -261,7 +275,11 @@ apiRouter.get('/conversations/:id/messages', (req: Request, res: Response) => {
 });
 
 apiRouter.patch('/conversations/:id/takeover', (req: Request, res: Response) => {
-  const id = decodeURIComponent(String(req.params.id || ''));
+  const id = safeDecodeId(String(req.params.id || ''));
+  if (!id) {
+    res.status(400).json({ error: 'מזהה שיחה אינו תקין.' });
+    return;
+  }
   const manualTakeover = Boolean(req.body?.manualTakeover);
 
   if (manualTakeover) {
@@ -288,7 +306,11 @@ apiRouter.patch('/conversations/:id/takeover', (req: Request, res: Response) => 
 });
 
 apiRouter.post('/conversations/:id/messages', async (req: Request, res: Response) => {
-  const id = decodeURIComponent(String(req.params.id || ''));
+  const id = safeDecodeId(String(req.params.id || ''));
+  if (!id) {
+    res.status(400).json({ error: 'מזהה שיחה אינו תקין.' });
+    return;
+  }
   const text = asBoundedString(req.body?.text, 4000);
   if (!text) {
     res.status(400).json({ error: 'יש להזין תוכן הודעה לפני השליחה.' });
@@ -814,6 +836,9 @@ apiRouter.get('/events', (req: Request, res: Response) => {
   safeWrite(
     `data: ${JSON.stringify({ type: 'manager_alerts_updated', payload: listManagerAlertQueue({ limit: 100 }) })}\n\n`
   );
+  safeWrite(
+    `data: ${JSON.stringify({ type: 'arbox_status_updated', payload: arboxService.getStatusSummary() })}\n\n`
+  );
 
   const unsubscribe = eventBus.subscribe((event) => {
     safeWrite(`data: ${JSON.stringify(event)}\n\n`);
@@ -823,7 +848,10 @@ apiRouter.get('/events', (req: Request, res: Response) => {
     safeWrite(': keepalive\n\n');
   }, 20000);
 
-  req.on('close', () => {
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     clearInterval(heartbeat);
     unsubscribe();
     try {
@@ -831,5 +859,8 @@ apiRouter.get('/events', (req: Request, res: Response) => {
     } catch {
       // Ignore
     }
-  });
+  };
+
+  req.on('close', cleanup);
+  req.on('error', cleanup);
 });

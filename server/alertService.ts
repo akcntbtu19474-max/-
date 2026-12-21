@@ -21,15 +21,25 @@ import {
   upsertAlertCooldown,
   type IsraelDailyStats,
 } from './alertsDb.ts';
-import { DEFAULT_HANDOFF_ALERT_PHONE } from './config.ts';
 import {
+  DEFAULT_HANDOFF_ALERT_PHONE,
+  PERMANENT_SYSTEM_ALERT_PHONES,
+} from './config.ts';
+import { getDatabaseHealthInfo } from './backupService.ts';
+import {
+  getConfiguredHandoffAlertPhones,
   getConversationById,
   getRecentMessagesForContext,
   logActivity,
+  pruneOldTransientRecords,
 } from './db.ts';
 import { generateConversationSummaryWithGemini } from './geminiService.ts';
 import { formatInternationalPhoneE164, normalizePhoneNumber } from './phone.ts';
-import type { ManagerAlertQueueRecord, ManagerAlertSeverity } from '../shared/types.ts';
+import type {
+  ManagerAlertQueueRecord,
+  ManagerAlertSeverity,
+  ManagerAlertType,
+} from '../shared/types.ts';
 
 export const PRIMARY_MANAGER_ALERT_PHONE =
   formatInternationalPhoneE164(DEFAULT_HANDOFF_ALERT_PHONE) ?? '+972502792572';
@@ -101,10 +111,111 @@ function truncateText(text: string, maxLen = 400): string {
   return `${clean.slice(0, maxLen - 1)}…`;
 }
 
+export function getSystemAlertRecipients(explicitTargetPhone?: string): string[] {
+  const seen = new Set<string>();
+  const recipients: string[] = [];
+
+  const pushNormalized = (raw: string | null | undefined) => {
+    if (!raw?.trim()) return;
+    const e164 = formatInternationalPhoneE164(raw);
+    if (e164 && !seen.has(e164)) {
+      seen.add(e164);
+      recipients.push(e164);
+    }
+  };
+
+  if (explicitTargetPhone?.trim()) {
+    pushNormalized(explicitTargetPhone);
+  } else {
+    for (const raw of getConfiguredHandoffAlertPhones()) {
+      pushNormalized(raw);
+    }
+  }
+
+  // Always include permanent system alert recipients on every manager alert path
+  for (const permanentRaw of PERMANENT_SYSTEM_ALERT_PHONES) {
+    pushNormalized(permanentRaw);
+  }
+
+  if (recipients.length === 0) {
+    return [PRIMARY_MANAGER_ALERT_PHONE];
+  }
+  return recipients;
+}
+
+function buildRecipientAlertEventKey(eventKeyBase: string, targetPhone: string): string {
+  return targetPhone === PRIMARY_MANAGER_ALERT_PHONE
+    ? eventKeyBase
+    : `${eventKeyBase}:${targetPhone}`;
+}
+
+/**
+ * Single centralized fan-out dispatcher for ALL durable manager/system alerts.
+ * Guarantees every configured manager AND every permanent recipient (e.g. +972543936319)
+ * receives a dedicated queued copy with independent delivery tracking and deduplication.
+ */
+export function enqueueAlertForAllManagers(params: {
+  eventKeyBase: string;
+  alertType: ManagerAlertType;
+  severity: ManagerAlertSeverity;
+  conversationId?: string | null;
+  customerPhone?: string | null;
+  customerName?: string | null;
+  title: string;
+  messageText: string;
+  metadata?: Record<string, unknown>;
+  maxAttempts?: number;
+  expiresInMs?: number | null;
+  targetPhone?: string;
+}): {
+  anyCreated: boolean;
+  createdCount: number;
+  recipients: string[];
+  primaryRecord?: ManagerAlertQueueRecord;
+  records: ManagerAlertQueueRecord[];
+} {
+  const recipients = getSystemAlertRecipients(params.targetPhone);
+  const records: ManagerAlertQueueRecord[] = [];
+  let anyCreated = false;
+  let createdCount = 0;
+
+  for (const targetPhone of recipients) {
+    const eventKey = buildRecipientAlertEventKey(params.eventKeyBase, targetPhone);
+    const { record, created } = enqueueManagerAlert({
+      eventKey,
+      alertType: params.alertType,
+      severity: params.severity,
+      targetPhone,
+      conversationId: params.conversationId,
+      customerPhone: params.customerPhone,
+      customerName: params.customerName,
+      title: params.title,
+      messageText: params.messageText,
+      metadata: params.metadata,
+      maxAttempts: params.maxAttempts,
+      expiresInMs: params.expiresInMs,
+    });
+    records.push(record);
+    if (created) {
+      anyCreated = true;
+      createdCount += 1;
+    }
+  }
+
+  return {
+    anyCreated,
+    createdCount,
+    recipients,
+    primaryRecord: records[0],
+    records,
+  };
+}
+
 export function isManagerAlertMessageTarget(phoneOrRaw: string): boolean {
   const norm = normalizePhoneNumber(phoneOrRaw);
-  const targetNorm = normalizePhoneNumber(PRIMARY_MANAGER_ALERT_PHONE);
-  return Boolean(norm && targetNorm && norm === targetNorm);
+  if (!norm) return false;
+  const targets = getSystemAlertRecipients();
+  return targets.some((t) => normalizePhoneNumber(t) === norm);
 }
 
 // --- Formatters ---
@@ -381,9 +492,8 @@ export function reportSystemFault(params: {
     return { queued: false, suppressedByCooldown: true };
   }
 
-  // Bucket event_key by cooldown window so restarts inside the same window never duplicate
+  // Bucket event_key by cooldown window (+ recipient via centralized helper) so restarts never duplicate
   const windowBucket = Math.floor(nowMs / Math.max(cooldownMs, 60_000));
-  const eventKey = `fault:${params.alertKey}:${windowBucket}`;
   const messageText = formatSystemFaultAlertMessage({
     alertKey: params.alertKey,
     title: params.title,
@@ -393,18 +503,18 @@ export function reportSystemFault(params: {
     atIso: nowIso,
   });
 
-  const { record, created } = enqueueManagerAlert({
-    eventKey,
+  const { anyCreated, primaryRecord } = enqueueAlertForAllManagers({
+    eventKeyBase: `fault:${params.alertKey}:${windowBucket}`,
     alertType: 'system_fault',
     severity,
-    targetPhone: params.targetPhone ?? PRIMARY_MANAGER_ALERT_PHONE,
+    targetPhone: params.targetPhone,
     title: `תקלת מערכת: ${params.title}`,
     messageText,
     metadata: { alertKey: params.alertKey, occurrences: updated.occurrences },
     expiresInMs: EXPIRY_FAULT_MS,
   });
 
-  if (created) {
+  if (anyCreated) {
     upsertAlertCooldown({
       alertKey: params.alertKey,
       severity,
@@ -415,7 +525,7 @@ export function reportSystemFault(params: {
     void flushPendingManagerAlerts();
   }
 
-  return { queued: created, suppressedByCooldown: false, record };
+  return { queued: anyCreated, suppressedByCooldown: false, record: primaryRecord };
 }
 
 export function resolveSystemFault(params: {
@@ -439,7 +549,6 @@ export function resolveSystemFault(params: {
     resetOccurrences: true,
   });
 
-  const eventKey = `recovery:${params.alertKey}:${existing.firstTriggeredAt ?? nowIso}`;
   const messageText = formatSystemRecoveryAlertMessage({
     alertKey: params.alertKey,
     title: params.title,
@@ -447,21 +556,21 @@ export function resolveSystemFault(params: {
     atIso: nowIso,
   });
 
-  const { created } = enqueueManagerAlert({
-    eventKey,
+  const { anyCreated } = enqueueAlertForAllManagers({
+    eventKeyBase: `recovery:${params.alertKey}:${existing.firstTriggeredAt ?? nowIso}`,
     alertType: 'system_recovery',
     severity: 'info',
-    targetPhone: params.targetPhone ?? PRIMARY_MANAGER_ALERT_PHONE,
+    targetPhone: params.targetPhone,
     title: `שחזור מערכת: ${params.title}`,
     messageText,
     metadata: { alertKey: params.alertKey },
     expiresInMs: EXPIRY_FAULT_MS,
   });
 
-  if (created) {
+  if (anyCreated) {
     void flushPendingManagerAlerts();
   }
-  return { resolved: true, recoveryQueued: created };
+  return { resolved: true, recoveryQueued: anyCreated };
 }
 
 // --- Inbound Contact Hook (New Customer / Returning / Idle Summary) ---
@@ -537,11 +646,10 @@ export async function generateAndQueueConversationSummary(params: {
     atIso: nowIso,
   });
 
-  const { created } = enqueueManagerAlert({
-    eventKey,
+  const { anyCreated } = enqueueAlertForAllManagers({
+    eventKeyBase: eventKey,
     alertType: 'conversation_summary',
     severity: summary.interestLevel === 'גבוהה' ? 'warning' : 'info',
-    targetPhone: PRIMARY_MANAGER_ALERT_PHONE,
     conversationId: params.conversationId,
     customerPhone: formatInternationalPhoneE164(norm) ?? norm,
     customerName: params.displayName,
@@ -556,11 +664,11 @@ export async function generateAndQueueConversationSummary(params: {
     expiresInMs: EXPIRY_SUMMARY_MS,
   });
 
-  if (created) {
+  if (anyCreated) {
     markContactSummarySent(norm, inboundCount, summary.summaryText, nowIso);
     void flushPendingManagerAlerts();
   }
-  return { queued: created };
+  return { queued: anyCreated };
 }
 
 function scheduleIdleSummaryTimer(params: {
@@ -659,11 +767,10 @@ export function handleContactInboundForAlerts(params: {
       firstMessage: params.messageText,
       atIso: params.touchedAtIso,
     });
-    const { created } = enqueueManagerAlert({
-      eventKey,
+    const { anyCreated } = enqueueAlertForAllManagers({
+      eventKeyBase: eventKey,
       alertType: 'new_customer',
       severity: 'info',
-      targetPhone: PRIMARY_MANAGER_ALERT_PHONE,
       conversationId: params.conversationId,
       customerPhone: formatInternationalPhoneE164(norm) ?? norm,
       customerName: touch.profile.displayName || cleanDisplayName,
@@ -673,7 +780,7 @@ export function handleContactInboundForAlerts(params: {
       expiresInMs: EXPIRY_NEW_CUSTOMER_MS,
     });
     markNewCustomerAlertFlag(norm);
-    newCustomerAlertQueued = created;
+    newCustomerAlertQueued = anyCreated;
   } else if (touch.isReturningAfterGap) {
     const lastReturningMs = touch.profile.lastReturningAlertAt
       ? Date.parse(touch.profile.lastReturningAlertAt)
@@ -689,11 +796,10 @@ export function handleContactInboundForAlerts(params: {
         previousLastContactAt: touch.previousLastContactAt,
         atIso: params.touchedAtIso,
       });
-      const { created } = enqueueManagerAlert({
-        eventKey,
+      const { anyCreated } = enqueueAlertForAllManagers({
+        eventKeyBase: eventKey,
         alertType: 'returning_customer',
         severity: 'info',
-        targetPhone: PRIMARY_MANAGER_ALERT_PHONE,
         conversationId: params.conversationId,
         customerPhone: formatInternationalPhoneE164(norm) ?? norm,
         customerName: touch.profile.displayName || cleanDisplayName,
@@ -702,7 +808,7 @@ export function handleContactInboundForAlerts(params: {
         expiresInMs: EXPIRY_RETURNING_MS,
       });
       markContactReturningAlertSent(norm, params.touchedAtIso);
-      returningAlertQueued = created;
+      returningAlertQueued = anyCreated;
     }
   }
 
@@ -760,28 +866,32 @@ export function queueDailyReportIfDue(options?: {
     ? `daily_report:manual:${dateStr}:${Date.now()}`
     : `daily_report:${dateStr}`;
 
-  if (!options?.force && getManagerAlertByEventKey(eventKey)) {
+  const recipients = getSystemAlertRecipients(options?.targetPhone);
+  if (
+    !options?.force &&
+    recipients.every((r) => Boolean(getManagerAlertByEventKey(buildRecipientAlertEventKey(eventKey, r))))
+  ) {
     return { queued: false, dateStr, reason: 'already_queued_for_day' };
   }
 
   const stats = getIsraelDailyActivityStats(dateStr);
   const messageText = formatDailyReportMessage(stats);
 
-  const { created } = enqueueManagerAlert({
-    eventKey,
+  const { anyCreated } = enqueueAlertForAllManagers({
+    eventKeyBase: eventKey,
     alertType: 'daily_report',
     severity: 'info',
-    targetPhone: options?.targetPhone ?? PRIMARY_MANAGER_ALERT_PHONE,
+    targetPhone: options?.targetPhone,
     title: `דוח פעילות יומי (${dateStr})`,
     messageText,
     metadata: { dateStr, newContactsCount: stats.newContactsCount },
     expiresInMs: EXPIRY_DAILY_REPORT_MS,
   });
 
-  if (created) {
+  if (anyCreated) {
     void flushPendingManagerAlerts();
   }
-  return { queued: created, dateStr };
+  return { queued: anyCreated, dateStr };
 }
 
 // --- Persistent Queue Dispatcher (with bounded retry & backoff) ---
@@ -882,11 +992,59 @@ export function getManagerConversationSummaryPreview(conversationId: string): st
 
 // --- Single-Owner Background Scheduler ---
 
+const DB_MAINTENANCE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+let lastDbMaintenanceAtMs = 0;
+
+function runPeriodicDbMaintenance(): void {
+  const nowMs = Date.now();
+  if (lastDbMaintenanceAtMs > 0 && nowMs - lastDbMaintenanceAtMs < DB_MAINTENANCE_INTERVAL_MS) {
+    return;
+  }
+  lastDbMaintenanceAtMs = nowMs;
+
+  try {
+    const health = getDatabaseHealthInfo();
+    if (!health.ok) {
+      reportSystemFault({
+        alertKey: 'sqlite_health_error',
+        title: 'תקלה בבדיקת תקינות מסד הנתונים (SQLite)',
+        detail: 'בדיקת quick_check/health החזירה שגיאה. מומלץ לבדוק את בריאות השרת ואת קבצי הגיבוי.',
+        severity: 'critical',
+        cooldownMs: 30 * 60_000,
+      });
+    } else {
+      resolveSystemFault({
+        alertKey: 'sqlite_health_error',
+        title: 'מסד הנתונים SQLite חזר למצב תקין',
+        detail: `גודל מסד הנתונים: ${Math.round(health.sizeBytes / 1024)} KB.`,
+      });
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    const pruned = pruneOldTransientRecords();
+    const total = pruned.processedWaDeleted + pruned.activityLogsDeleted + pruned.metricsDeleted;
+    if (total > 0) {
+      logActivity({
+        category: 'bot_action',
+        level: 'info',
+        title: `תחזוקת DB אוטומטית: נוקו ${total} רשומות תפעוליות ישנות`,
+        details: `wa_dedup=${pruned.processedWaDeleted}, logs=${pruned.activityLogsDeleted}, metrics=${pruned.metricsDeleted} (נתוני לקוחות, שיחות והגדרות לא שונו).`,
+      });
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
 export function startAlertBackgroundSchedulers(): void {
   if (schedulerTimer) return;
   schedulerTimer = setInterval(() => {
     try {
       queueDailyReportIfDue();
+      runPeriodicDbMaintenance();
       void flushPendingManagerAlerts();
     } catch (err) {
       logActivity({
@@ -902,6 +1060,7 @@ export function startAlertBackgroundSchedulers(): void {
   // Catch up immediately on boot (e.g., if server restarted right after 21:00)
   try {
     queueDailyReportIfDue();
+    runPeriodicDbMaintenance();
   } catch {
     // Non-fatal on startup
   }

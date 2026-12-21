@@ -67,6 +67,7 @@ export interface ParsedArboxQuery {
   dateRange: ParsedDateRange | null;
   timeHm: string | null;
   timeOfDay: 'morning' | 'afternoon' | 'evening' | null;
+  classKeyword: string | null;
 }
 
 function getIsraelWeekdayIndex(ymd: string): number {
@@ -140,15 +141,15 @@ export function parseHebrewDateRange(
     }
   }
 
-  if (/(?<![א-ת])מחרתיים(?![א-ת])/.test(clean)) {
+  if (/(?<![א-ת])[בל]?מחרתיים(?![א-ת])/.test(clean)) {
     const ymd = addDaysToYmd(todayYmd, 2);
     return { fromDate: ymd, toDate: ymd, label: `מחרתיים (${formatHebrewDayAndDate(ymd)})`, isSpecificDay: true };
   }
-  if (/(?<![א-ת])מחר(?![א-ת])/.test(clean)) {
+  if (/(?<![א-ת])[בל]?מחר(?![א-ת])/.test(clean)) {
     const ymd = addDaysToYmd(todayYmd, 1);
     return { fromDate: ymd, toDate: ymd, label: `מחר (${formatHebrewDayAndDate(ymd)})`, isSpecificDay: true };
   }
-  if (/(?<![א-ת])היום(?![א-ת])/.test(clean)) {
+  if (/(?<![א-ת])[בל]?היום(?![א-ת])/.test(clean)) {
     return { fromDate: todayYmd, toDate: todayYmd, label: `היום (${formatHebrewDayAndDate(todayYmd)})`, isSpecificDay: true };
   }
 
@@ -242,13 +243,60 @@ export function parseHebrewTime(text: string): {
     }
   }
 
+  // Bare integer hour with clear time preposition: "של 18", "ב-18", "בשעה 18", "ל-19", "ב 8 בבוקר"
+  const bareHourMatch = clean.match(
+    /(?:^|[\s,?!])(?:בשעה|שעה|לשעה|בשעת|של|ב-?|ל-?)\s*(\d{1,2})(?![/.\d:%])(?!\s*(?:₪|ש"ח|שח|שקל|שקלים|מקומות|מקום|אנשים|מתאמנים|רשומים|נרשמים|דקות|ימים|שעות))/
+  );
+  if (bareHourMatch) {
+    let hour = Number(bareHourMatch[1]);
+    if (hour >= 0 && hour <= 23) {
+      if ((isEveningHint || isAfternoonHint) && hour >= 1 && hour <= 11) {
+        hour += 12;
+      }
+      return {
+        timeHm: `${String(hour).padStart(2, '0')}:00`,
+        timeOfDay,
+      };
+    }
+  }
+
   return { timeHm: null, timeOfDay };
+}
+
+function extractClassKeyword(text: string): string | null {
+  const clean = text.trim();
+  const knownKeywords = [
+    'פילאטיס',
+    'יוגה',
+    'קרוספיט',
+    'כוח',
+    'פונקציונלי',
+    'HIIT',
+    'אינטרוולים',
+    'מוביליטי',
+    'גמישות',
+    'קור',
+    'בטן',
+    'ספינינג',
+    'איגרוף',
+    'קיקבוקס',
+    'ריצה',
+    'Open Gym',
+  ];
+  const lower = clean.toLowerCase();
+  for (const kw of knownKeywords) {
+    if (lower.includes(kw.toLowerCase())) {
+      return kw;
+    }
+  }
+  return null;
 }
 
 export function parseArboxQuery(text: string, nowDate: Date = new Date()): ParsedArboxQuery {
   const clean = text.trim();
   const dateRange = parseHebrewDateRange(clean, nowDate);
   const { timeHm, timeOfDay } = parseHebrewTime(clean);
+  const classKeyword = extractClassKeyword(clean);
 
   // Least busy query
   if (/(?:הכי\s+פחות\s+עמוס|הכי\s+פנוי|הכי\s+רגוע|הכי\s+מעט\s+(?:אנשים|מתאמנים|רשומים|נרשמים))/.test(clean)) {
@@ -257,16 +305,17 @@ export function parseArboxQuery(text: string, nowDate: Date = new Date()): Parse
       dateRange: dateRange ?? parseHebrewDateRange('השבוע', nowDate),
       timeHm,
       timeOfDay,
+      classKeyword,
     };
   }
 
-  // Explicit occupancy / spots / capacity / waitlist intent
+  // Explicit occupancy / spots / capacity / waitlist intent (handles natural short Hebrew phrasings)
   const isOccupancy =
-    /(?:כמה\s+(?:מקומות|אנשים|מתאמנים|נרשמים|רשומים|פנוי)|יש\s+מקום|נשאר\s+מקום|נשארו\s+מקומות|האימון\s+מלא|מלא\s+כרגע|רשימת\s+המתנה|תפוסה|עמוס\s+ב|פנוי\s+ב|פנוי\s+היום|פנוי\s+מחר)/.test(
+    /(?:כמה\s+(?:כבר\s+|עכשיו\s+|כרגע\s+)?(?:מקומות|אנשים|מתאמנים|נרשמים|רשומים|נרשמו|רשמו|מגיעים|פנוי|נשאר|נשארו)|כמה\s+יש\s+(?:ב|ל)|מי\s+רשום|מה\s+המצב\s+(?:ב|של\s+ה?אימון|באימון)|מצב\s+(?:ה?הרשמה|ה?תפוסה|ה?אימון)|יש\s+מקום|נשאר\s+מקום|נשארו\s+מקומות|האימון\s+מלא|מלא\s+כרגע|רשימת\s+המתנה|תפוסה|עמוס\s+ב|פנוי\s+ב|פנוי\s+היום|פנוי\s+מחר)/.test(
       clean
     );
   if (isOccupancy) {
-    return { intent: 'occupancy', dateRange, timeHm, timeOfDay };
+    return { intent: 'occupancy', dateRange, timeHm, timeOfDay, classKeyword };
   }
 
   // Specific booking request with date/time ("אני רוצה להירשם לאימון ביום שישי בשעה 08:30", "אפשר להירשם לאימון ביום שלישי?")
@@ -274,24 +323,33 @@ export function parseArboxQuery(text: string, nowDate: Date = new Date()): Parse
     /(?:להירשם|להרשם|לשריין|תרשום\s+אותי|תרשמי\s+אותי|הרשמה\s+לאימון)/.test(clean) &&
     Boolean(dateRange || timeHm);
   if (isBookingWithTarget) {
-    return { intent: 'booking_intent', dateRange, timeHm, timeOfDay };
+    return { intent: 'booking_intent', dateRange, timeHm, timeOfDay, classKeyword };
   }
 
-  // Schedule list query for a specific date/time (only used when Arbox is connected & fresh)
+  // Direct query for a specific timed workout (e.g. "אימון 18:00", "פרטים על האימון של 18:00", "שיעור פילאטיס ב-18:00")
+  const isDirectTimedClassQuery =
+    Boolean(timeHm) &&
+    /(?:אימון|שיעור|פילאטיס|יוגה|קרוספיט|כוח|פונקציונלי|HIIT)/i.test(clean);
+  if (isDirectTimedClassQuery) {
+    return { intent: 'occupancy', dateRange, timeHm, timeOfDay, classKeyword };
+  }
+
+  // Schedule list query for a specific date/time (only used when Arbox is connected & live schedule enabled)
   const isScheduleQuery =
     Boolean(dateRange || timeOfDay) &&
     /(?:איזה\s+אימונים|מה\s+יש|אימון\s+ב|יש\s+אימון|לוח\s+אימונים|לו"?ז|מערכת\s+שעות)/.test(clean);
   if (isScheduleQuery) {
-    return { intent: 'schedule_list', dateRange, timeHm, timeOfDay };
+    return { intent: 'schedule_list', dateRange, timeHm, timeOfDay, classKeyword };
   }
 
-  return { intent: 'none', dateRange, timeHm, timeOfDay };
+  return { intent: 'none', dateRange, timeHm, timeOfDay, classKeyword };
 }
 
 function filterSessionsByTime(
   sessions: ArboxSessionRecord[],
   timeHm: string | null,
-  timeOfDay: 'morning' | 'afternoon' | 'evening' | null
+  timeOfDay: 'morning' | 'afternoon' | 'evening' | null,
+  classKeyword: string | null = null
 ): ArboxSessionRecord[] {
   let result = sessions.filter((s) => s.sessionStatus !== 'cancelled');
   if (timeHm) {
@@ -303,54 +361,139 @@ function filterSessionsByTime(
   } else if (timeOfDay === 'evening') {
     result = result.filter((s) => s.startTime >= '17:00');
   }
+
+  if (classKeyword && result.length > 1) {
+    const kwLower = classKeyword.toLowerCase();
+    const narrowed = result.filter(
+      (s) =>
+        s.name.toLowerCase().includes(kwLower) ||
+        (s.classType ? s.classType.toLowerCase().includes(kwLower) : false)
+    );
+    if (narrowed.length > 0) {
+      result = narrowed;
+    }
+  }
+
   return result;
+}
+
+function formatFreshnessLine(options: {
+  isStale: boolean;
+  isLiveFetch: boolean;
+  updatedTimeLabel: string | null;
+}): string {
+  if (options.isStale) {
+    return `⚠️ שים לב: לא ניתן היה לשלוף כרגע בזמן אמת מ-Arbox — הנתונים מעודכנים לשעה ${options.updatedTimeLabel ?? 'לא ידועה'} ואינם בהכרח עדכניים.`;
+  }
+  if (options.isLiveFetch) {
+    return `🔄 עודכן בזמן אמת מ-Arbox${options.updatedTimeLabel ? ` בשעה ${options.updatedTimeLabel}` : ''}`;
+  }
+  if (options.updatedTimeLabel) {
+    return `עודכן מ-Arbox בשעה ${options.updatedTimeLabel}`;
+  }
+  return '';
+}
+
+function formatSessionCard(session: ArboxSessionRecord, includeHeader = true): string {
+  const timeRange = session.endTime ? `${session.startTime}–${session.endTime}` : session.startTime;
+  const lines: string[] = [];
+
+  if (includeHeader) {
+    const dayLabel = formatHebrewDayAndDate(session.date);
+    lines.push(`${session.name} — ${dayLabel}`);
+  }
+  lines.push(`🕕 ${timeRange}`);
+
+  const hasRegistered = session.registeredCount !== null;
+  const hasCapacity = session.maxCapacity !== null;
+  const available =
+    session.availableSpots !== null
+      ? session.availableSpots
+      : hasRegistered && hasCapacity
+        ? Math.max(0, session.maxCapacity! - session.registeredCount!)
+        : null;
+
+  if (hasRegistered && hasCapacity) {
+    lines.push(`👥 רשומים כרגע: ${session.registeredCount} מתוך ${session.maxCapacity}`);
+  } else if (hasRegistered) {
+    lines.push(`👥 רשומים כרגע: ${session.registeredCount} (קיבולת מקסימלית אינה זמינה מ-Arbox)`);
+  } else if (hasCapacity) {
+    lines.push(`👥 רשומים כרגע: לא זמין מ-Arbox (קיבולת מקסימלית: ${session.maxCapacity})`);
+  } else {
+    lines.push('👥 רשומים כרגע: לא זמין מ-Arbox');
+  }
+
+  if (available !== null) {
+    if (available === 0) {
+      lines.push('🔴 מלא (מקומות פנויים: 0)');
+    } else {
+      lines.push(`✅ מקומות פנויים: ${available}`);
+    }
+  } else {
+    lines.push('ℹ️ מקומות פנויים: לא זמין מ-Arbox');
+  }
+
+  if (session.waitlistCount !== null && session.waitlistCount > 0) {
+    lines.push(`⏳ ברשימת המתנה: ${session.waitlistCount}`);
+  }
+
+  return lines.join('\n');
 }
 
 function formatOccupancySentence(
   session: ArboxSessionRecord,
-  options: { isStale: boolean; updatedTimeLabel: string | null; sameDayAlternatives?: ArboxSessionRecord[] }
-): string {
-  const dayLabel = formatHebrewDayAndDate(session.date);
-  const freshnessNote = options.isStale
-    ? ` (שים לב: הנתונים לא עודכנו בזמן אמת — עדכון אחרון ב-${options.updatedTimeLabel ?? 'זמן לא ידוע'})`
-    : options.updatedTimeLabel
-      ? ` (עודכן ב-${options.updatedTimeLabel})`
-      : '';
-
-  if (session.availableSpots === null && (session.maxCapacity === null || session.registeredCount === null)) {
-    return `מצאתי את האימון ${session.name} ב${dayLabel} בשעה ${session.startTime}, אבל מערכת Arbox לא החזירה כרגע נתוני תפוסה מלאים עבור האימון הזה${freshnessNote}.`;
+  options: {
+    isStale: boolean;
+    isLiveFetch: boolean;
+    updatedTimeLabel: string | null;
+    sameDayAlternatives?: ArboxSessionRecord[];
   }
+): string {
+  const parts: string[] = [formatSessionCard(session, true)];
 
-  const available = session.availableSpots ?? Math.max(0, (session.maxCapacity ?? 0) - (session.registeredCount ?? 0));
+  const available =
+    session.availableSpots !== null
+      ? session.availableSpots
+      : session.maxCapacity !== null && session.registeredCount !== null
+        ? Math.max(0, session.maxCapacity - session.registeredCount)
+        : null;
 
   if (available === 0) {
-    const waitlistNote =
-      session.waitlistCount !== null && session.waitlistCount > 0
-        ? ` כרגע יש ${session.waitlistCount} ממתינים ברשימת ההמתנה.`
-        : '';
     const altList = (options.sameDayAlternatives ?? [])
-      .filter((s) => s.arboxScheduleId !== session.arboxScheduleId && (s.availableSpots === null || s.availableSpots > 0))
+      .filter(
+        (s) =>
+          s.arboxScheduleId !== session.arboxScheduleId &&
+          s.sessionStatus !== 'cancelled' &&
+          (s.availableSpots === null || s.availableSpots > 0)
+      )
       .slice(0, 3);
-    const altNote =
-      altList.length > 0
-        ? `\nאימונים נוספים באותו יום: ${altList
-            .map((a) => `${a.startTime} ${a.name}${a.availableSpots !== null ? ` (${a.availableSpots} פנויים)` : ''}`)
-            .join(', ')}.`
-        : '';
-    return `האימון הזה מלא כרגע.${waitlistNote} אפשר לבדוק אם קיימת רשימת המתנה או אם יש אימון נוסף באותו יום.${freshnessNote}${altNote}`;
+    if (altList.length > 0) {
+      parts.push(
+        `אימונים נוספים באותו יום:\n${altList
+          .map((a) => {
+            const tr = a.endTime ? `${a.startTime}–${a.endTime}` : a.startTime;
+            const counts =
+              a.registeredCount !== null && a.maxCapacity !== null
+                ? `${a.registeredCount}/${a.maxCapacity} רשומים`
+                : 'מספר נרשמים לא זמין';
+            const free = a.availableSpots !== null ? `${a.availableSpots} פנויים` : 'זמינות לא זמינה';
+            return `• ${tr} ${a.name} (${counts} | ${free})`;
+          })
+          .join('\n')}`
+      );
+    }
   }
 
-  const countsText =
-    session.registeredCount !== null && session.maxCapacity !== null
-      ? `רשומים כרגע ${session.registeredCount} מתאמנים מתוך ${session.maxCapacity} מקומות. נשארו ${available} מקומות פנויים.`
-      : `נשארו כרגע ${available} מקומות פנויים.`;
+  const freshnessLine = formatFreshnessLine({
+    isStale: options.isStale,
+    isLiveFetch: options.isLiveFetch,
+    updatedTimeLabel: options.updatedTimeLabel,
+  });
+  if (freshnessLine) {
+    parts.push(freshnessLine);
+  }
 
-  const lowSpotNote =
-    available <= 4
-      ? ` כרגע נשארו רק ${available} מקומות פנויים, אז כדאי להירשם מראש כדי להבטיח מקום 😊`
-      : '';
-
-  return `בדקתי 😊 באימון ${dayLabel} בשעה ${session.startTime} (${session.name}) ${countsText}${lowSpotNote}${freshnessNote} המקום אינו שמור עד להשלמת ההרשמה.`;
+  return parts.join('\n\n');
 }
 
 export async function tryHandleArboxQuery(params: {
@@ -474,23 +617,30 @@ export async function tryHandleArboxQuery(params: {
     fromDate: range.fromDate,
     toDate: range.toDate,
     allowRefresh: true,
+    forceRefresh: true,
   });
 
   if (fetched.freshness === 'unavailable') {
     return {
       reply:
-        'כרגע לא ניתן לבדוק זמינות ותפוסה מול Arbox. נסה שוב בעוד כמה דקות או כתוב "נציג" והצוות שלנו יעזור לך 😊',
+        'כרגע לא ניתן לשלוף נתוני הרשמה עדכניים מ-Arbox. נסה שוב בעוד כמה דקות או כתוב "נציג" והצוות שלנו יעזור לך 😊',
       intent: 'arbox_unavailable',
       source: 'arbox',
     };
   }
 
   const isStale = fetched.freshness === 'stale';
+  const isLiveFetch = Boolean(fetched.isLiveFetch && !isStale);
   const updatedTimeLabel = fetched.status.lastSyncAt
     ? formatIsraelTimeHm(fetched.status.lastSyncAt)
     : null;
 
-  const filtered = filterSessionsByTime(fetched.sessions, parsed.timeHm, parsed.timeOfDay);
+  const filtered = filterSessionsByTime(
+    fetched.sessions,
+    parsed.timeHm,
+    parsed.timeOfDay,
+    parsed.classKeyword
+  );
 
   // Least busy session of the week/range
   if (parsed.intent === 'least_busy') {
@@ -508,7 +658,7 @@ export async function tryHandleArboxQuery(params: {
     );
     const best = sorted[0]!;
     return {
-      reply: formatOccupancySentence(best, { isStale, updatedTimeLabel }),
+      reply: formatOccupancySentence(best, { isStale, isLiveFetch, updatedTimeLabel }),
       intent: 'arbox_least_busy',
       source: 'arbox',
     };
@@ -516,34 +666,21 @@ export async function tryHandleArboxQuery(params: {
 
   if (filtered.length === 0) {
     const timeNote = parsed.timeHm ? ` בשעה ${parsed.timeHm}` : '';
+    const freshnessLine = formatFreshnessLine({ isStale, isLiveFetch, updatedTimeLabel });
     return {
-      reply: `לא נמצאו אימונים ב-Arbox עבור ${range.label}${timeNote}.${
-        isStale && updatedTimeLabel ? ` (עדכון אחרון: ${updatedTimeLabel})` : ''
-      }`,
+      reply: `לא נמצאו אימונים ב-Arbox עבור ${range.label}${timeNote}.${freshnessLine ? `\n${freshnessLine}` : ''}`,
       intent: 'arbox_no_sessions',
       source: 'arbox',
     };
   }
 
-  // Live schedule list
+  // Live schedule list — every workout includes time, registered/capacity, and available spots
   if (parsed.intent === 'schedule_list') {
-    const lines = filtered.slice(0, 10).map((s) => {
-      const spots =
-        s.availableSpots !== null
-          ? s.availableSpots === 0
-            ? 'מלא'
-            : `${s.availableSpots} פנויים`
-          : 'זמינות לא צוינה';
-      const endPart = s.endTime ? `–${s.endTime}` : '';
-      return `• ${s.startTime}${endPart} ${s.name} (${spots})`;
-    });
-    const staleNote = isStale
-      ? `\n(נתונים מעודכנים לשעה ${updatedTimeLabel ?? 'לא ידועה'} — לא בזמן אמת)`
-      : updatedTimeLabel
-        ? `\n(עודכן מ-Arbox בשעה ${updatedTimeLabel})`
-        : '';
+    const cards = filtered.slice(0, 8).map((s) => formatSessionCard(s, true));
+    const freshnessLine = formatFreshnessLine({ isStale, isLiveFetch, updatedTimeLabel });
+    const footer = freshnessLine ? `\n\n${freshnessLine}` : '';
     return {
-      reply: `האימונים ל${range.label}:\n${lines.join('\n')}${staleNote}`,
+      reply: `האימונים ל${range.label}:\n\n${cards.join('\n\n')}${footer}`,
       intent: 'arbox_schedule_list',
       source: 'arbox',
     };
@@ -552,12 +689,10 @@ export async function tryHandleArboxQuery(params: {
   // Booking intent: check availability first and ask for explicit confirmation
   if (parsed.intent === 'booking_intent') {
     if (filtered.length > 1) {
-      const options = filtered
-        .slice(0, 6)
-        .map((s) => `${s.startTime} ${s.name}`)
-        .join(', ');
+      const cards = filtered.slice(0, 6).map((s) => formatSessionCard(s, true));
+      const freshnessLine = formatFreshnessLine({ isStale, isLiveFetch, updatedTimeLabel });
       return {
-        reply: `מצאתי כמה אימונים ב${range.label}: ${options}. לאיזו שעה בדיוק תרצה שאבדוק זמינות להרשמה?`,
+        reply: `מצאתי כמה אימונים ב${range.label}:\n\n${cards.join('\n\n')}${freshnessLine ? `\n\n${freshnessLine}` : ''}\n\nלאיזו שעה בדיוק תרצה שאבדוק זמינות להרשמה?`,
         intent: 'arbox_clarify_time',
         source: 'arbox',
       };
@@ -568,6 +703,7 @@ export async function tryHandleArboxQuery(params: {
       return {
         reply: formatOccupancySentence(target, {
           isStale,
+          isLiveFetch,
           updatedTimeLabel,
           sameDayAlternatives: fetched.sessions.filter((s) => s.date === target.date),
         }),
@@ -597,24 +733,21 @@ export async function tryHandleArboxQuery(params: {
       });
     }
 
-    const spotsText =
-      target.availableSpots !== null
-        ? `יש כרגע ${target.availableSpots} מקומות פנויים באימון ${target.name} ב${formatHebrewDayAndDate(target.date)} בשעה ${target.startTime}.`
-        : `מצאתי את האימון ${target.name} ב${formatHebrewDayAndDate(target.date)} בשעה ${target.startTime}.`;
-
+    const card = formatOccupancySentence(target, { isStale, isLiveFetch, updatedTimeLabel });
     return {
-      reply: `${spotsText} תרצה שאעזור לך להירשם? (השב "כן" לאישור)`,
+      reply: `${card}\n\nתרצה שאעזור לך להירשם? (השב "כן" לאישור)`,
       intent: 'arbox_booking_ask_confirm',
       source: 'arbox',
     };
   }
 
-  // Occupancy query
+  // Occupancy query — single matching session
   if (filtered.length === 1) {
     const target = filtered[0]!;
     return {
       reply: formatOccupancySentence(target, {
         isStale,
+        isLiveFetch,
         updatedTimeLabel,
         sameDayAlternatives: fetched.sessions.filter((s) => s.date === target.date),
       }),
@@ -623,26 +756,13 @@ export async function tryHandleArboxQuery(params: {
     };
   }
 
-  // Multiple matching sessions -> list compactly and offer focus
-  const summaryLines = filtered.slice(0, 6).map((s) => {
-    const spots =
-      s.availableSpots !== null
-        ? s.availableSpots === 0
-          ? 'מלא'
-          : `${s.availableSpots} פנויים`
-        : s.registeredCount !== null && s.maxCapacity !== null
-          ? `${s.registeredCount}/${s.maxCapacity}`
-          : 'ללא נתון תפוסה';
-    return `• ${s.startTime} ${s.name} – ${spots}`;
-  });
-  const freshnessNote = isStale
-    ? `\n(נתונים לא בזמן אמת — עדכון אחרון ב-${updatedTimeLabel ?? 'זמן לא ידוע'})`
-    : updatedTimeLabel
-      ? `\n(עודכן ב-${updatedTimeLabel})`
-      : '';
+  // Multiple matching sessions — show full required card for each
+  const cards = filtered.slice(0, 6).map((s) => formatSessionCard(s, true));
+  const freshnessLine = formatFreshnessLine({ isStale, isLiveFetch, updatedTimeLabel });
+  const extraCount = filtered.length > 6 ? `\n(מוצגים 6 מתוך ${filtered.length} אימונים)` : '';
 
   return {
-    reply: `ב${range.label} מצאתי את האימונים הבאים:\n${summaryLines.join('\n')}${freshnessNote}\nלאיזו שעה ספציפית תרצה פרטים מלאים?`,
+    reply: `ב${range.label} מצאתי את האימונים הבאים:\n\n${cards.join('\n\n')}${extraCount}${freshnessLine ? `\n\n${freshnessLine}` : ''}`,
     intent: 'arbox_occupancy_list',
     source: 'arbox',
   };

@@ -216,6 +216,11 @@ export function restoreDatabaseFromBackup(fileName: string): {
     'messages',
     'conversation_state',
     'handoff_alerts',
+    'contact_profiles',
+    'conversation_summaries',
+    'manager_alert_queue',
+    'alert_cooldowns',
+    'admin_command_logs',
     'customers',
     'leads',
     'trial_sessions',
@@ -225,6 +230,9 @@ export function restoreDatabaseFromBackup(fileName: string): {
     'template_send_logs',
     'bot_response_metrics',
     'activity_logs',
+    'arbox_config',
+    'arbox_sessions',
+    'arbox_booking_requests',
   ];
 
   const copiedTables: string[] = [];
