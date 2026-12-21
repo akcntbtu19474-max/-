@@ -33,6 +33,11 @@ import type {
   TrialPaymentStatus,
   TrialSessionRecord,
   TrialStatus,
+  AdminCommandLogRecord,
+  ConversationSummaryRecord,
+  ManagerAlertQueueRecord,
+  ManagerAlertQueueStatus,
+  ManagerAlertType,
   WhatsAppState,
 } from '../../shared/types.ts';
 
@@ -76,8 +81,10 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     headers.Authorization = `Bearer ${authToken}`;
   }
 
+  const isGet = !init?.method || init.method.toUpperCase() === 'GET';
   const response = await fetch(url, {
     ...init,
+    cache: isGet ? 'no-store' : init?.cache,
     headers,
   });
 
@@ -254,6 +261,63 @@ export const api = {
     return requestJson<{ ok: true; alert: HandoffAlertRecord }>(`/api/handoff-alerts/${id}/retry`, {
       method: 'POST',
     });
+  },
+
+  listManagerAlerts(params?: {
+    status?: ManagerAlertQueueStatus | 'all';
+    alertType?: ManagerAlertType | 'all';
+    limit?: number;
+  }): Promise<{
+    alerts: ManagerAlertQueueRecord[];
+    counts: {
+      pending: number;
+      sent: number;
+      failed: number;
+      expired: number;
+      unacknowledged: number;
+    };
+  }> {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.alertType) qs.set('alertType', params.alertType);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/alerts/queue${query}`);
+  },
+
+  acknowledgeManagerAlert(id: number): Promise<{
+    alert: ManagerAlertQueueRecord;
+    counts: {
+      pending: number;
+      sent: number;
+      failed: number;
+      expired: number;
+      unacknowledged: number;
+    };
+  }> {
+    return requestJson(`/api/alerts/queue/${id}/ack`, { method: 'POST' });
+  },
+
+  retryManagerAlert(id: number): Promise<{
+    alert: ManagerAlertQueueRecord;
+    alerts: ManagerAlertQueueRecord[];
+    counts: {
+      pending: number;
+      sent: number;
+      failed: number;
+      expired: number;
+      unacknowledged: number;
+    };
+  }> {
+    return requestJson(`/api/alerts/queue/${id}/retry`, { method: 'POST' });
+  },
+
+  listAdminCommandLogs(limit = 50): Promise<{ logs: AdminCommandLogRecord[] }> {
+    return requestJson(`/api/alerts/command-logs?limit=${limit}`);
+  },
+
+  listConversationSummaries(limit = 40): Promise<{ summaries: ConversationSummaryRecord[] }> {
+    return requestJson(`/api/alerts/summaries?limit=${limit}`);
   },
 
   listLogs(params?: {
@@ -658,7 +722,8 @@ export const api = {
 };
 
 export function subscribeToServerEvents(
-  onEvent: (event: ServerEvent) => void
+  onEvent: (event: ServerEvent) => void,
+  onStatusChange?: (connected: boolean) => void
 ): () => void {
   const controller = new AbortController();
   let stopped = false;
@@ -669,11 +734,13 @@ export function subscribeToServerEvents(
     while (!stopped && !controller.signal.aborted) {
       const token = authToken;
       if (!token) {
+        onStatusChange?.(false);
         return;
       }
 
       try {
         const res = await fetch('/api/events', {
+          cache: 'no-store',
           headers: {
             Accept: 'text/event-stream',
             Authorization: `Bearer ${token}`,
@@ -682,6 +749,7 @@ export function subscribeToServerEvents(
         });
 
         if (res.status === 401) {
+          onStatusChange?.(false);
           notifyUnauthorized();
           return;
         }
@@ -691,6 +759,7 @@ export function subscribeToServerEvents(
         }
 
         backoffMs = 1000;
+        onStatusChange?.(true);
         const reader = res.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let buffer = '';
@@ -721,7 +790,9 @@ export function subscribeToServerEvents(
             }
           }
         }
+        onStatusChange?.(false);
       } catch {
+        onStatusChange?.(false);
         if (stopped || controller.signal.aborted) {
           return;
         }
@@ -736,6 +807,7 @@ export function subscribeToServerEvents(
 
   return () => {
     stopped = true;
+    onStatusChange?.(false);
     controller.abort();
   };
 }

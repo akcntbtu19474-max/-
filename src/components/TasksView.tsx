@@ -158,18 +158,18 @@ export function TasksView() {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5 nl-fade-up">
+      <div className="nl-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="font-display text-base font-semibold text-slate-900">משימות וניהול צוות</h2>
-          <p className="text-xs text-slate-500 mt-0.5">הקצאת משימות, עדיפויות, זיהוי איחורים ומעקב הערות פנימיות.</p>
+          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">משימות וניהול צוות</h2>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">הקצאת משימות, עדיפויות, זיהוי איחורים ומעקב הערות פנימיות.</p>
         </div>
         <div className="flex items-center gap-2">
-          <div className="flex border border-slate-200 rounded-lg overflow-hidden">
-            <button type="button" onClick={() => setViewMode('list')} className={`px-2.5 py-2 text-xs cursor-pointer ${viewMode === 'list' ? 'bg-teal-700 text-white' : 'bg-white text-slate-600'}`} title="רשימה"><List className="w-4 h-4" /></button>
-            <button type="button" onClick={() => setViewMode('board')} className={`px-2.5 py-2 text-xs cursor-pointer ${viewMode === 'board' ? 'bg-teal-700 text-white' : 'bg-white text-slate-600'}`} title="לוח סטטוסים"><LayoutGrid className="w-4 h-4" /></button>
+          <div className="flex p-1 bg-slate-100 rounded-xl">
+            <button type="button" onClick={() => setViewMode('list')} className={`px-2.5 py-1.5 text-xs rounded-lg transition-colors ${viewMode === 'list' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`} title="רשימה"><List className="w-4 h-4" /></button>
+            <button type="button" onClick={() => setViewMode('board')} className={`px-2.5 py-1.5 text-xs rounded-lg transition-colors ${viewMode === 'board' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`} title="לוח סטטוסים"><LayoutGrid className="w-4 h-4" /></button>
           </div>
-          <button type="button" onClick={openCreate} className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer">
+          <button type="button" onClick={openCreate} className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors">
             <Plus className="w-3.5 h-3.5" />
             <span>משימה חדשה</span>
           </button>

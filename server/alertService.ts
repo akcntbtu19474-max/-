@@ -1,0 +1,919 @@
+import {
+  countInboundMessagesInConversation,
+  enqueueManagerAlert,
+  getAlertCooldown,
+  getContactProfile,
+  getIsraelDailyActivityStats,
+  getIsraelDateString,
+  getIsraelHour,
+  getManagerAlertByEventKey,
+  listDuePendingManagerAlerts,
+  markContactPricingInquiry,
+  markContactReturningAlertSent,
+  markContactSummarySent,
+  markManagerAlertAttemptStart,
+  markManagerAlertFailed,
+  markManagerAlertSent,
+  markNewCustomerAlertFlag,
+  registerContactTouch,
+  saveConversationSummaryRecord,
+  scheduleManagerAlertRetry,
+  upsertAlertCooldown,
+  type IsraelDailyStats,
+} from './alertsDb.ts';
+import { DEFAULT_HANDOFF_ALERT_PHONE } from './config.ts';
+import {
+  getConversationById,
+  getRecentMessagesForContext,
+  logActivity,
+} from './db.ts';
+import { generateConversationSummaryWithGemini } from './geminiService.ts';
+import { formatInternationalPhoneE164, normalizePhoneNumber } from './phone.ts';
+import type { ManagerAlertQueueRecord, ManagerAlertSeverity } from '../shared/types.ts';
+
+export const PRIMARY_MANAGER_ALERT_PHONE =
+  formatInternationalPhoneE164(DEFAULT_HANDOFF_ALERT_PHONE) ?? '+972502792572';
+
+const RETRY_DELAYS_MS = [15_000, 45_000, 120_000, 300_000];
+const SUMMARY_MIN_INBOUND = 5;
+const SUMMARY_FOLLOWUP_DELTA = 5;
+const SUMMARY_IDLE_MS = 2 * 60 * 1000;
+const RETURNING_GAP_HOURS = 72; // 3 days
+const FAULT_COOLDOWN_MS = 10 * 60 * 1000;
+const CRITICAL_FAULT_COOLDOWN_MS = 5 * 60 * 1000;
+const SCHEDULER_INTERVAL_MS = 60_000;
+
+const EXPIRY_NEW_CUSTOMER_MS = 48 * 60 * 60 * 1000;
+const EXPIRY_RETURNING_MS = 24 * 60 * 60 * 1000;
+const EXPIRY_SUMMARY_MS = 24 * 60 * 60 * 1000;
+const EXPIRY_FAULT_MS = 6 * 60 * 60 * 1000;
+const EXPIRY_DAILY_REPORT_MS = 24 * 60 * 60 * 1000;
+
+export interface ManagerAlertTransport {
+  isConnected: () => boolean;
+  sendTextToPhone: (
+    e164Phone: string,
+    text: string
+  ) => Promise<{ ok: boolean; waMessageId?: string; error?: string }>;
+}
+
+const pendingSummaryTimers = new Map<string, { timer: NodeJS.Timeout; gen: number }>();
+const summaryGenerationMap = new Map<string, number>();
+
+let flushInFlight = false;
+let schedulerTimer: NodeJS.Timeout | null = null;
+let transportGetter: (() => ManagerAlertTransport) | null = null;
+let activeAlertTransport: ManagerAlertTransport | null = null;
+
+export function setManagerAlertTransportProvider(
+  provider: (() => ManagerAlertTransport) | null
+): void {
+  transportGetter = provider;
+}
+
+function resolveTransport(explicit?: ManagerAlertTransport): ManagerAlertTransport | null {
+  if (explicit) return explicit;
+  if (transportGetter) return transportGetter();
+  return activeAlertTransport;
+}
+
+export function setDirectManagerAlertTransport(transport: ManagerAlertTransport | null): void {
+  activeAlertTransport = transport;
+}
+
+function formatIsraelDateTime(iso?: string | null): string {
+  const date = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(date.getTime())) return new Date().toLocaleString('he-IL');
+  return new Intl.DateTimeFormat('he-IL', {
+    timeZone: 'Asia/Jerusalem',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+}
+
+function truncateText(text: string, maxLen = 400): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1)}…`;
+}
+
+export function isManagerAlertMessageTarget(phoneOrRaw: string): boolean {
+  const norm = normalizePhoneNumber(phoneOrRaw);
+  const targetNorm = normalizePhoneNumber(PRIMARY_MANAGER_ALERT_PHONE);
+  return Boolean(norm && targetNorm && norm === targetNorm);
+}
+
+// --- Formatters ---
+
+export function formatNewCustomerAlertMessage(params: {
+  displayName: string | null;
+  phone: string;
+  firstMessage: string;
+  atIso: string;
+}): string {
+  const e164 = formatInternationalPhoneE164(params.phone) ?? params.phone;
+  const nameLine = params.displayName?.trim() || 'לא זמין';
+  return [
+    '🆕 לקוח חדש פנה ל-No Limits!',
+    '',
+    `👤 שם איש הקשר: ${nameLine}`,
+    `📱 מספר טלפון: ${e164}`,
+    '💬 הודעה ראשונה:',
+    truncateText(params.firstMessage, 500),
+    '',
+    `🕒 שעת הפנייה: ${formatIsraelDateTime(params.atIso)}`,
+    '📌 סטטוס: פנייה ראשונית — הבוט מטפל כרגע',
+  ].join('\n');
+}
+
+export function formatReturningCustomerAlertMessage(params: {
+  displayName: string | null;
+  phone: string;
+  messageText: string;
+  previousLastContactAt: string | null;
+  atIso: string;
+}): string {
+  const e164 = formatInternationalPhoneE164(params.phone) ?? params.phone;
+  const nameLine = params.displayName?.trim() || 'לא זמין';
+  const prevLine = params.previousLastContactAt
+    ? formatIsraelDateTime(params.previousLastContactAt)
+    : 'לא ידוע';
+  return [
+    '🔁 שיחה חדשה מלקוח קיים — No Limits',
+    '',
+    `👤 שם איש הקשר: ${nameLine}`,
+    `📱 מספר טלפון: ${e164}`,
+    `🗓️ פנייה קודמת: ${prevLine}`,
+    `💬 הודעה: ${truncateText(params.messageText, 350)}`,
+    `🕒 שעה: ${formatIsraelDateTime(params.atIso)}`,
+  ].join('\n');
+}
+
+export interface StructuredConversationSummary {
+  topic: string;
+  goal: string;
+  interestLevel: string;
+  summaryText: string;
+  nextStep: string;
+  usedGemini: boolean;
+}
+
+export function buildRuleBasedSummary(
+  messages: Array<{ senderType: string; content: string }>
+): StructuredConversationSummary {
+  const inbound = messages
+    .filter((m) => m.senderType === 'trainee' && m.content.trim())
+    .map((m) => m.content.trim());
+  const joined = inbound.join(' ');
+
+  const topics: string[] = [];
+  if (/מחיר|עלות|מנוי|כרטיסיי|כמה עולה|עולה|תשלום/i.test(joined)) topics.push('מחירים ומסלולים');
+  if (/ניסיון|להתנסות|לבדוק|פעם ראשונה/i.test(joined)) topics.push('אימון ניסיון');
+  if (/לוז|לוח|שעות|מתי|יום|ראשון|שני|שלישי|רביעי|חמישי|שישי/i.test(joined)) topics.push('שעות ומערכת אימונים');
+  if (/כוח|פונקציונל|פילאטיס|קיקבוקס|טאבאטה|עיצוב|open gym/i.test(joined)) topics.push('סוגי אימונים');
+  if (/מיקום|כתובת|איפה|ניווט|גדרה|הגעה/i.test(joined)) topics.push('מיקום והגעה');
+  if (/נציג|אנושי|להתקשר|טלפון|שיחה|מאמן/i.test(joined)) topics.push('בקשת נציג אנושי');
+  if (/הקפא|ביטול|חיוב|מנוי קיים|להאריך/i.test(joined)) topics.push('שירות ללקוח קיים');
+
+  const topic = topics.length > 0 ? topics.slice(0, 3).join(', ') : 'פנייה כללית על הסטודיו';
+
+  let goal = 'קבלת מידע על הסטודיו והאימונים';
+  if (/להירשם|להצטרף|רוצה להתחיל|מתאים לי|בוא נקבע|לקבוע|לתאם/i.test(joined)) {
+    goal = 'תיאום אימון ניסיון או הצטרפות';
+  } else if (/נציג|לחזור אלי|אנושי|לדבר עם/i.test(joined)) {
+    goal = 'מענה מנציג אנושי';
+  } else if (/הקפא|ביטול|חיוב/i.test(joined)) {
+    goal = 'טיפול בשירות/מנוי קיים';
+  } else if (/מחיר|עלות|מנוי|כרטיסיי/i.test(joined)) {
+    goal = 'בדיקת מחירים והתאמת מסלול';
+  }
+
+  let interestLevel = 'בינונית';
+  if (/להירשם|להצטרף|רוצה להתחיל|לקבוע|לתאם|אימון ניסיון|נציג|תחזרו/i.test(joined)) {
+    interestLevel = 'גבוהה';
+  } else if (inbound.length <= 2) {
+    interestLevel = 'לא ברור';
+  } else if (/יקר|לא מתאים|אולי|אחשוב/i.test(joined)) {
+    interestLevel = 'בינונית';
+  }
+
+  const recentSnippets = inbound
+    .slice(-3)
+    .map((t) => `"${truncateText(t, 90)}"`)
+    .join(' | ');
+
+  const summaryText = `הלקוח שלח ${inbound.length} הודעות בנושא ${topic}. הודעות אחרונות: ${recentSnippets || 'אין תוכן טקסטואלי'}.`;
+  const nextStep =
+    interestLevel === 'גבוהה'
+      ? 'מומלץ לחזור ללקוח בהקדם לתיאום אימון ניסיון (50 ₪) או השלמת פרטים.'
+      : 'אין חובה דחופה — ניתן לעבור על השיחה במערכת הניהול לפי הצורך.';
+
+  return { topic, goal, interestLevel, summaryText, nextStep, usedGemini: false };
+}
+
+export function formatConversationSummaryMessage(params: {
+  displayName: string | null;
+  phone: string;
+  inboundCount: number;
+  summary: StructuredConversationSummary;
+  atIso: string;
+}): string {
+  const e164 = formatInternationalPhoneE164(params.phone) ?? params.phone;
+  const nameLine = params.displayName?.trim() || 'לא זמין';
+  return [
+    '📋 סיכום שיחה — No Limits',
+    '',
+    `👤 לקוח: ${nameLine}`,
+    `📱 טלפון: ${e164}`,
+    `💬 הודעות מהלקוח: ${params.inboundCount}`,
+    `🎯 נושא: ${params.summary.topic}`,
+    `🧭 מטרה: ${params.summary.goal}`,
+    `🔥 רמת עניין: ${params.summary.interestLevel}`,
+    '',
+    `📝 סיכום: ${params.summary.summaryText}`,
+    `➡️ צעד הבא: ${params.summary.nextStep}`,
+    `🕒 ${formatIsraelDateTime(params.atIso)}`,
+  ].join('\n');
+}
+
+export function formatEnhancedHandoffContext(params: {
+  conversationId: string;
+  reason: string;
+  explicitRequest: boolean;
+  maxMessages?: number;
+}): string {
+  const history = getRecentMessagesForContext(params.conversationId, params.maxMessages ?? 6);
+  const lines = history
+    .filter((m) => m.content && m.content.trim())
+    .slice(-5)
+    .map((m) => {
+      const role =
+        m.senderType === 'trainee' ? 'לקוח' : m.senderType === 'trainer' ? 'נציג' : 'בוט';
+      return `• ${role}: ${truncateText(m.content, 160)}`;
+    });
+
+  const reasonKind = params.explicitRequest
+    ? 'בקשה מפורשת של הלקוח לנציג אנושי'
+    : 'זיהוי אוטומטי מהקשר השיחה';
+
+  return [
+    `סיבת העברה: ${reasonKind}`,
+    params.reason.trim() ? `פירוט: ${truncateText(params.reason, 180)}` : '',
+    lines.length > 0 ? 'הקשר אחרון מהשיחה:' : '',
+    ...lines,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function formatSystemFaultAlertMessage(params: {
+  alertKey: string;
+  title: string;
+  detail: string;
+  severity: ManagerAlertSeverity;
+  occurrences: number;
+  atIso: string;
+}): string {
+  const sevLabel =
+    params.severity === 'critical' ? 'קריטית' : params.severity === 'warning' ? 'אזהרה' : 'מידע';
+  return [
+    '⚠️ התראת תקלה במערכת — No Limits',
+    '',
+    `🚨 תקלה: ${params.title}`,
+    `🎚️ חומרה: ${sevLabel}`,
+    `🔢 מופעים: ${params.occurrences}`,
+    `📋 פירוט: ${truncateText(params.detail, 400)}`,
+    `🕒 שעה: ${formatIsraelDateTime(params.atIso)}`,
+    `🆔 מפתח: ${params.alertKey}`,
+  ].join('\n');
+}
+
+export function formatSystemRecoveryAlertMessage(params: {
+  alertKey: string;
+  title: string;
+  detail: string;
+  atIso: string;
+}): string {
+  return [
+    '✅ התקלה נפתרה — No Limits',
+    '',
+    `🔧 רכיב: ${params.title}`,
+    `📋 סטטוס: ${truncateText(params.detail, 300)}`,
+    `🕒 שעה: ${formatIsraelDateTime(params.atIso)}`,
+    `🆔 מפתח: ${params.alertKey}`,
+  ].join('\n');
+}
+
+export function formatDailyReportMessage(stats: IsraelDailyStats): string {
+  const topicsBlock =
+    stats.topTopics.length > 0
+      ? stats.topTopics
+          .slice(0, 4)
+          .map((t, i) => `${i + 1}. ${t.topic} (${t.count})`)
+          .join('\n')
+      : 'אין מספיק נתוני נושאים להיום';
+
+  const newContactsPreview =
+    stats.newContactsList.length > 0
+      ? stats.newContactsList
+          .slice(0, 5)
+          .map((c) => `• ${c.displayName || 'ללא שם'} (${c.phone})`)
+          .join('\n')
+      : 'לא פנו לקוחות חדשים היום';
+
+  return [
+    '📊 דוח פעילות יומי – No Limits Studio',
+    `📅 תאריך: ${stats.dateStr}`,
+    '',
+    `🆕 לקוחות חדשים: ${stats.newContactsCount}`,
+    `💬 שיחות פעילות: ${stats.activeConversationsCount}`,
+    `📥 הודעות נכנסות: ${stats.inboundMessagesCount}`,
+    `🤖 מענה בוט: ${stats.outboundBotMessagesCount}`,
+    `👤 מענה ידני: ${stats.outboundManualMessagesCount}`,
+    `🙋 בקשות נציג אנושי: ${stats.handoffRequestsCount}`,
+    `⏸️ שיחות במצב נציג כרגע: ${stats.manualTakeoverConversationsCount}`,
+    `⚠️ שגיאות מערכת: ${stats.errorsCount}`,
+    `🔌 אירועי ניתוק/שחזור: ${stats.disconnectsCount}`,
+    `⏳ התראות ממתינות בתור: ${stats.pendingManagerAlertsCount}`,
+    '',
+    '👤 לקוחות חדשים היום (עד 5):',
+    newContactsPreview,
+    '',
+    '🏷️ נושאים מובילים:',
+    topicsBlock,
+  ].join('\n');
+}
+
+// --- Fault & Recovery Alerts with Persistent Cooldowns ---
+
+export function reportSystemFault(params: {
+  alertKey: string;
+  title: string;
+  detail: string;
+  severity?: ManagerAlertSeverity;
+  cooldownMs?: number;
+  targetPhone?: string;
+}): { queued: boolean; suppressedByCooldown: boolean; record?: ManagerAlertQueueRecord } {
+  const severity: ManagerAlertSeverity = params.severity ?? 'warning';
+  const defaultCooldown =
+    severity === 'critical' ? CRITICAL_FAULT_COOLDOWN_MS : FAULT_COOLDOWN_MS;
+  const cooldownMs = params.cooldownMs ?? defaultCooldown;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const existing = getAlertCooldown(params.alertKey);
+  const lastSentMs = existing?.lastAlertSentAt ? Date.parse(existing.lastAlertSentAt) : 0;
+  const inCooldown = lastSentMs > 0 && nowMs - lastSentMs < cooldownMs;
+
+  const updated = upsertAlertCooldown({
+    alertKey: params.alertKey,
+    severity,
+    active: true,
+    lastDetail: params.detail,
+    incrementOccurrence: true,
+  });
+
+  if (inCooldown) {
+    return { queued: false, suppressedByCooldown: true };
+  }
+
+  // Bucket event_key by cooldown window so restarts inside the same window never duplicate
+  const windowBucket = Math.floor(nowMs / Math.max(cooldownMs, 60_000));
+  const eventKey = `fault:${params.alertKey}:${windowBucket}`;
+  const messageText = formatSystemFaultAlertMessage({
+    alertKey: params.alertKey,
+    title: params.title,
+    detail: params.detail,
+    severity,
+    occurrences: updated.occurrences,
+    atIso: nowIso,
+  });
+
+  const { record, created } = enqueueManagerAlert({
+    eventKey,
+    alertType: 'system_fault',
+    severity,
+    targetPhone: params.targetPhone ?? PRIMARY_MANAGER_ALERT_PHONE,
+    title: `תקלת מערכת: ${params.title}`,
+    messageText,
+    metadata: { alertKey: params.alertKey, occurrences: updated.occurrences },
+    expiresInMs: EXPIRY_FAULT_MS,
+  });
+
+  if (created) {
+    upsertAlertCooldown({
+      alertKey: params.alertKey,
+      severity,
+      active: true,
+      lastAlertSentAt: nowIso,
+      lastDetail: params.detail,
+    });
+    void flushPendingManagerAlerts();
+  }
+
+  return { queued: created, suppressedByCooldown: false, record };
+}
+
+export function resolveSystemFault(params: {
+  alertKey: string;
+  title: string;
+  detail: string;
+  targetPhone?: string;
+}): { resolved: boolean; recoveryQueued: boolean } {
+  const existing = getAlertCooldown(params.alertKey);
+  if (!existing || !existing.active) {
+    return { resolved: false, recoveryQueued: false };
+  }
+
+  const nowIso = new Date().toISOString();
+  upsertAlertCooldown({
+    alertKey: params.alertKey,
+    severity: existing.severity,
+    active: false,
+    lastResolvedAt: nowIso,
+    lastDetail: params.detail,
+    resetOccurrences: true,
+  });
+
+  const eventKey = `recovery:${params.alertKey}:${existing.firstTriggeredAt ?? nowIso}`;
+  const messageText = formatSystemRecoveryAlertMessage({
+    alertKey: params.alertKey,
+    title: params.title,
+    detail: params.detail,
+    atIso: nowIso,
+  });
+
+  const { created } = enqueueManagerAlert({
+    eventKey,
+    alertType: 'system_recovery',
+    severity: 'info',
+    targetPhone: params.targetPhone ?? PRIMARY_MANAGER_ALERT_PHONE,
+    title: `שחזור מערכת: ${params.title}`,
+    messageText,
+    metadata: { alertKey: params.alertKey },
+    expiresInMs: EXPIRY_FAULT_MS,
+  });
+
+  if (created) {
+    void flushPendingManagerAlerts();
+  }
+  return { resolved: true, recoveryQueued: created };
+}
+
+// --- Inbound Contact Hook (New Customer / Returning / Idle Summary) ---
+
+export async function generateAndQueueConversationSummary(params: {
+  conversationId: string;
+  phone: string;
+  displayName: string | null;
+  force?: boolean;
+}): Promise<{ queued: boolean; reason?: string }> {
+  const norm = normalizePhoneNumber(params.phone) ?? params.phone.trim();
+  if (!norm) return { queued: false, reason: 'invalid_phone' };
+
+  const profile = getContactProfile(norm);
+  const inboundCount = countInboundMessagesInConversation(params.conversationId);
+  if (inboundCount === 0) {
+    return { queued: false, reason: 'no_inbound_messages' };
+  }
+
+  if (!params.force) {
+    if (inboundCount < SUMMARY_MIN_INBOUND) {
+      return { queued: false, reason: 'below_min_inbound' };
+    }
+    const lastSentCount = profile?.lastSummaryInboundCount ?? 0;
+    if (lastSentCount > 0 && inboundCount - lastSentCount < SUMMARY_FOLLOWUP_DELTA) {
+      return { queued: false, reason: 'below_followup_delta' };
+    }
+  }
+
+  // Deterministic event key prevents duplicate summary alert for the same milestone
+  const milestone = params.force
+    ? `manual:${Date.now()}`
+    : `auto:${inboundCount}`;
+  const eventKey = `summary:${params.conversationId}:${milestone}`;
+
+  if (!params.force && getManagerAlertByEventKey(eventKey)) {
+    return { queued: false, reason: 'already_exists' };
+  }
+
+  const history = getRecentMessagesForContext(params.conversationId, 24);
+  if (history.length === 0) {
+    return { queued: false, reason: 'empty_history' };
+  }
+
+  const geminiSummary = await generateConversationSummaryWithGemini(history);
+  const summary: StructuredConversationSummary = geminiSummary
+    ? { ...geminiSummary, usedGemini: true }
+    : buildRuleBasedSummary(history);
+
+  const nowIso = new Date().toISOString();
+  const saved = saveConversationSummaryRecord({
+    conversationId: params.conversationId,
+    customerPhone: formatInternationalPhoneE164(norm) ?? norm,
+    customerName: params.displayName,
+    inboundCount,
+    topic: summary.topic,
+    goal: summary.goal,
+    interestLevel: summary.interestLevel,
+    summaryText: summary.summaryText,
+    usedGemini: summary.usedGemini,
+    alertEventKey: eventKey,
+  });
+
+  if (!saved && !params.force) {
+    return { queued: false, reason: 'duplicate_summary_record' };
+  }
+
+  const messageText = formatConversationSummaryMessage({
+    displayName: params.displayName,
+    phone: norm,
+    inboundCount,
+    summary,
+    atIso: nowIso,
+  });
+
+  const { created } = enqueueManagerAlert({
+    eventKey,
+    alertType: 'conversation_summary',
+    severity: summary.interestLevel === 'גבוהה' ? 'warning' : 'info',
+    targetPhone: PRIMARY_MANAGER_ALERT_PHONE,
+    conversationId: params.conversationId,
+    customerPhone: formatInternationalPhoneE164(norm) ?? norm,
+    customerName: params.displayName,
+    title: `סיכום שיחה: ${params.displayName?.trim() || formatInternationalPhoneE164(norm) || norm}`,
+    messageText,
+    metadata: {
+      inboundCount,
+      topic: summary.topic,
+      interestLevel: summary.interestLevel,
+      usedGemini: summary.usedGemini,
+    },
+    expiresInMs: EXPIRY_SUMMARY_MS,
+  });
+
+  if (created) {
+    markContactSummarySent(norm, inboundCount, summary.summaryText, nowIso);
+    void flushPendingManagerAlerts();
+  }
+  return { queued: created };
+}
+
+function scheduleIdleSummaryTimer(params: {
+  conversationId: string;
+  phone: string;
+  displayName: string | null;
+  idleMs?: number;
+}): void {
+  const prev = pendingSummaryTimers.get(params.conversationId);
+  if (prev) {
+    clearTimeout(prev.timer);
+  }
+  const nextGen = (summaryGenerationMap.get(params.conversationId) ?? 0) + 1;
+  summaryGenerationMap.set(params.conversationId, nextGen);
+
+  const timer = setTimeout(() => {
+    const active = pendingSummaryTimers.get(params.conversationId);
+    if (!active || active.gen !== nextGen) return;
+    pendingSummaryTimers.delete(params.conversationId);
+
+    void generateAndQueueConversationSummary({
+      conversationId: params.conversationId,
+      phone: params.phone,
+      displayName: params.displayName,
+    }).catch((err) => {
+      logActivity({
+        category: 'error',
+        level: 'warning',
+        title: 'כשל ביצירת סיכום שיחה אוטומטי',
+        details: err instanceof Error ? err.message : String(err),
+        conversationId: params.conversationId,
+      });
+    });
+  }, params.idleMs ?? SUMMARY_IDLE_MS);
+
+  timer.unref?.();
+  pendingSummaryTimers.set(params.conversationId, { timer, gen: nextGen });
+}
+
+export function handleContactInboundForAlerts(params: {
+  conversationId: string;
+  phone: string;
+  displayName: string | null;
+  messageText: string;
+  touchedAtIso: string;
+  preExistingConversationBeforeUpsert: boolean;
+  summaryIdleMs?: number;
+}): {
+  isBrandNew: boolean;
+  isReturningAfterGap: boolean;
+  newCustomerAlertQueued: boolean;
+  returningAlertQueued: boolean;
+  summaryScheduled: boolean;
+} {
+  const norm = normalizePhoneNumber(params.phone) ?? params.phone.trim();
+  const cleanDisplayName =
+    params.displayName &&
+    params.displayName.trim() &&
+    normalizePhoneNumber(params.displayName) !== norm
+      ? params.displayName.trim()
+      : null;
+
+  // Never send self-referential new-customer alerts when the alert target phone itself messages
+  if (isManagerAlertMessageTarget(norm)) {
+    return {
+      isBrandNew: false,
+      isReturningAfterGap: false,
+      newCustomerAlertQueued: false,
+      returningAlertQueued: false,
+      summaryScheduled: false,
+    };
+  }
+
+  const touch = registerContactTouch({
+    phone: norm,
+    displayName: cleanDisplayName,
+    conversationId: params.conversationId,
+    messageText: params.messageText,
+    touchedAtIso: params.touchedAtIso,
+    preExistingConversationBeforeUpsert: params.preExistingConversationBeforeUpsert,
+    gapHoursForReturning: RETURNING_GAP_HOURS,
+  });
+
+  if (/מחיר|עלות|מנוי|כרטיסיי|כמה עולה/i.test(params.messageText)) {
+    markContactPricingInquiry(norm, params.touchedAtIso);
+  }
+
+  let newCustomerAlertQueued = false;
+  let returningAlertQueued = false;
+
+  if (touch.isBrandNew && !touch.profile.newCustomerAlertSent) {
+    const eventKey = `new_customer:${norm}`;
+    const messageText = formatNewCustomerAlertMessage({
+      displayName: touch.profile.displayName || cleanDisplayName,
+      phone: norm,
+      firstMessage: params.messageText,
+      atIso: params.touchedAtIso,
+    });
+    const { created } = enqueueManagerAlert({
+      eventKey,
+      alertType: 'new_customer',
+      severity: 'info',
+      targetPhone: PRIMARY_MANAGER_ALERT_PHONE,
+      conversationId: params.conversationId,
+      customerPhone: formatInternationalPhoneE164(norm) ?? norm,
+      customerName: touch.profile.displayName || cleanDisplayName,
+      title: `לקוח חדש: ${touch.profile.displayName || cleanDisplayName || formatInternationalPhoneE164(norm) || norm}`,
+      messageText,
+      metadata: { firstMessage: truncateText(params.messageText, 200) },
+      expiresInMs: EXPIRY_NEW_CUSTOMER_MS,
+    });
+    markNewCustomerAlertFlag(norm);
+    newCustomerAlertQueued = created;
+  } else if (touch.isReturningAfterGap) {
+    const lastReturningMs = touch.profile.lastReturningAlertAt
+      ? Date.parse(touch.profile.lastReturningAlertAt)
+      : 0;
+    const nowMs = Date.parse(params.touchedAtIso) || Date.now();
+    if (!lastReturningMs || nowMs - lastReturningMs >= 12 * 60 * 60 * 1000) {
+      const dateBucket = getIsraelDateString(new Date(nowMs));
+      const eventKey = `returning:${norm}:${dateBucket}`;
+      const messageText = formatReturningCustomerAlertMessage({
+        displayName: touch.profile.displayName || cleanDisplayName,
+        phone: norm,
+        messageText: params.messageText,
+        previousLastContactAt: touch.previousLastContactAt,
+        atIso: params.touchedAtIso,
+      });
+      const { created } = enqueueManagerAlert({
+        eventKey,
+        alertType: 'returning_customer',
+        severity: 'info',
+        targetPhone: PRIMARY_MANAGER_ALERT_PHONE,
+        conversationId: params.conversationId,
+        customerPhone: formatInternationalPhoneE164(norm) ?? norm,
+        customerName: touch.profile.displayName || cleanDisplayName,
+        title: `לקוח חוזר: ${touch.profile.displayName || cleanDisplayName || formatInternationalPhoneE164(norm) || norm}`,
+        messageText,
+        expiresInMs: EXPIRY_RETURNING_MS,
+      });
+      markContactReturningAlertSent(norm, params.touchedAtIso);
+      returningAlertQueued = created;
+    }
+  }
+
+  // Schedule or reset idle conversation summary timer when inbound threshold is met
+  const inboundCount = countInboundMessagesInConversation(params.conversationId);
+  const lastSummaryCount = touch.profile.lastSummaryInboundCount ?? 0;
+  let summaryScheduled = false;
+  if (
+    inboundCount >= SUMMARY_MIN_INBOUND &&
+    (lastSummaryCount === 0 || inboundCount - lastSummaryCount >= SUMMARY_FOLLOWUP_DELTA)
+  ) {
+    scheduleIdleSummaryTimer({
+      conversationId: params.conversationId,
+      phone: norm,
+      displayName: touch.profile.displayName || cleanDisplayName,
+      idleMs: params.summaryIdleMs,
+    });
+    summaryScheduled = true;
+  } else if (pendingSummaryTimers.has(params.conversationId)) {
+    // Bump generation & clear stale timer if conversation became active again
+    const prev = pendingSummaryTimers.get(params.conversationId);
+    if (prev) clearTimeout(prev.timer);
+    pendingSummaryTimers.delete(params.conversationId);
+  }
+
+  if (newCustomerAlertQueued || returningAlertQueued) {
+    void flushPendingManagerAlerts();
+  }
+
+  return {
+    isBrandNew: touch.isBrandNew,
+    isReturningAfterGap: touch.isReturningAfterGap,
+    newCustomerAlertQueued,
+    returningAlertQueued,
+    summaryScheduled,
+  };
+}
+
+// --- Daily 21:00 Asia/Jerusalem Report ---
+
+export function queueDailyReportIfDue(options?: {
+  now?: Date;
+  force?: boolean;
+  targetPhone?: string;
+}): { queued: boolean; dateStr: string; reason?: string } {
+  const now = options?.now ?? new Date();
+  const dateStr = getIsraelDateString(now);
+  const hour = getIsraelHour(now);
+
+  if (!options?.force && hour < 21) {
+    return { queued: false, dateStr, reason: 'before_21_00' };
+  }
+
+  const eventKey = options?.force
+    ? `daily_report:manual:${dateStr}:${Date.now()}`
+    : `daily_report:${dateStr}`;
+
+  if (!options?.force && getManagerAlertByEventKey(eventKey)) {
+    return { queued: false, dateStr, reason: 'already_queued_for_day' };
+  }
+
+  const stats = getIsraelDailyActivityStats(dateStr);
+  const messageText = formatDailyReportMessage(stats);
+
+  const { created } = enqueueManagerAlert({
+    eventKey,
+    alertType: 'daily_report',
+    severity: 'info',
+    targetPhone: options?.targetPhone ?? PRIMARY_MANAGER_ALERT_PHONE,
+    title: `דוח פעילות יומי (${dateStr})`,
+    messageText,
+    metadata: { dateStr, newContactsCount: stats.newContactsCount },
+    expiresInMs: EXPIRY_DAILY_REPORT_MS,
+  });
+
+  if (created) {
+    void flushPendingManagerAlerts();
+  }
+  return { queued: created, dateStr };
+}
+
+// --- Persistent Queue Dispatcher (with bounded retry & backoff) ---
+
+export async function flushPendingManagerAlerts(
+  explicitTransport?: ManagerAlertTransport,
+  options?: { ignoreBackoff?: boolean; limit?: number }
+): Promise<{ attempted: number; sent: number; retried: number; failed: number }> {
+  const transport = resolveTransport(explicitTransport);
+  if (!transport || !transport.isConnected()) {
+    return { attempted: 0, sent: 0, retried: 0, failed: 0 };
+  }
+  if (flushInFlight) {
+    return { attempted: 0, sent: 0, retried: 0, failed: 0 };
+  }
+
+  flushInFlight = true;
+  let attempted = 0;
+  let sent = 0;
+  let retried = 0;
+  let failed = 0;
+
+  try {
+    const due = listDuePendingManagerAlerts(options?.limit ?? 15, options?.ignoreBackoff ?? false);
+    for (const item of due) {
+      if (!transport.isConnected()) break;
+
+      attempted += 1;
+      const started = markManagerAlertAttemptStart(item.id);
+      const attemptNum = started?.attempts ?? item.attempts + 1;
+
+      try {
+        const res = await transport.sendTextToPhone(item.targetPhone, item.messageText);
+        if (res.ok) {
+          markManagerAlertSent(item.id, res.waMessageId || `mgr_${item.id}_${Date.now()}`);
+          sent += 1;
+        } else {
+          const errMsg = res.error || 'כשל בשליחת התראת מנהל בוואטסאפ';
+          if (attemptNum >= item.maxAttempts) {
+            markManagerAlertFailed(item.id, errMsg);
+            failed += 1;
+            logActivity({
+              category: 'error',
+              level: 'error',
+              title: 'התראת מנהל נכשלה סופית לאחר מספר ניסיונות',
+              details: `${item.title} | ${errMsg}`,
+              conversationId: item.conversationId ?? undefined,
+            });
+          } else {
+            const delay = RETRY_DELAYS_MS[Math.min(attemptNum - 1, RETRY_DELAYS_MS.length - 1)];
+            const nextRetryAt = new Date(Date.now() + delay).toISOString();
+            scheduleManagerAlertRetry(item.id, nextRetryAt, errMsg);
+            retried += 1;
+          }
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err ?? 'Unknown send error');
+        if (attemptNum >= item.maxAttempts) {
+          markManagerAlertFailed(item.id, errMsg);
+          failed += 1;
+        } else {
+          const delay = RETRY_DELAYS_MS[Math.min(attemptNum - 1, RETRY_DELAYS_MS.length - 1)];
+          const nextRetryAt = new Date(Date.now() + delay).toISOString();
+          scheduleManagerAlertRetry(item.id, nextRetryAt, errMsg);
+          retried += 1;
+        }
+      }
+    }
+  } finally {
+    flushInFlight = false;
+  }
+
+  return { attempted, sent, retried, failed };
+}
+
+export function clearPendingSummaryTimersForTest(): void {
+  for (const entry of pendingSummaryTimers.values()) {
+    clearTimeout(entry.timer);
+  }
+  pendingSummaryTimers.clear();
+  summaryGenerationMap.clear();
+}
+
+export function getManagerConversationSummaryPreview(conversationId: string): string | null {
+  const conv = getConversationById(conversationId);
+  if (!conv) return null;
+  const history = getRecentMessagesForContext(conversationId, 20);
+  if (history.length === 0) return null;
+  const s = buildRuleBasedSummary(history);
+  return formatConversationSummaryMessage({
+    displayName: conv.contactName,
+    phone: conv.phone,
+    inboundCount: history.filter((m) => m.senderType === 'trainee').length,
+    summary: s,
+    atIso: new Date().toISOString(),
+  });
+}
+
+// --- Single-Owner Background Scheduler ---
+
+export function startAlertBackgroundSchedulers(): void {
+  if (schedulerTimer) return;
+  schedulerTimer = setInterval(() => {
+    try {
+      queueDailyReportIfDue();
+      void flushPendingManagerAlerts();
+    } catch (err) {
+      logActivity({
+        category: 'error',
+        level: 'warning',
+        title: 'שגיאה במחזור מתזמן התראות המנהל',
+        details: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, SCHEDULER_INTERVAL_MS);
+  schedulerTimer.unref?.();
+
+  // Catch up immediately on boot (e.g., if server restarted right after 21:00)
+  try {
+    queueDailyReportIfDue();
+  } catch {
+    // Non-fatal on startup
+  }
+}
+
+export function stopAlertBackgroundSchedulers(): void {
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+    schedulerTimer = null;
+  }
+  for (const entry of pendingSummaryTimers.values()) {
+    clearTimeout(entry.timer);
+  }
+  pendingSummaryTimers.clear();
+}

@@ -167,20 +167,22 @@ export function MonitoringView({
   }
 
   return (
-    <div className="space-y-6">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-6 nl-fade-up">
+      <div className="nl-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-start gap-3">
-          <Activity className="w-5 h-5 text-teal-700 mt-0.5 shrink-0" />
+          <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-100 text-teal-700 flex items-center justify-center shrink-0">
+            <Activity className="w-5 h-5" />
+          </div>
           <div>
-            <h2 className="font-display text-base font-semibold text-slate-900">ניטור מערכת, אמינות וגיבויים</h2>
-            <p className="text-xs text-slate-500 mt-0.5">תמונת מצב חיה של 7 רכיבי ליבה: WhatsApp, WebSocket, נכנסות, יוצאות, עיבוד בוט, Gemini ומסד נתונים.</p>
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">ניטור מערכת, אמינות וגיבויים</h2>
+            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">תמונת מצב חיה של 7 רכיבי ליבה: WhatsApp, WebSocket, נכנסות, יוצאות, עיבוד בוט, Gemini ומסד נתונים.</p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={onOpenWhatsApp} className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">ניהול WhatsApp</button>
-          <button type="button" onClick={onOpenLogs} className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">יומן פעילות</button>
-          <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer">
-            <RefreshCw className="w-3.5 h-3.5" />
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={onOpenWhatsApp} className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors">ניהול WhatsApp</button>
+          <button type="button" onClick={onOpenLogs} className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors">יומן פעילות</button>
+          <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors">
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>רענן</span>
           </button>
         </div>

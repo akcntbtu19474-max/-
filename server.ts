@@ -3,6 +3,10 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { arboxService } from './server/arboxService.ts';
+import {
+  startAlertBackgroundSchedulers,
+  stopAlertBackgroundSchedulers,
+} from './server/alertService.ts';
 import { DATA_DIR, isWhatsAppAutoStartEnabled, PORT } from './server/config.ts';
 import { logActivity } from './server/db.ts';
 import { apiRouter } from './server/routes.ts';
@@ -86,6 +90,7 @@ async function bootstrap() {
       }
     }
     arboxService.startPolling();
+    startAlertBackgroundSchedulers();
   });
 
   let shuttingDown = false;
@@ -99,6 +104,7 @@ async function bootstrap() {
       // Ignore
     }
     arboxService.stopPolling();
+    stopAlertBackgroundSchedulers();
     try {
       await whatsappManager.shutdown();
     } catch (err) {

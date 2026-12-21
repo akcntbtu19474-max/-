@@ -16,6 +16,9 @@ import type {
   WhatsAppConnectionStatus,
 } from '../../shared/types.ts';
 import { formatDateTime } from '../lib/formatters.ts';
+import { EmptyState, InitialsAvatar } from './ui.tsx';
+
+type ConversationFilter = 'all' | 'bot' | 'manual' | 'waiting' | 'blocked';
 
 interface ConversationsViewProps {
   conversations: ConversationSummary[];
@@ -48,7 +51,7 @@ export function ConversationsView({
   onBlockPhone,
   onOpenBlockedList,
 }: ConversationsViewProps) {
-  const [filterMode, setFilterMode] = useState<'all' | 'bot' | 'manual'>('all');
+  const [filterMode, setFilterMode] = useState<ConversationFilter>('all');
   const [draftText, setDraftText] = useState('');
   const [sending, setSending] = useState(false);
   const [togglingTakeover, setTogglingTakeover] = useState(false);
@@ -59,15 +62,25 @@ export function ConversationsView({
   const selectedConversation =
     conversations.find((c) => c.id === selectedId) ?? null;
 
+  const counts = {
+    all: conversations.length,
+    bot: conversations.filter((c) => !c.manualTakeover && !c.isBlocked).length,
+    manual: conversations.filter((c) => c.manualTakeover && !c.isBlocked).length,
+    waiting: conversations.filter((c) => Boolean(c.waitingForHuman)).length,
+    blocked: conversations.filter((c) => c.isBlocked).length,
+  };
+
   const filteredConversations = conversations.filter((conv) => {
-    const isHuman = conv.manualTakeover || conv.isBlocked;
-    if (filterMode === 'bot' && isHuman) return false;
-    if (filterMode === 'manual' && !isHuman) return false;
+    if (filterMode === 'bot' && (conv.manualTakeover || conv.isBlocked)) return false;
+    if (filterMode === 'manual' && !(conv.manualTakeover && !conv.isBlocked)) return false;
+    if (filterMode === 'waiting' && !conv.waitingForHuman) return false;
+    if (filterMode === 'blocked' && !conv.isBlocked) return false;
     if (!searchQuery.trim()) return true;
     const q = searchQuery.trim().toLowerCase();
     return (
       conv.contactName.toLowerCase().includes(q) ||
-      conv.phone.toLowerCase().includes(q)
+      conv.phone.toLowerCase().includes(q) ||
+      (conv.lastMessageText?.toLowerCase().includes(q) ?? false)
     );
   });
 
@@ -134,131 +147,128 @@ export function ConversationsView({
 
   const waConnected = waStatus === 'connected';
 
+  const FILTER_ITEMS: Array<{ id: ConversationFilter; label: string; count: number }> = [
+    { id: 'all', label: 'הכל', count: counts.all },
+    { id: 'bot', label: 'בוט', count: counts.bot },
+    { id: 'manual', label: 'אנושי', count: counts.manual },
+    { id: 'waiting', label: 'ממתינים לנציג', count: counts.waiting },
+    { id: 'blocked', label: 'חסומים', count: counts.blocked },
+  ];
+
   return (
-    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[580px] lg:h-[calc(100vh-11rem)]">
+    <div className="nl-card overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[600px] lg:h-[calc(100vh-12rem)] nl-fade-up">
       {/* Conversations list */}
       <section
-        className={`lg:col-span-4 border-l border-slate-200 flex flex-col min-h-0 ${
+        className={`lg:col-span-4 border-l border-slate-200/80 flex flex-col min-h-0 bg-white ${
           selectedId ? 'hidden lg:flex' : 'flex'
         }`}
       >
-        <div className="p-4 border-b border-slate-200 space-y-3">
+        <div className="p-4 border-b border-slate-200/80 space-y-3">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="חיפוש לפי שם או טלפון..."
-              className="w-full pr-9 pl-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white"
+              placeholder="חיפוש לפי שם, טלפון או תוכן..."
+              className="w-full pr-9 pl-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700 focus:bg-white transition-colors"
             />
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            <button
-              type="button"
-              onClick={() => setFilterMode('all')}
-              className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                filterMode === 'all'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              הכל ({conversations.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterMode('bot')}
-              className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                filterMode === 'bot'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              בוט
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterMode('manual')}
-              className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                filterMode === 'manual'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              טיפול אנושי
-            </button>
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {FILTER_ITEMS.map((item) => {
+              const active = filterMode === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setFilterMode(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? 'bg-obsidian text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  <span className={`font-mono text-[10px] tabular-nums ${active ? 'text-teal-300' : 'text-slate-400'}`}>
+                    {item.count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-200">
+        <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
           {loadingList && conversations.length === 0 ? (
             <div className="p-4 space-y-3">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="h-16 bg-slate-100 rounded-lg animate-pulse" />
+              {Array.from({ length: 5 }).map((_, i) => (
+                <div key={i} className="h-16 rounded-xl nl-skeleton" />
               ))}
             </div>
           ) : filteredConversations.length === 0 ? (
-            <div className="p-8 text-center space-y-2">
-              <MessageSquare className="w-7 h-7 text-slate-300 mx-auto" />
-              <p className="text-sm font-medium text-slate-900">אין שיחות להצגה</p>
-              <p className="text-xs text-slate-500">
-                {conversations.length === 0
+            <EmptyState
+              icon={MessageSquare}
+              title="אין שיחות להצגה"
+              description={
+                conversations.length === 0
                   ? 'כאשר מתאמנים ישלחו הודעות ל-WhatsApp המחובר, השיחות יופיעו כאן.'
-                  : 'לא נמצאו שיחות התואמות לחיפוש או לסינון שנבחר.'}
-              </p>
-            </div>
+                  : 'לא נמצאו שיחות התואמות לחיפוש או לסינון שנבחר.'
+              }
+            />
           ) : (
             filteredConversations.map((conv) => {
               const isSelected = conv.id === selectedId;
+              const statusLabel = conv.isBlocked
+                ? 'חסום לבוט'
+                : conv.waitingForHuman && conv.handoffAlertStatus === 'failed'
+                  ? 'ממתין לנציג · כשל בהתראה'
+                  : conv.waitingForHuman
+                    ? 'ממתין לנציג אנושי'
+                    : conv.manualTakeover
+                      ? 'טיפול אנושי'
+                      : 'בוט פעיל';
+              const statusTone = conv.isBlocked
+                ? 'text-red-700'
+                : conv.waitingForHuman && conv.handoffAlertStatus === 'failed'
+                  ? 'text-red-700'
+                  : conv.waitingForHuman || conv.manualTakeover
+                    ? 'text-amber-700'
+                    : 'text-teal-700';
+
               return (
                 <button
                   key={conv.id}
                   type="button"
                   onClick={() => onSelectConversation(conv.id)}
-                  className={`w-full text-right p-4 transition-colors cursor-pointer space-y-1.5 ${
-                    isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'
+                  className={`w-full text-right px-4 py-3.5 transition-colors flex items-start gap-3 ${
+                    isSelected
+                      ? 'bg-teal-50/75 ring-1 ring-inset ring-teal-200/70'
+                      : 'hover:bg-slate-50'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-sm text-slate-900 truncate">
-                      {conv.contactName}
-                    </span>
-                    <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
-                      {formatDateTime(conv.lastMessageAt)}
-                    </span>
+                  <InitialsAvatar name={conv.contactName} seed={conv.phone} />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sm text-slate-900 truncate">
+                        {conv.contactName}
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400 tabular-nums shrink-0">
+                        {formatDateTime(conv.lastMessageAt)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono text-slate-500 tabular-nums truncate" dir="ltr">
+                        {conv.phone}
+                      </span>
+                      <span className={`font-semibold shrink-0 ${statusTone}`}>
+                        {statusLabel}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 truncate">
+                      {conv.lastMessageText || 'ללא תוכן טקסט'}
+                    </p>
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-mono text-slate-500 tabular-nums" dir="ltr">
-                      {conv.phone}
-                    </span>
-                    <span
-                      className={`font-medium shrink-0 ${
-                        conv.isBlocked
-                          ? 'text-red-700'
-                          : conv.waitingForHuman && conv.handoffAlertStatus === 'failed'
-                            ? 'text-red-700'
-                            : conv.waitingForHuman
-                              ? 'text-amber-700'
-                              : conv.manualTakeover
-                                ? 'text-amber-700'
-                                : 'text-teal-700'
-                      }`}
-                    >
-                      {conv.isBlocked
-                        ? 'חסום לבוט'
-                        : conv.waitingForHuman && conv.handoffAlertStatus === 'failed'
-                          ? 'ממתין לנציג (כשל בהתראה)'
-                          : conv.waitingForHuman
-                            ? 'ממתין לנציג אנושי'
-                            : conv.manualTakeover
-                              ? 'טיפול אנושי'
-                              : 'מענה אוטומטי'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 truncate">
-                    {conv.lastMessageText || 'ללא תוכן טקסט'}
-                  </p>
                 </button>
               );
             })
@@ -268,69 +278,71 @@ export function ConversationsView({
 
       {/* Active thread */}
       <section
-        className={`lg:col-span-8 flex flex-col min-h-0 bg-slate-50/50 ${
+        className={`lg:col-span-8 flex flex-col min-h-0 bg-[#F4F6F5]/70 ${
           selectedId ? 'flex' : 'hidden lg:flex'
         }`}
       >
         {!selectedConversation ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
-            <MessageSquare className="w-9 h-9 text-slate-300" />
-            <p className="text-sm font-semibold text-slate-900">
-              בחר שיחה לצפייה בהודעות
-            </p>
-            <p className="text-xs text-slate-500 max-w-sm">
-              תוכל לראות את היסטוריית ההודעות הנכנסות והיוצאות ולהשתלט ידנית על המענה בכל רגע.
-            </p>
+          <div className="flex-1 flex flex-col items-center justify-center p-8">
+            <EmptyState
+              icon={MessageSquare}
+              title="בחר שיחה לצפייה והמשך טיפול"
+              description="תוכל לקרוא את כל היסטוריית ההודעות, לעקוב אחרי סטטוס הבוט ולהשתלט ידנית בכל רגע."
+            />
           </div>
         ) : (
           <>
-            <header className="bg-white px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <header className="bg-white px-4 sm:px-5 py-3.5 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
                   onClick={() => onSelectConversation(null)}
-                  className="lg:hidden p-2 -mr-2 text-slate-600 hover:text-slate-900 rounded-lg"
+                  className="lg:hidden p-2 -mr-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg"
                   aria-label="חזרה לרשימת השיחות"
                 >
                   <ArrowRight className="w-4 h-4" />
                 </button>
+                <InitialsAvatar
+                  name={selectedConversation.contactName}
+                  seed={selectedConversation.phone}
+                  size="lg"
+                />
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <h2 className="font-display text-base font-bold text-slate-900 truncate">
                       {selectedConversation.contactName}
                     </h2>
-                    <span className="text-slate-300" aria-hidden="true">
-                      ·
-                    </span>
+                    <span className="text-slate-300" aria-hidden="true">·</span>
                     <span className="font-mono text-xs text-slate-500 tabular-nums" dir="ltr">
                       {selectedConversation.phone}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    מצב נוכחי:{' '}
                     <span
-                      className={`font-medium ${
+                      className={`font-semibold ${
                         selectedConversation.isBlocked
                           ? 'text-red-700'
                           : selectedConversation.waitingForHuman &&
                               selectedConversation.handoffAlertStatus === 'failed'
                             ? 'text-red-700'
-                            : selectedConversation.manualTakeover
+                            : selectedConversation.manualTakeover || selectedConversation.waitingForHuman
                               ? 'text-amber-700'
                               : 'text-teal-700'
                       }`}
                     >
                       {selectedConversation.isBlocked
-                        ? 'חסום ברשימת טיפול אנושי (הבוט לא יענה עד הסרה מהרשימה)'
+                        ? 'חסום ברשימת טיפול אנושי'
                         : selectedConversation.waitingForHuman &&
                             selectedConversation.handoffAlertStatus === 'failed'
-                          ? 'ממתין לנציג אנושי (שליחת התראת WhatsApp למנהל נכשלה)'
+                          ? 'ממתין לנציג · שליחת התראת מנהל נכשלה'
                           : selectedConversation.waitingForHuman
-                            ? 'ממתין לנציג אנושי (הבוט מושהה בשיחה זו)'
+                            ? 'ממתין לנציג אנושי (הבוט מושהה)'
                             : selectedConversation.manualTakeover
-                              ? 'טיפול אנושי (הבוט מושהה בשיחה זו)'
-                              : 'בוט AI אוטומטי פעיל'}
+                              ? 'טיפול אנושי פעיל (הבוט מושהה)'
+                              : 'מענה אוטומטי פעיל'}
                     </span>
+                    <span className="text-slate-300 mx-1.5" aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{selectedConversation.messageCount} הודעות</span>
                   </p>
                 </div>
               </div>
@@ -341,10 +353,10 @@ export function ConversationsView({
                     <button
                       type="button"
                       onClick={onOpenBlockedList}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors whitespace-nowrap cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl hover:bg-red-100 transition-colors whitespace-nowrap"
                     >
                       <PhoneOff className="w-3.5 h-3.5" />
-                      <span>מנוהל ברשימת החסומים</span>
+                      <span>רשימת החסומים</span>
                     </button>
                   )
                 ) : (
@@ -353,10 +365,10 @@ export function ConversationsView({
                       type="button"
                       disabled={blockingPhone}
                       onClick={() => void handleBlockCurrentPhone()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded-xl hover:bg-slate-200 transition-colors whitespace-nowrap disabled:opacity-50"
                     >
                       <PhoneOff className="w-3.5 h-3.5" />
-                      <span>{blockingPhone ? 'חוסם...' : 'חסום בוט לצמיתות'}</span>
+                      <span>{blockingPhone ? 'חוסם...' : 'חסום בוט'}</span>
                     </button>
                   )
                 )}
@@ -365,7 +377,7 @@ export function ConversationsView({
                   type="button"
                   disabled={togglingTakeover}
                   onClick={handleToggleTakeover}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
                     selectedConversation.manualTakeover
                       ? 'bg-teal-700 text-white hover:bg-teal-800'
                       : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
@@ -374,12 +386,12 @@ export function ConversationsView({
                   {selectedConversation.manualTakeover ? (
                     <>
                       <Bot className="w-3.5 h-3.5" />
-                      <span>החזר למענה אוטומטי</span>
+                      <span>החזר לבוט</span>
                     </>
                   ) : (
                     <>
                       <Hand className="w-3.5 h-3.5" />
-                      <span>העבר לטיפול אנושי</span>
+                      <span>טיפול אנושי</span>
                     </>
                   )}
                 </button>
@@ -397,17 +409,17 @@ export function ConversationsView({
                     <p className="text-red-700">
                       {selectedConversation.handoffAlertError
                         ? `סיבת הכשל: ${selectedConversation.handoffAlertError}`
-                        : 'יש לבדוק את חיבור WhatsApp וללחוץ על "נסה שוב" במסך ההגדרות.'}
+                        : 'בדקו את חיבור WhatsApp או לחצו "נסה שוב" במרכז ההתראות / בהגדרות.'}
                     </p>
                   </div>
                 </div>
               )}
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
               {loadingMessages ? (
                 <div className="space-y-3">
-                  <div className="h-14 w-2/3 bg-white border border-slate-200 rounded-xl animate-pulse" />
-                  <div className="h-14 w-2/3 mr-auto bg-white border border-slate-200 rounded-xl animate-pulse" />
+                  <div className="h-14 w-2/3 rounded-2xl nl-skeleton" />
+                  <div className="h-14 w-2/3 mr-auto rounded-2xl nl-skeleton" />
                 </div>
               ) : messages.length === 0 ? (
                 <div className="text-center py-12 text-xs text-slate-500">
@@ -426,29 +438,29 @@ export function ConversationsView({
                   return (
                     <div
                       key={msg.id}
-                      className={`flex flex-col max-w-[82%] sm:max-w-[72%] ${
+                      className={`flex flex-col max-w-[85%] sm:max-w-[74%] nl-fade-in ${
                         isOutbound ? 'mr-auto items-end' : 'ml-auto items-start'
                       }`}
                     >
-                      <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1 px-1">
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mb-1 px-1">
                         {msg.senderType === 'bot' ? (
                           <Bot className="w-3.5 h-3.5 text-teal-700" />
                         ) : (
                           <User className="w-3.5 h-3.5 text-slate-500" />
                         )}
-                        <span className="font-medium">{senderLabel}</span>
+                        <span className="font-semibold">{senderLabel}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">
+                        <span className="font-mono tabular-nums text-slate-400">
                           {formatDateTime(msg.createdAt)}
                         </span>
                       </div>
                       <div
-                        className={`px-4 py-2.5 rounded-xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                        className={`px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
                           isOutbound
                             ? msg.senderType === 'trainer'
-                              ? 'bg-slate-900 text-white'
-                              : 'bg-teal-700 text-white'
-                            : 'bg-white border border-slate-200 text-slate-900'
+                              ? 'bg-[#0B1215] text-white rounded-2xl rounded-tl-sm'
+                              : 'bg-teal-700 text-white rounded-2xl rounded-tl-sm'
+                            : 'bg-white border border-slate-200/80 text-slate-900 rounded-2xl rounded-tr-sm'
                         }`}
                       >
                         {msg.content}
@@ -460,7 +472,7 @@ export function ConversationsView({
               <div ref={messagesEndRef} />
             </div>
 
-            <footer className="bg-white p-4 border-t border-slate-200 space-y-2">
+            <footer className="bg-white p-3.5 sm:p-4 border-t border-slate-200/80 space-y-2">
               {sendError && (
                 <div className="flex items-center gap-2 text-xs text-red-600">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -469,8 +481,8 @@ export function ConversationsView({
               )}
 
               {!waConnected && (
-                <p className="text-xs text-amber-700">
-                  WhatsApp אינו מחובר כרגע — יש לחבר את החשבון כדי לשלוח הודעות ידניות למתאמן.
+                <p className="text-xs text-amber-700 font-medium">
+                  WhatsApp אינו מחובר כרגע — יש לחבר את החשבון כדי לשלוח הודעות ידניות.
                 </p>
               )}
 
@@ -482,18 +494,18 @@ export function ConversationsView({
                   disabled={!waConnected || sending}
                   placeholder={
                     waConnected
-                      ? 'כתוב הודעה ידנית למתאמן (מפעיל טיפול אנושי ומבטל מענה בוט)...'
+                      ? 'כתוב הודעה ידנית למתאמן (מעביר לטיפול אנושי)...'
                       : 'חבר את WhatsApp כדי לשלוח הודעות...'
                   }
-                  className="flex-1 px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white disabled:opacity-60"
+                  className="flex-1 px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700 focus:bg-white transition-colors disabled:opacity-60"
                 />
                 <button
                   type="submit"
                   disabled={!waConnected || sending || !draftText.trim()}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-teal-700 rounded-xl hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Send className="w-4 h-4" />
-                  <span>{sending ? 'שולח...' : 'שלח'}</span>
+                  <span className="hidden sm:inline">{sending ? 'שולח...' : 'שלח'}</span>
                 </button>
               </form>
             </footer>

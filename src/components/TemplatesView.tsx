@@ -184,23 +184,25 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
     : '';
 
   return (
-    <div className="space-y-5">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5 nl-fade-up">
+      <div className="nl-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="font-display text-base font-semibold text-slate-900">תבניות הודעות ויומן שליחות</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            תומך במשתנים דינמיים ({'{name}'}, {'{date}'}, {'{time}'}, {'{className}'}, {'{link}'}) ומניעת שליחה כפולה. ללא שליחה המונית אוטומטית.
+          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">תבניות הודעות ויומן שליחות</h2>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            תומך במשתנים דינמיים ({'{name}'}, {'{date}'}, {'{time}'}, {'{className}'}, {'{link}'}) ומניעת שליחה כפולה.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={() => setActiveTab('templates')} className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${activeTab === 'templates' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'}`}>
-            תבניות ({templates.length})
-          </button>
-          <button type="button" onClick={() => setActiveTab('history')} className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${activeTab === 'history' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'}`}>
-            <History className="w-3.5 h-3.5" />
-            <span>היסטוריה ({history.length})</span>
-          </button>
-          <button type="button" onClick={openCreate} className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex p-1 bg-slate-100 rounded-xl">
+            <button type="button" onClick={() => setActiveTab('templates')} className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${activeTab === 'templates' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}>
+              תבניות ({templates.length})
+            </button>
+            <button type="button" onClick={() => setActiveTab('history')} className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${activeTab === 'history' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}>
+              <History className="w-3.5 h-3.5" />
+              <span>היסטוריה ({history.length})</span>
+            </button>
+          </div>
+          <button type="button" onClick={openCreate} className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors">
             <Plus className="w-3.5 h-3.5" />
             <span>תבנית חדשה</span>
           </button>

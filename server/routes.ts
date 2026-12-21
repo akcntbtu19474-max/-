@@ -9,6 +9,15 @@ import {
   verifyAdminToken,
 } from './auth.ts';
 import { arboxService } from './arboxService.ts';
+import {
+  acknowledgeManagerAlert,
+  countManagerAlertQueueByStatus,
+  listAdminCommandLogs,
+  listConversationSummaries,
+  listManagerAlertQueue,
+  resetManagerAlertForManualRetry,
+} from './alertsDb.ts';
+import { flushPendingManagerAlerts } from './alertService.ts';
 import { studioRouter } from './studioRoutes.ts';
 import {
   isGeminiConfigured,
@@ -37,9 +46,20 @@ import {
 import { eventBus } from './eventBus.ts';
 import { formatInternationalPhoneE164, parsePhoneListE164 } from './phone.ts';
 import { whatsappManager } from './whatsappService.ts';
-import type { ActivityCategory, DashboardSummary } from '../shared/types.ts';
+import type {
+  ActivityCategory,
+  DashboardSummary,
+  ManagerAlertQueueStatus,
+  ManagerAlertType,
+} from '../shared/types.ts';
 
 export const apiRouter = Router();
+
+function setNoStoreHeaders(res: Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+}
 
 function asBoundedString(value: unknown, maxLength: number): string {
   if (typeof value !== 'string') {
@@ -112,6 +132,7 @@ apiRouter.post('/auth/login', authRateLimit, (req: Request, res: Response) => {
 });
 
 apiRouter.get('/health/live', (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
   const wa = whatsappManager.getState();
   const waConnected = wa.status === 'connected' && wa.isSocketOpen;
   res.json({
@@ -157,10 +178,12 @@ apiRouter.use(requireAdminAuth);
 apiRouter.use('/', studioRouter);
 
 apiRouter.get('/health', (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
   res.json(whatsappManager.getHealthSnapshot());
 });
 
 apiRouter.get('/dashboard', (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
   const settings = getBotSettings();
   const metrics = getDashboardMetrics();
   const recentLogs = listActivityLogs({ limit: 8 });
@@ -181,6 +204,7 @@ apiRouter.get('/dashboard', (_req: Request, res: Response) => {
 });
 
 apiRouter.get('/whatsapp/status', (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
   res.json(whatsappManager.getState());
 });
 
@@ -528,6 +552,84 @@ apiRouter.post('/handoff-alerts/:id/retry', async (req: Request, res: Response) 
   res.json({ ok: true, alert: result.alert });
 });
 
+// --- Persistent Manager Alerts Queue, Summaries & Admin Command Logs ---
+
+apiRouter.get('/alerts/queue', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const rawStatus = typeof req.query.status === 'string' ? req.query.status : 'all';
+  const validStatuses = new Set(['all', 'pending', 'sent', 'failed', 'expired']);
+  const status = (validStatuses.has(rawStatus) ? rawStatus : 'all') as
+    | ManagerAlertQueueStatus
+    | 'all';
+
+  const rawType = typeof req.query.alertType === 'string' ? req.query.alertType : 'all';
+  const validTypes = new Set([
+    'all',
+    'new_customer',
+    'returning_customer',
+    'conversation_summary',
+    'handoff_context',
+    'system_fault',
+    'system_recovery',
+    'daily_report',
+  ]);
+  const alertType = (validTypes.has(rawType) ? rawType : 'all') as
+    | ManagerAlertType
+    | 'all';
+
+  const limit = Number(req.query.limit) || 100;
+  res.json({
+    alerts: listManagerAlertQueue({ status, alertType, limit }),
+    counts: countManagerAlertQueueByStatus(),
+  });
+});
+
+apiRouter.post('/alerts/queue/:id/ack', (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'מזהה התראה אינו תקין.' });
+    return;
+  }
+  const updated = acknowledgeManagerAlert(id);
+  if (!updated) {
+    res.status(404).json({ error: 'ההתראה לא נמצאה.' });
+    return;
+  }
+  res.json({ alert: updated, counts: countManagerAlertQueueByStatus() });
+});
+
+apiRouter.post('/alerts/queue/:id/retry', async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'מזהה התראה אינו תקין.' });
+    return;
+  }
+  const reset = resetManagerAlertForManualRetry(id);
+  if (!reset) {
+    res.status(404).json({ error: 'ההתראה לא נמצאה או שכבר נשלחה.' });
+    return;
+  }
+  const flushResult = await flushPendingManagerAlerts(undefined, { ignoreBackoff: true, limit: 10 });
+  res.json({
+    alert: reset,
+    flushResult,
+    alerts: listManagerAlertQueue({ limit: 100 }),
+    counts: countManagerAlertQueueByStatus(),
+  });
+});
+
+apiRouter.get('/alerts/command-logs', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const limit = Number(req.query.limit) || 50;
+  res.json({ logs: listAdminCommandLogs(limit) });
+});
+
+apiRouter.get('/alerts/summaries', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const limit = Number(req.query.limit) || 40;
+  res.json({ summaries: listConversationSummaries(limit) });
+});
+
 apiRouter.patch('/settings/toggle', (req: Request, res: Response) => {
   const current = getBotSettings();
   const nextActive =
@@ -686,26 +788,48 @@ apiRouter.get('/arbox/bookings', (req: Request, res: Response) => {
 });
 
 apiRouter.get('/events', (req: Request, res: Response) => {
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
+  res.setHeader('Pragma', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
-  res.write(
+  const safeWrite = (chunk: string) => {
+    try {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(chunk);
+      }
+    } catch {
+      // Ignore write errors on closing sockets
+    }
+  };
+
+  safeWrite(
     `data: ${JSON.stringify({ type: 'whatsapp_state', payload: whatsappManager.getState() })}\n\n`
+  );
+  safeWrite(
+    `data: ${JSON.stringify({ type: 'settings_updated', payload: getBotSettings() })}\n\n`
+  );
+  safeWrite(
+    `data: ${JSON.stringify({ type: 'manager_alerts_updated', payload: listManagerAlertQueue({ limit: 100 }) })}\n\n`
   );
 
   const unsubscribe = eventBus.subscribe((event) => {
-    res.write(`data: ${JSON.stringify(event)}\n\n`);
+    safeWrite(`data: ${JSON.stringify(event)}\n\n`);
   });
 
   const heartbeat = setInterval(() => {
-    res.write(': keepalive\n\n');
-  }, 25000);
+    safeWrite(': keepalive\n\n');
+  }, 20000);
 
   req.on('close', () => {
     clearInterval(heartbeat);
     unsubscribe();
-    res.end();
+    try {
+      if (!res.writableEnded) res.end();
+    } catch {
+      // Ignore
+    }
   });
 });

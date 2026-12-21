@@ -143,20 +143,20 @@ export function ArboxView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 nl-fade-up">
       {/* Status overview */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      <section className="nl-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <CalendarCheck className="w-5 h-5 text-teal-700" />
-              <h2 className="font-display text-base font-bold text-slate-900">
+              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
                 אינטגרציית Arbox (API v3)
               </h2>
               <span
-                className={`inline-flex items-center px-2.5 py-0.5 text-xs font-semibold rounded-md border ${meta.bg} ${meta.color} ${meta.border}`}
+                className={`text-xs font-semibold ${meta.color}`}
               >
-                {meta.label}
+                · {meta.label}
               </span>
             </div>
             <p className="text-xs text-slate-500">

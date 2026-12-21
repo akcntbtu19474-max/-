@@ -66,7 +66,7 @@ export function Modal({
   }, [onClose]);
 
   const panelClassName = [
-    'relative w-full min-w-0 flex flex-col bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden',
+    'nl-scale-in relative w-full min-w-0 flex flex-col bg-white rounded-2xl border border-slate-200/80 shadow-2xl overflow-hidden',
     'max-h-[calc(100dvh-1.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))]',
     'sm:max-h-[calc(100dvh-3rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))]',
     SIZE_CLASSES[size],
@@ -74,7 +74,7 @@ export function Modal({
 
   const innerContent = (
     <>
-      <div className="shrink-0 sticky top-0 z-10 flex items-start justify-between gap-3 bg-white border-b border-slate-200 px-4 py-3 sm:px-6 sm:py-4">
+      <div className="shrink-0 sticky top-0 z-10 flex items-start justify-between gap-3 bg-white border-b border-slate-200/80 px-4 py-3.5 sm:px-6 sm:py-4">
         <h3
           id={titleId}
           className="font-display text-base font-bold text-slate-900 leading-snug min-w-0 flex-1 break-words pt-1"
@@ -96,7 +96,7 @@ export function Modal({
       </div>
 
       {footer && (
-        <div className="shrink-0 sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 bg-white border-t border-slate-200 px-4 py-3 sm:px-6 sm:py-3.5">
+        <div className="shrink-0 sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 bg-slate-50/70 border-t border-slate-200/80 px-4 py-3 sm:px-6 sm:py-3.5">
           {footer}
         </div>
       )}
@@ -105,7 +105,7 @@ export function Modal({
 
   const modalNode = (
     <div
-      className="fixed inset-0 z-50 h-dvh w-full bg-slate-900/40 flex items-center justify-center overflow-hidden pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pt-[max(1.5rem,env(safe-area-inset-top))] sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]"
+      className="nl-fade-in fixed inset-0 z-50 h-dvh w-full bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center overflow-hidden pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pt-[max(1.5rem,env(safe-area-inset-top))] sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Menu, QrCode } from 'lucide-react';
+import { Bell, Menu, QrCode } from 'lucide-react';
 import type {
   ActivityCategory,
   ActivityLogEntry,
@@ -13,6 +13,7 @@ import type {
   ConversationSummary,
   DashboardSummary,
   HandoffAlertRecord,
+  ManagerAlertQueueRecord,
   SystemHealthSummary,
   WhatsAppState,
 } from '../shared/types.ts';
@@ -39,26 +40,29 @@ import { TemplatesView } from './components/TemplatesView.tsx';
 import { BotKnowledgeView } from './components/BotKnowledgeView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { MonitoringView } from './components/MonitoringView.tsx';
+import { AlertsCenterView } from './components/AlertsCenterView.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
+import { ToastContainer, type ToastItem } from './components/ui.tsx';
 
 const SECTION_TITLES: Record<NavSection, string> = {
-  dashboard: 'לוח בקרה ראשי',
+  dashboard: 'לוח בקרה',
+  alerts: 'מרכז התראות',
   conversations: 'שיחות WhatsApp',
   customers: 'לקוחות (CRM)',
   leads: 'לידים ומשפך מכירות',
   schedule: 'אימונים ומערכת שעות',
   arbox: 'אינטגרציית Arbox',
   trials: 'אימוני ניסיון',
-  tasks: 'משימות וניהול צוות',
+  tasks: 'משימות צוות',
   templates: 'תבניות הודעות',
-  knowledge: 'ניהול ידע של הבוט',
+  knowledge: 'ידע של הסטודיו',
   analytics: 'אנליטיקה ודוחות',
-  monitoring: 'ניטור מערכת וגיבויים',
-  settings: 'הגדרות המערכת',
+  monitoring: 'ניטור וגיבויים',
+  settings: 'הגדרות מערכת',
 };
 
 const DEFAULT_WA_STATE: WhatsAppState = {
-  status: 'disconnected',
+  status: 'unknown',
   qrCodeDataUrl: null,
   connectedPhone: null,
   connectedName: null,
@@ -115,7 +119,9 @@ export default function App() {
   const [loadingSettings, setLoadingSettings] = useState(false);
 
   const [handoffAlerts, setHandoffAlerts] = useState<HandoffAlertRecord[]>([]);
+  const [managerAlerts, setManagerAlerts] = useState<ManagerAlertQueueRecord[]>([]);
   const [loadingAlerts, setLoadingAlerts] = useState(false);
+  const [sseConnected, setSseConnected] = useState(false);
 
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
@@ -131,6 +137,19 @@ export default function App() {
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const pushToast = useCallback((type: ToastItem['type'], text: string) => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-2), { id, type, text }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
   const refreshAuthStatus = useCallback(async () => {
     try {
@@ -253,8 +272,12 @@ export default function App() {
     if (!authenticated) return;
     setLoadingAlerts(true);
     try {
-      const data = await api.listHandoffAlerts(50);
-      setHandoffAlerts(data.alerts);
+      const [handoffRes, managerRes] = await Promise.all([
+        api.listHandoffAlerts(50),
+        api.listManagerAlerts({ limit: 100 }),
+      ]);
+      setHandoffAlerts(handoffRes.alerts);
+      setManagerAlerts(managerRes.alerts);
     } catch {
       // Handled gracefully in UI
     } finally {
@@ -316,7 +339,7 @@ export default function App() {
 
   useEffect(() => {
     if (!authenticated) return;
-    if (activeSection === 'monitoring' && monitoringSubTab === 'logs') {
+    if ((activeSection === 'monitoring' && monitoringSubTab === 'logs') || activeSection === 'alerts') {
       void loadLogs(logCategory, logSearch);
     } else if (activeSection === 'conversations' && waSubTab === 'blocked') {
       void loadBlockedNumbers();
@@ -347,79 +370,131 @@ export default function App() {
     }
   }, [authenticated, selectedConversationId, loadMessages]);
 
-  // Real-time SSE updates from server
+  // Real-time SSE updates from server + automatic reconnect resync
   useEffect(() => {
     if (!authenticated) return;
-    const unsubscribe = subscribeToServerEvents((event) => {
-      if (event.type === 'whatsapp_state') {
-        setWaState(event.payload);
-        setDashboard((prev) =>
-          prev ? { ...prev, whatsapp: event.payload } : prev
-        );
-      } else if (event.type === 'settings_updated') {
-        setSettings(event.payload);
-        setDashboard((prev) =>
-          prev
-            ? {
-                ...prev,
-                botActive: event.payload.isActive,
-                botName: event.payload.botName,
-              }
-            : prev
-        );
-      } else if (event.type === 'conversation_updated') {
-        const updated = event.payload;
-        setConversations((prev) => {
-          const without = prev.filter((c) => c.id !== updated.id);
-          return [updated, ...without].sort((a, b) => {
-            const ta = a.lastMessageAt || a.createdAt;
-            const tb = b.lastMessageAt || b.createdAt;
-            return tb.localeCompare(ta);
+    const unsubscribe = subscribeToServerEvents(
+      (event) => {
+        if (event.type === 'whatsapp_state') {
+          setWaState(event.payload);
+          setDashboardError(null);
+          setDashboard((prev) =>
+            prev ? { ...prev, whatsapp: event.payload } : prev
+          );
+        } else if (event.type === 'settings_updated') {
+          setSettings(event.payload);
+          setDashboard((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  botActive: event.payload.isActive,
+                  botName: event.payload.botName,
+                }
+              : prev
+          );
+        } else if (event.type === 'conversation_updated') {
+          const updated = event.payload;
+          setConversations((prev) => {
+            const without = prev.filter((c) => c.id !== updated.id);
+            return [updated, ...without].sort((a, b) => {
+              const ta = a.lastMessageAt || a.createdAt;
+              const tb = b.lastMessageAt || b.createdAt;
+              return tb.localeCompare(ta);
+            });
           });
-        });
-        void loadDashboard();
-      } else if (event.type === 'message_created') {
-        const created = event.payload;
-        if (created.conversationId === selectedConversationId) {
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === created.id)) return prev;
-            return [...prev, created];
-          });
+          void loadDashboard();
+        } else if (event.type === 'message_created') {
+          const created = event.payload;
+          if (created.conversationId === selectedConversationId) {
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === created.id)) return prev;
+              return [...prev, created];
+            });
+          }
+          void loadDashboard();
+        } else if (event.type === 'activity_logged') {
+          const entry = event.payload;
+          setLogs((prev) => [entry, ...prev.filter((l) => l.id !== entry.id)].slice(0, 150));
+          setDashboard((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  recentLogs: [entry, ...prev.recentLogs.filter((l) => l.id !== entry.id)].slice(
+                    0,
+                    8
+                  ),
+                }
+              : prev
+          );
+          void loadDashboard();
+        } else if (event.type === 'blocked_numbers_updated') {
+          setBlockedNumbers(event.payload);
+          void loadConversations();
+          void loadDashboard();
+        } else if (event.type === 'handoff_alerts_updated') {
+          setHandoffAlerts(event.payload);
+        } else if (event.type === 'manager_alerts_updated') {
+          setManagerAlerts(event.payload);
+        } else if (event.type === 'arbox_status_updated') {
+          setArboxStatus(event.payload);
         }
-        void loadDashboard();
-      } else if (event.type === 'activity_logged') {
-        const entry = event.payload;
-        setLogs((prev) => [entry, ...prev.filter((l) => l.id !== entry.id)].slice(0, 150));
-        setDashboard((prev) =>
-          prev
-            ? {
-                ...prev,
-                recentLogs: [entry, ...prev.recentLogs.filter((l) => l.id !== entry.id)].slice(
-                  0,
-                  8
-                ),
-              }
-            : prev
-        );
-        void loadDashboard();
-      } else if (event.type === 'blocked_numbers_updated') {
-        setBlockedNumbers(event.payload);
-        void loadConversations();
-        void loadDashboard();
-      } else if (event.type === 'handoff_alerts_updated') {
-        setHandoffAlerts(event.payload);
-      } else if (event.type === 'arbox_status_updated') {
-        setArboxStatus(event.payload);
+      },
+      (connected) => {
+        setSseConnected(connected);
+        if (connected) {
+          void loadDashboard();
+          void api
+            .getWhatsAppStatus()
+            .then((latest) => {
+              setWaState(latest);
+              setDashboardError(null);
+            })
+            .catch(() => {
+              // Handled gracefully by dashboardError
+            });
+        }
       }
-    });
+    );
 
     return unsubscribe;
   }, [authenticated, selectedConversationId, loadDashboard, loadConversations]);
 
-  // Fallback polling while waiting for QR generation/scan so the UI never misses a real Baileys QR
+  // Immediate resync when returning to tab/app on mobile or desktop
   useEffect(() => {
     if (!authenticated) return;
-    if (waState.status !== 'reconnecting' && waState.status !== 'qr_required') return;
+    const resyncNow = () => {
+      if (document.visibilityState === 'hidden') return;
+      void loadDashboard();
+      void api
+        .getWhatsAppStatus()
+        .then((latest) => {
+          setWaState(latest);
+          setDashboardError(null);
+        })
+        .catch(() => {
+          // Handled via dashboardError banner
+        });
+    };
+    window.addEventListener('focus', resyncNow);
+    window.addEventListener('online', resyncNow);
+    window.addEventListener('pageshow', resyncNow);
+    document.addEventListener('visibilitychange', resyncNow);
+    return () => {
+      window.removeEventListener('focus', resyncNow);
+      window.removeEventListener('online', resyncNow);
+      window.removeEventListener('pageshow', resyncNow);
+      document.removeEventListener('visibilitychange', resyncNow);
+    };
+  }, [authenticated, loadDashboard]);
+
+  // Adaptive fallback polling: fast (1.5s) during QR/reconnect, medium (8s) if SSE drops, gentle (30s) safety refresh otherwise
+  useEffect(() => {
+    if (!authenticated) return;
+    const isTransitioning =
+      waState.status === 'reconnecting' ||
+      waState.status === 'qr_required' ||
+      waState.status === 'unknown';
+    const intervalMs = isTransitioning ? 1500 : !sseConnected ? 8000 : 30000;
 
     let cancelled = false;
     const poll = async () => {
@@ -427,22 +502,27 @@ export default function App() {
         const latest = await api.getWhatsAppStatus();
         if (cancelled) return;
         setWaState(latest);
+        setDashboardError(null);
         if (latest.status === 'qr_required' || latest.status === 'connected') {
           setWaActionError(null);
         }
-      } catch {
-        // Ignore transient poll errors; SSE remains primary channel
+      } catch (err) {
+        if (!cancelled && !sseConnected) {
+          setDashboardError(
+            err instanceof Error ? err.message : 'אין תקשורת עם השרת כרגע'
+          );
+        }
       }
     };
 
     const timer = window.setInterval(() => {
       void poll();
-    }, 1500);
+    }, intervalMs);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [authenticated, waState.status]);
+  }, [authenticated, waState.status, sseConnected]);
 
   async function handleToggleBot(nextActive: boolean) {
     setTogglingBot(true);
@@ -451,10 +531,11 @@ export default function App() {
       const res = await api.toggleBotActive(nextActive);
       setSettings(res.settings);
       await loadDashboard();
+      pushToast('success', nextActive ? 'הבוט הופעל ועונה אוטומטית.' : 'הבוט הושהה זמנית.');
     } catch (err: unknown) {
-      setDashboardError(
-        err instanceof Error ? err.message : 'שגיאה בשינוי מצב הבוט'
-      );
+      const msg = err instanceof Error ? err.message : 'שגיאה בשינוי מצב הבוט';
+      setDashboardError(msg);
+      pushToast('error', msg);
     } finally {
       setTogglingBot(false);
     }
@@ -565,6 +646,7 @@ export default function App() {
     setSettings(res.settings);
     setGeminiConfigured(res.geminiConfigured);
     await loadDashboard();
+    pushToast('success', 'הגדרות המערכת נשמרו בהצלחה.');
   }
 
   async function handleSendTestAlert(phone: string): Promise<HandoffAlertRecord> {
@@ -577,6 +659,16 @@ export default function App() {
     const res = await api.retryHandoffAlert(alertId);
     await loadHandoffAlerts();
     return res.alert;
+  }
+
+  async function handleAckManagerAlert(alertId: number): Promise<void> {
+    await api.acknowledgeManagerAlert(alertId);
+    await loadHandoffAlerts();
+  }
+
+  async function handleRetryManagerAlert(alertId: number): Promise<void> {
+    await api.retryManagerAlert(alertId);
+    await loadHandoffAlerts();
   }
 
   async function handleSaveArboxConfig(payload: {
@@ -706,94 +798,70 @@ export default function App() {
     );
   }
 
+  const waitingHumanCount = conversations.filter((c) => Boolean(c.waitingForHuman)).length;
+  const failedAlertsCount = handoffAlerts.filter((a) => a.status === 'failed').length;
+  const unackManagerAlertsCount = managerAlerts.filter(
+    (a) => !a.acknowledgedAt && (a.severity === 'critical' || a.severity === 'warning' || a.alertType === 'new_customer')
+  ).length;
+  const totalAlertsBadge = waitingHumanCount + failedAlertsCount + unackManagerAlertsCount;
+
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex bg-[#F4F6F5] text-slate-900">
       <Sidebar
         activeSection={activeSection}
         onSelectSection={(sec) => setActiveSection(sec)}
         botActive={settings?.isActive ?? dashboard?.botActive ?? false}
         waStatus={waState.status}
         blockedCount={blockedNumbers.length}
+        alertsCount={totalAlertsBadge}
+        waitingHumanCount={waitingHumanCount}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onLogout={handleLogout}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="bg-white border-b border-slate-200 px-4 sm:px-8 py-4 flex items-center justify-between gap-8">
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 -mr-2 text-slate-600 hover:text-slate-900 rounded-lg focus-visible:outline-2 focus-visible:outline-teal-700"
+              className="lg:hidden p-2 -mr-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl focus-visible:outline-2 focus-visible:outline-teal-700"
               aria-label="פתח תפריט ניווט"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="font-display text-lg font-bold text-slate-900 truncate">
+            <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">
               {SECTION_TITLES[activeSection]}
             </h1>
           </div>
 
-          <div className="hidden md:flex items-center gap-5 text-sm text-slate-600">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setActiveSection('dashboard');
-              }}
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => setActiveSection('alerts')}
+              className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 rounded-xl transition-colors whitespace-nowrap"
+              aria-label="מרכז התראות"
             >
-              לוח בקרה
+              <Bell className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">התראות</span>
+              {totalAlertsBadge > 0 && (
+                <span className="font-mono text-[10px] font-bold bg-red-600 text-white px-1.5 py-0.5 rounded-md tabular-nums leading-none">
+                  {totalAlertsBadge}
+                </span>
+              )}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setWaSubTab('inbox');
-                setActiveSection('conversations');
-              }}
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              שיחות
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setWaSubTab('blocked');
-                setActiveSection('conversations');
-              }}
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              חסומים ({blockedNumbers.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveSection('analytics');
-              }}
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              אנליטיקה
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMonitoringSubTab('overview');
-                setActiveSection('monitoring');
-              }}
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              ניטור וגיבויים
-            </button>
-          </div>
-
-          <div className="shrink-0">
             <button
               type="button"
               onClick={() => {
                 setWaSubTab('connect');
                 setActiveSection('conversations');
               }}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
+                waState.status === 'connected'
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-teal-700 text-white hover:bg-teal-800'
+              }`}
             >
               <QrCode className="w-3.5 h-3.5" />
               <span>{waState.status === 'connected' ? 'WhatsApp מחובר' : 'חבר WhatsApp'}</span>
@@ -801,26 +869,57 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {activeSection === 'dashboard' && (
             <DashboardView
               summary={dashboard}
               loading={loadingDashboard}
               error={dashboardError}
               togglingBot={togglingBot}
+              waitingHumanCount={waitingHumanCount}
+              failedAlertsCount={failedAlertsCount}
               onToggleBot={handleToggleBot}
               onNavigate={handleNavigate}
             />
           )}
 
+          {activeSection === 'alerts' && (
+            <AlertsCenterView
+              handoffAlerts={handoffAlerts}
+              managerAlerts={managerAlerts}
+              conversations={conversations}
+              logs={logs}
+              waState={waState}
+              loading={loadingAlerts || loadingLogs}
+              onRetryAlert={handleRetryAlert}
+              onAckManagerAlert={handleAckManagerAlert}
+              onRetryManagerAlert={handleRetryManagerAlert}
+              onOpenConversation={(convId) => {
+                setSelectedConversationId(convId);
+                setWaSubTab('inbox');
+                setActiveSection('conversations');
+              }}
+              onOpenWhatsApp={() => {
+                setWaSubTab('connect');
+                setActiveSection('conversations');
+              }}
+              onOpenSettings={() => setActiveSection('settings')}
+              onRefresh={() => {
+                void loadHandoffAlerts();
+                void loadConversations();
+                void loadLogs(logCategory, logSearch);
+              }}
+            />
+          )}
+
           {activeSection === 'conversations' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200/80 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                 <button
                   type="button"
                   onClick={() => setWaSubTab('inbox')}
-                  className={`px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
-                    waSubTab === 'inbox' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    waSubTab === 'inbox' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                   }`}
                 >
                   שיחות מתאמנים ({conversations.length})
@@ -828,20 +927,20 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setWaSubTab('connect')}
-                  className={`px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
-                    waSubTab === 'connect' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    waSubTab === 'connect' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                   }`}
                 >
-                  חיבור WhatsApp
+                  מרכז WhatsApp
                 </button>
                 <button
                   type="button"
                   onClick={() => setWaSubTab('blocked')}
-                  className={`px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
-                    waSubTab === 'blocked' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    waSubTab === 'blocked' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                   }`}
                 >
-                  טיפול אנושי / חסומים ({blockedNumbers.length})
+                  חסומים / אנושי ({blockedNumbers.length})
                 </button>
               </div>
 
@@ -867,8 +966,18 @@ export default function App() {
                 <WhatsAppConnectView
                   waState={waState}
                   health={health}
+                  botActive={settings?.isActive ?? dashboard?.botActive ?? false}
+                  togglingBot={togglingBot}
+                  receivedMessages={dashboard?.metrics.receivedMessages ?? 0}
+                  sentMessages={dashboard?.metrics.sentMessages ?? 0}
+                  recentLogs={dashboard?.recentLogs ?? []}
                   busy={waBusy}
                   actionError={waActionError}
+                  loadingInitial={loadingDashboard && waState.status === 'unknown'}
+                  serverUnreachable={Boolean(dashboardError)}
+                  serverErrorMessage={dashboardError}
+                  sseConnected={sseConnected}
+                  onToggleBot={handleToggleBot}
                   onConnect={handleConnectWhatsApp}
                   onDisconnect={handleDisconnectWhatsApp}
                   onUnpair={handleUnpairWhatsApp}
@@ -939,12 +1048,12 @@ export default function App() {
 
           {activeSection === 'monitoring' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200/80 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                 <button
                   type="button"
                   onClick={() => setMonitoringSubTab('overview')}
-                  className={`px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
-                    monitoringSubTab === 'overview' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    monitoringSubTab === 'overview' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                   }`}
                 >
                   סטטוס אמינות וגיבויים
@@ -952,8 +1061,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setMonitoringSubTab('logs')}
-                  className={`px-3.5 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
-                    monitoringSubTab === 'logs' ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    monitoringSubTab === 'logs' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                   }`}
                 >
                   היסטוריית פעילות מלאה
@@ -1002,6 +1111,7 @@ export default function App() {
           )}
         </main>
       </div>
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

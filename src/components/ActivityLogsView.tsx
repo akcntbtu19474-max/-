@@ -41,17 +41,17 @@ export function ActivityLogsView({
   onRefresh,
 }: ActivityLogsViewProps) {
   return (
-    <div className="space-y-4">
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+    <div className="space-y-4 nl-fade-up">
+      <div className="nl-card p-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
           {CATEGORIES.map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => onCategoryChange(item.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 category === item.id
-                  ? 'bg-white text-slate-900 shadow-xs'
+                  ? 'bg-obsidian text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >

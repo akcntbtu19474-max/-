@@ -140,16 +140,16 @@ export function TrialsView() {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5 nl-fade-up">
+      <div className="nl-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="font-display text-base font-semibold text-slate-900">מעקב אימוני ניסיון (ברירת מחדל: 50 ₪)</h2>
-          <p className="text-xs text-slate-500 mt-0.5">רישום מתאמנים חדשים לאימון ניסיון, מעקב תשלום וסטטוס הגעה.</p>
+          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">מעקב אימוני ניסיון (ברירת מחדל: 50 ₪)</h2>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">רישום מתאמנים חדשים לאימון ניסיון, מעקב תשלום וסטטוס הגעה.</p>
         </div>
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>אימון ניסיון חדש</span>
@@ -158,7 +158,7 @@ export function TrialsView() {
 
       {feedback && (
         <div
-          className={`px-4 py-3 rounded-lg border text-sm ${
+          className={`px-4 py-3 rounded-xl border text-sm ${
             feedback.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-red-50 border-red-200 text-red-700'
@@ -168,14 +168,14 @@ export function TrialsView() {
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-1.5">
         {(['all', 'requested', 'scheduled', 'completed', 'no_show', 'cancelled'] as const).map((k) => (
           <button
             key={k}
             type="button"
             onClick={() => setStatusFilter(k)}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
-              statusFilter === k ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-700 border-slate-200'
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+              statusFilter === k ? 'bg-obsidian text-white' : 'bg-white text-slate-600 border border-slate-200/80 hover:bg-slate-50'
             }`}
           >
             {k === 'all' ? 'הכול' : STATUS_LABELS[k]}

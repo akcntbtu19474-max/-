@@ -180,11 +180,16 @@ db.exec(`
     ON handoff_alerts(created_at DESC, id DESC);
 `);
 
-// Safe additive column migration for conversation_state.last_question_type
-try {
-  db.exec('ALTER TABLE conversation_state ADD COLUMN last_question_type TEXT');
-} catch {
-  // Column already exists
+// Safe additive column migrations for conversation_state
+for (const colDef of [
+  'ALTER TABLE conversation_state ADD COLUMN last_question_type TEXT',
+  "ALTER TABLE conversation_state ADD COLUMN context_json TEXT NOT NULL DEFAULT '{}'",
+]) {
+  try {
+    db.exec(colDef);
+  } catch {
+    // Column already exists
+  }
 }
 
 // Safe additive column migrations for bot_settings.handoff_alert_phone & handoff_alert_phones
@@ -348,15 +353,15 @@ const stmtConvTakeover = db.prepare(
 const stmtGetConvState = db.prepare(
   `SELECT conversation_id, normalized_phone, greeted, current_topic, active_day,
           offered_items_json, last_bot_question, last_question_type, pending_handoff_item,
-          awaiting_handoff_confirm, last_bot_reply_at, updated_at
+          awaiting_handoff_confirm, last_bot_reply_at, context_json, updated_at
    FROM conversation_state WHERE conversation_id = ?`
 );
 const stmtSaveConvState = db.prepare(
   `INSERT INTO conversation_state (
     conversation_id, normalized_phone, greeted, current_topic, active_day,
     offered_items_json, last_bot_question, last_question_type, pending_handoff_item,
-    awaiting_handoff_confirm, last_bot_reply_at, updated_at
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    awaiting_handoff_confirm, last_bot_reply_at, context_json, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(conversation_id) DO UPDATE SET
     normalized_phone = excluded.normalized_phone,
     greeted = excluded.greeted,
@@ -368,6 +373,7 @@ const stmtSaveConvState = db.prepare(
     pending_handoff_item = excluded.pending_handoff_item,
     awaiting_handoff_confirm = excluded.awaiting_handoff_confirm,
     last_bot_reply_at = excluded.last_bot_reply_at,
+    context_json = excluded.context_json,
     updated_at = excluded.updated_at`
 );
 const stmtRecentMsgs = db.prepare(
@@ -999,7 +1005,25 @@ interface RawConvStateRow {
   pending_handoff_item: string | null;
   awaiting_handoff_confirm: number;
   last_bot_reply_at: string | null;
+  context_json: string | null;
   updated_at: string;
+}
+
+interface StoredConvContextJson {
+  customerName?: string | null;
+  customerSegment?: ConversationStateRecord['customerSegment'];
+  salesStage?: ConversationStateRecord['salesStage'];
+  interestedClassTypes?: string[];
+  shownPlans?: string[];
+  shownFullPricing?: boolean;
+  trialOffered?: boolean;
+  humanRequestedBefore?: boolean;
+  objectionsRaised?: ConversationStateRecord['objectionsRaised'];
+  lastObjection?: ConversationStateRecord['lastObjection'];
+  lastIntent?: string | null;
+  turnCount?: number;
+  clarificationCount?: number;
+  lastUserMessageAt?: string | null;
 }
 
 export function getConversationState(
@@ -1025,6 +1049,20 @@ export function getConversationState(
       awaitingHandoffConfirm: false,
       lastBotReplyAt: null,
       updatedAt: now,
+      customerName: null,
+      customerSegment: 'unknown',
+      salesStage: 'initial_interest',
+      interestedClassTypes: [],
+      shownPlans: [],
+      shownFullPricing: false,
+      trialOffered: false,
+      humanRequestedBefore: false,
+      objectionsRaised: [],
+      lastObjection: null,
+      lastIntent: null,
+      turnCount: 0,
+      clarificationCount: 0,
+      lastUserMessageAt: null,
     };
   }
 
@@ -1036,6 +1074,18 @@ export function getConversationState(
     }
   } catch {
     offeredItems = [];
+  }
+
+  let ctx: StoredConvContextJson = {};
+  if (row.context_json) {
+    try {
+      const parsed = JSON.parse(row.context_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        ctx = parsed as StoredConvContextJson;
+      }
+    } catch {
+      ctx = {};
+    }
   }
 
   return {
@@ -1051,11 +1101,45 @@ export function getConversationState(
     awaitingHandoffConfirm: row.awaiting_handoff_confirm === 1,
     lastBotReplyAt: row.last_bot_reply_at,
     updatedAt: row.updated_at,
+    customerName: typeof ctx.customerName === 'string' ? ctx.customerName : null,
+    customerSegment: ctx.customerSegment ?? 'unknown',
+    salesStage: ctx.salesStage ?? 'initial_interest',
+    interestedClassTypes: Array.isArray(ctx.interestedClassTypes)
+      ? ctx.interestedClassTypes.slice(0, 12)
+      : [],
+    shownPlans: Array.isArray(ctx.shownPlans) ? ctx.shownPlans.slice(0, 12) : [],
+    shownFullPricing: Boolean(ctx.shownFullPricing),
+    trialOffered: Boolean(ctx.trialOffered),
+    humanRequestedBefore: Boolean(ctx.humanRequestedBefore),
+    objectionsRaised: Array.isArray(ctx.objectionsRaised)
+      ? ctx.objectionsRaised.slice(0, 12)
+      : [],
+    lastObjection: ctx.lastObjection ?? null,
+    lastIntent: typeof ctx.lastIntent === 'string' ? ctx.lastIntent : null,
+    turnCount: typeof ctx.turnCount === 'number' ? ctx.turnCount : 0,
+    clarificationCount: typeof ctx.clarificationCount === 'number' ? ctx.clarificationCount : 0,
+    lastUserMessageAt: typeof ctx.lastUserMessageAt === 'string' ? ctx.lastUserMessageAt : null,
   };
 }
 
 export function saveConversationState(state: ConversationStateRecord): void {
   const updatedAt = new Date().toISOString();
+  const contextPayload: StoredConvContextJson = {
+    customerName: state.customerName ?? null,
+    customerSegment: state.customerSegment ?? 'unknown',
+    salesStage: state.salesStage ?? 'initial_interest',
+    interestedClassTypes: (state.interestedClassTypes ?? []).slice(0, 12),
+    shownPlans: (state.shownPlans ?? []).slice(0, 12),
+    shownFullPricing: Boolean(state.shownFullPricing),
+    trialOffered: Boolean(state.trialOffered),
+    humanRequestedBefore: Boolean(state.humanRequestedBefore),
+    objectionsRaised: (state.objectionsRaised ?? []).slice(0, 12),
+    lastObjection: state.lastObjection ?? null,
+    lastIntent: state.lastIntent ?? null,
+    turnCount: state.turnCount ?? 0,
+    clarificationCount: state.clarificationCount ?? 0,
+    lastUserMessageAt: state.lastUserMessageAt ?? null,
+  };
   stmtSaveConvState.run(
     state.conversationId,
     state.normalizedPhone,
@@ -1068,6 +1152,7 @@ export function saveConversationState(state: ConversationStateRecord): void {
     state.pendingHandoffItem,
     state.awaitingHandoffConfirm ? 1 : 0,
     state.lastBotReplyAt,
+    JSON.stringify(contextPayload),
     updatedAt
   );
 }

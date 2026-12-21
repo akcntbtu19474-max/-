@@ -109,21 +109,21 @@ export function BlockedNumbersView({
   }
 
   return (
-    <div className="space-y-6">
-      <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
+    <div className="space-y-6 nl-fade-up">
+      <section className="nl-card p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2.5">
               <PhoneOff className="w-5 h-5 text-red-600 shrink-0" />
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                מספרים בטיפול אנושי – הבוט לא עונה
+              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                מספרים בטיפול אנושי · הבוט מושבת
               </h2>
             </div>
-            <p className="text-sm text-slate-600 max-w-2xl">
-              מספרים ברשימה זו חסומים לחלוטין למענה אוטומטי: הבוט לא ישלח להם הודעת פתיחה, תשובה קולית, תשובת AI או הודעות המשך. רק נציג אנושי יכול להסיר מספר מהרשימה.
+            <p className="text-xs sm:text-sm text-slate-500 max-w-2xl leading-relaxed">
+              מספרים ברשימה זו חסומים לחלוטין למענה אוטומטי: הבוט לא ישלח להם הודעת פתיחה, תשובת AI או הודעות המשך. רק נציג אנושי יכול להסיר מספר מהרשימה.
             </p>
           </div>
-          <div className="text-sm font-medium text-slate-700 tabular-nums bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 shrink-0">
+          <div className="text-xs font-medium text-slate-600 tabular-nums bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 shrink-0">
             סה״כ ברשימה: <span className="font-mono font-bold text-slate-900">{items.length}</span>
           </div>
         </div>

@@ -1,9 +1,32 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Download, MessageSquare, Pencil, Plus, Search, Trash2, Users } from 'lucide-react';
-import type { CustomerRecord, CustomerStatus } from '../../shared/types.ts';
+import {
+  Bot,
+  Download,
+  Eye,
+  Mail,
+  MessageSquare,
+  Pencil,
+  Phone,
+  Plus,
+  Search,
+  Tag,
+  Trash2,
+  User,
+  Users,
+} from 'lucide-react';
+import type { ChatMessage, CustomerRecord, CustomerStatus } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { formatDateTime } from '../lib/formatters.ts';
 import { Modal } from './Modal.tsx';
+import {
+  ConfirmModal,
+  EmptyState,
+  InitialsAvatar,
+  InlineBanner,
+  KpiCard,
+  PageHeader,
+  SkeletonRows,
+} from './ui.tsx';
 
 interface CustomersViewProps {
   onOpenConversation?: (conversationId: string) => void;
@@ -17,12 +40,12 @@ const STATUS_LABELS: Record<CustomerStatus, string> = {
   inactive: 'לא פעיל',
 };
 
-const STATUS_CLASSES: Record<CustomerStatus, string> = {
-  active: 'text-emerald-700 bg-emerald-50 border-emerald-200',
-  trial: 'text-teal-700 bg-teal-50 border-teal-200',
-  vip: 'text-indigo-700 bg-indigo-50 border-indigo-200',
-  paused: 'text-amber-700 bg-amber-50 border-amber-200',
-  inactive: 'text-slate-600 bg-slate-100 border-slate-200',
+const STATUS_TEXT_TONES: Record<CustomerStatus, string> = {
+  active: 'text-emerald-700',
+  trial: 'text-teal-700',
+  vip: 'text-obsidian',
+  paused: 'text-amber-700',
+  inactive: 'text-slate-500',
 };
 
 export function CustomersView({ onOpenConversation }: CustomersViewProps) {
@@ -43,6 +66,10 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
   const [notes, setNotes] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<CustomerRecord | null>(null);
 
+  const [detailCustomer, setDetailCustomer] = useState<CustomerRecord | null>(null);
+  const [detailMessages, setDetailMessages] = useState<ChatMessage[]>([]);
+  const [loadingDetailMessages, setLoadingDetailMessages] = useState(false);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -58,6 +85,18 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  function openDetail(c: CustomerRecord) {
+    setDetailCustomer(c);
+    setDetailMessages([]);
+    if (!c.conversationId) return;
+    setLoadingDetailMessages(true);
+    api
+      .getConversationMessages(c.conversationId)
+      .then((res) => setDetailMessages(res.messages))
+      .catch(() => setDetailMessages([]))
+      .finally(() => setLoadingDetailMessages(false));
+  }
 
   function openCreate() {
     setEditing(null);
@@ -126,6 +165,7 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
     try {
       await api.deleteCustomer(confirmDelete.id);
       setConfirmDelete(null);
+      if (detailCustomer?.id === confirmDelete.id) setDetailCustomer(null);
       setFeedback({ type: 'success', text: 'הלקוח נמחק מהמאגר.' });
       await load();
     } catch (err) {
@@ -135,63 +175,69 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
     }
   }
 
+  const activeCount = customers.filter((c) => c.status === 'active').length;
+  const trialCount = customers.filter((c) => c.status === 'trial').length;
+  const linkedCount = customers.filter((c) => Boolean(c.conversationId)).length;
+
   return (
-    <div className="space-y-5">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="font-display text-base font-semibold text-slate-900">ניהול לקוחות (CRM)</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            מאגר לקוחות הסטודיו מקושר ישירות לשיחות WhatsApp, הערות ותגיות.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleImport}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>ייבא משיחות WhatsApp</span>
-          </button>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>לקוח חדש</span>
-          </button>
-        </div>
-      </div>
+    <div className="space-y-5 nl-fade-up">
+      <PageHeader
+        title="לקוחות (CRM)"
+        description="מאגר המתאמנים של No Limits Studio עם קישור ישיר להיסטוריית שיחות WhatsApp."
+        icon={Users}
+        actions={
+          <>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleImport}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>ייבא משיחות</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>לקוח חדש</span>
+            </button>
+          </>
+        }
+      />
 
       {feedback && (
-        <div
-          className={`px-4 py-3 rounded-lg border text-sm ${
-            feedback.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-red-50 border-red-200 text-red-700'
-          }`}
-        >
-          {feedback.text}
-        </div>
+        <InlineBanner
+          type={feedback.type}
+          text={feedback.text}
+          onDismiss={() => setFeedback(null)}
+        />
       )}
 
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <KpiCard label="סה״כ ברשימה" value={customers.length} icon={Users} tone="teal" />
+        <KpiCard label="לקוחות פעילים" value={activeCount} icon={User} tone="emerald" />
+        <KpiCard label="בתהליך ניסיון" value={trialCount} icon={Tag} tone="amber" />
+        <KpiCard label="מקושרים ל-WhatsApp" value={linkedCount} icon={MessageSquare} />
+      </div>
+
+      <div className="nl-card p-4 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
-            type="text"
+            type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="חיפוש לפי שם, טלפון, מייל או תגית..."
-            className="w-full pr-9 pl-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30"
+            className="w-full pr-9 pl-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700 focus:bg-white transition-colors"
           />
         </div>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as CustomerStatus | 'all')}
-          className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+          className="px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-teal-700"
         >
           <option value="all">כל הסטטוסים</option>
           {(Object.keys(STATUS_LABELS) as CustomerStatus[]).map((key) => (
@@ -200,26 +246,32 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
             </option>
           ))}
         </select>
-        <span className="text-xs text-slate-500 tabular-nums">סה״כ: {customers.length}</span>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="nl-card overflow-hidden">
         {loading ? (
-          <div className="p-8 text-center text-sm text-slate-500">טוען לקוחות...</div>
+          <SkeletonRows rows={5} />
         ) : customers.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <Users className="w-8 h-8 text-slate-300 mx-auto" />
-            <p className="text-sm font-medium text-slate-900">אין עדיין לקוחות להצגה</p>
-            <p className="text-xs text-slate-500">
-              ניתן להוסיף לקוח חדש ידנית או לייבא אנשי קשר משיחות WhatsApp הקיימות בלחיצה על הכפתור למעלה.
-            </p>
-          </div>
+          <EmptyState
+            icon={Users}
+            title="אין לקוחות להצגה"
+            description="ניתן להוסיף לקוח חדש ידנית או לייבא אנשי קשר משיחות WhatsApp הקיימות."
+            action={
+              <button
+                type="button"
+                onClick={openCreate}
+                className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl"
+              >
+                הוסף לקוח ראשון
+              </button>
+            }
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-right">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+              <thead className="bg-slate-50/80 border-b border-slate-200/80 text-xs text-slate-500">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">שם מלא</th>
+                  <th className="px-4 py-3 font-semibold">לקוח</th>
                   <th className="px-4 py-3 font-semibold">טלפון</th>
                   <th className="px-4 py-3 font-semibold">סטטוס</th>
                   <th className="px-4 py-3 font-semibold">תגיות</th>
@@ -227,34 +279,53 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
                   <th className="px-4 py-3 font-semibold">פעולות</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200">
+              <tbody className="divide-y divide-slate-100">
                 {customers.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={c.id}
+                    className="hover:bg-slate-50/80 transition-colors cursor-pointer"
+                    onClick={() => openDetail(c)}
+                  >
                     <td className="px-4 py-3">
-                      <p className="font-medium text-slate-900">{c.fullName}</p>
-                      {c.notes && <p className="text-xs text-slate-500 truncate max-w-xs">{c.notes}</p>}
+                      <div className="flex items-center gap-3 min-w-[160px]">
+                        <InitialsAvatar name={c.fullName} seed={c.phone} size="sm" />
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate">{c.fullName}</p>
+                          {c.notes && (
+                            <p className="text-xs text-slate-500 truncate max-w-[220px]">{c.notes}</p>
+                          )}
+                        </div>
+                      </div>
                     </td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-700 tabular-nums" dir="ltr">
+                    <td className="px-4 py-3 font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap" dir="ltr">
                       {c.phone}
                     </td>
-                    <td className="px-4 py-3">
-                      <span className={`inline-block px-2 py-0.5 text-xs font-medium rounded border ${STATUS_CLASSES[c.status]}`}>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <span className={`text-xs font-semibold ${STATUS_TEXT_TONES[c.status]}`}>
                         {STATUS_LABELS[c.status]}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-xs text-slate-600">
-                      {c.tags.length > 0 ? c.tags.join(', ') : '—'}
+                    <td className="px-4 py-3 text-xs text-slate-600 max-w-[180px] truncate">
+                      {c.tags.length > 0 ? c.tags.join(' · ') : '—'}
                     </td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-500 tabular-nums">
+                    <td className="px-4 py-3 font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
                       {formatDateTime(c.updatedAt)}
                     </td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
+                    <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openDetail(c)}
+                          className="p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg"
+                          title="צפה בפרטים והיסטוריית שיחה"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
                         {c.conversationId && onOpenConversation && (
                           <button
                             type="button"
                             onClick={() => onOpenConversation(c.conversationId!)}
-                            className="p-1.5 text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                            className="p-1.5 text-teal-700 hover:bg-teal-50 rounded-lg"
                             title="פתח שיחת WhatsApp"
                           >
                             <MessageSquare className="w-4 h-4" />
@@ -263,7 +334,7 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
                         <button
                           type="button"
                           onClick={() => openEdit(c)}
-                          className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                          className="p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg"
                           title="ערוך"
                         >
                           <Pencil className="w-4 h-4" />
@@ -271,7 +342,7 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
                         <button
                           type="button"
                           onClick={() => setConfirmDelete(c)}
-                          className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
                           title="מחק"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -286,6 +357,132 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
         )}
       </div>
 
+      {/* Customer Detail Modal with real linked WhatsApp history */}
+      {detailCustomer && (
+        <Modal
+          title={detailCustomer.fullName}
+          size="lg"
+          onClose={() => setDetailCustomer(null)}
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = detailCustomer;
+                  setDetailCustomer(null);
+                  openEdit(target);
+                }}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl"
+              >
+                ערוך פרטים
+              </button>
+              {detailCustomer.conversationId && onOpenConversation && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const convId = detailCustomer.conversationId!;
+                    setDetailCustomer(null);
+                    onOpenConversation(convId);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>פתח שיחה מלאה</span>
+                </button>
+              )}
+            </>
+          }
+        >
+          <div className="flex items-center gap-3.5 pb-4 border-b border-slate-200">
+            <InitialsAvatar name={detailCustomer.fullName} seed={detailCustomer.phone} size="lg" />
+            <div className="space-y-0.5 min-w-0">
+              <p className={`text-xs font-semibold ${STATUS_TEXT_TONES[detailCustomer.status]}`}>
+                סטטוס: {STATUS_LABELS[detailCustomer.status]}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                <span className="inline-flex items-center gap-1 font-mono" dir="ltr">
+                  <Phone className="w-3.5 h-3.5 text-slate-400" />
+                  {detailCustomer.phone}
+                </span>
+                {detailCustomer.email && (
+                  <span className="inline-flex items-center gap-1 font-mono" dir="ltr">
+                    <Mail className="w-3.5 h-3.5 text-slate-400" />
+                    {detailCustomer.email}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 space-y-1">
+              <p className="font-semibold text-slate-700">תגיות</p>
+              <p className="text-slate-600">
+                {detailCustomer.tags.length > 0 ? detailCustomer.tags.join(' · ') : 'ללא תגיות'}
+              </p>
+            </div>
+            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 space-y-1">
+              <p className="font-semibold text-slate-700">מועד הצטרפות / עדכון</p>
+              <p className="font-mono text-slate-600 tabular-nums">
+                {formatDateTime(detailCustomer.createdAt)} · {formatDateTime(detailCustomer.updatedAt)}
+              </p>
+            </div>
+          </div>
+
+          {detailCustomer.notes && (
+            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 text-xs space-y-1">
+              <p className="font-semibold text-slate-700">הערות פנימיות</p>
+              <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">
+                {detailCustomer.notes}
+              </p>
+            </div>
+          )}
+
+          <div className="space-y-2.5 pt-2">
+            <h4 className="font-display text-sm font-bold text-slate-900">
+              היסטוריית שיחות WhatsApp
+            </h4>
+            {!detailCustomer.conversationId ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200/80 rounded-xl p-4">
+                ללקוח זה אין כרגע שיחת WhatsApp מקושרת במערכת.
+              </p>
+            ) : loadingDetailMessages ? (
+              <div className="space-y-2">
+                <div className="h-10 rounded-lg nl-skeleton" />
+                <div className="h-10 rounded-lg nl-skeleton" />
+              </div>
+            ) : detailMessages.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200/80 rounded-xl p-4">
+                לא נמצאו הודעות מתועדות בשיחה המקושרת.
+              </p>
+            ) : (
+              <div className="max-h-64 overflow-y-auto space-y-2 bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+                {detailMessages.slice(-20).map((m) => (
+                  <div
+                    key={m.id}
+                    className={`rounded-xl px-3 py-2 text-xs max-w-[88%] ${
+                      m.direction === 'outbound'
+                        ? 'mr-auto bg-teal-700 text-white'
+                        : 'ml-auto bg-white border border-slate-200 text-slate-800'
+                    }`}
+                  >
+                    <div className={`flex items-center gap-1.5 text-[10px] mb-0.5 ${m.direction === 'outbound' ? 'text-teal-100' : 'text-slate-400'}`}>
+                      {m.senderType === 'bot' && <Bot className="w-3 h-3" />}
+                      <span>
+                        {m.senderType === 'trainee' ? 'לקוח' : m.senderType === 'bot' ? 'בוט' : 'מאמן'}
+                      </span>
+                      <span>·</span>
+                      <span className="font-mono tabular-nums">{formatDateTime(m.createdAt)}</span>
+                    </div>
+                    <p className="whitespace-pre-wrap break-words leading-relaxed">{m.content}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+
       {showForm && (
         <Modal
           title={editing ? 'עריכת פרטי לקוח' : 'הוספת לקוח חדש'}
@@ -293,8 +490,18 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
           onSubmit={handleSubmit}
           footer={
             <>
-              <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">ביטול</button>
-              <button type="submit" disabled={busy} className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50">
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl"
+              >
+                ביטול
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl disabled:opacity-50"
+              >
                 {busy ? 'שומר...' : 'שמור לקוח'}
               </button>
             </>
@@ -302,20 +509,20 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">שם מלא *</label>
-              <input required value={fullName} onChange={(e) => setFullName(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+              <label className="block text-xs font-semibold text-slate-700 mb-1">שם מלא *</label>
+              <input required value={fullName} onChange={(e) => setFullName(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">טלפון *</label>
-              <input required dir="ltr" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="050-0000000" className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+              <label className="block text-xs font-semibold text-slate-700 mb-1">טלפון *</label>
+              <input required dir="ltr" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="050-0000000" className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">אימייל</label>
-              <input type="email" dir="ltr" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+              <label className="block text-xs font-semibold text-slate-700 mb-1">אימייל</label>
+              <input type="email" dir="ltr" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">סטטוס</label>
-              <select value={status} onChange={(e) => setStatus(e.target.value as CustomerStatus)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">סטטוס</label>
+              <select value={status} onChange={(e) => setStatus(e.target.value as CustomerStatus)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-teal-700">
                 {(Object.keys(STATUS_LABELS) as CustomerStatus[]).map((k) => (
                   <option key={k} value={k}>{STATUS_LABELS[k]}</option>
                 ))}
@@ -323,32 +530,26 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
             </div>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">תגיות (מופרדות בפסיק)</label>
-            <input value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="בוקר, קיקבוקס, מנוי שנתי" className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+            <label className="block text-xs font-semibold text-slate-700 mb-1">תגיות (מופרדות בפסיק)</label>
+            <input value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="בוקר, קיקבוקס, מנוי שנתי" className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">הערות</label>
-            <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+            <label className="block text-xs font-semibold text-slate-700 mb-1">הערות</label>
+            <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
           </div>
         </Modal>
       )}
 
       {confirmDelete && (
-        <Modal
+        <ConfirmModal
           title="אישור מחיקת לקוח"
-          size="sm"
+          description={`האם למחוק את הלקוח ${confirmDelete.fullName} (${confirmDelete.phone})? היסטוריית שיחות WhatsApp לא תימחק.`}
+          confirmLabel="מחק לקוח"
+          confirmTone="danger"
+          busy={busy}
           onClose={() => setConfirmDelete(null)}
-          footer={
-            <>
-              <button type="button" onClick={() => setConfirmDelete(null)} className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">ביטול</button>
-              <button type="button" disabled={busy} onClick={handleDeleteConfirmed} className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-50">מחק</button>
-            </>
-          }
-        >
-          <p className="text-sm text-slate-600 break-words">
-            האם למחוק את הלקוח <strong>{confirmDelete.fullName}</strong> ({confirmDelete.phone})? היסטוריית שיחות WhatsApp לא תימחק.
-          </p>
-        </Modal>
+          onConfirm={() => void handleDeleteConfirmed()}
+        />
       )}
     </div>
   );

@@ -15,8 +15,35 @@ export type ConversationQuestionType =
   | 'schedule_day'
   | 'class_confirm'
   | 'explicit_handoff'
+  | 'objection_followup'
+  | 'clarify_intent'
+  | 'existing_service'
+  | 'sales_discovery'
   | 'small_talk'
   | 'general';
+
+export type CustomerSegment = 'unknown' | 'new' | 'existing';
+
+export type SalesStage =
+  | 'initial_interest'
+  | 'seeking_info'
+  | 'checking_pricing'
+  | 'comparing_plans'
+  | 'hesitating'
+  | 'ready_to_start'
+  | 'booking_trial'
+  | 'joining_request'
+  | 'existing_member';
+
+export type ObjectionType =
+  | 'too_expensive'
+  | 'need_to_think'
+  | 'checking_others'
+  | 'consistency_doubt'
+  | 'no_time'
+  | 'beginner_new'
+  | 'fear_of_failure'
+  | 'talk_to_someone';
 
 export type MessageDirection = 'inbound' | 'outbound';
 
@@ -72,6 +99,21 @@ export interface ConversationStateRecord {
   awaitingHandoffConfirm: boolean;
   lastBotReplyAt: string | null;
   updatedAt: string;
+  // Additive smart conversation memory fields (persisted safely in context_json)
+  customerName?: string | null;
+  customerSegment?: CustomerSegment;
+  salesStage?: SalesStage;
+  interestedClassTypes?: string[];
+  shownPlans?: string[];
+  shownFullPricing?: boolean;
+  trialOffered?: boolean;
+  humanRequestedBefore?: boolean;
+  objectionsRaised?: ObjectionType[];
+  lastObjection?: ObjectionType | null;
+  lastIntent?: string | null;
+  turnCount?: number;
+  clarificationCount?: number;
+  lastUserMessageAt?: string | null;
 }
 
 export interface BlockedNumberEntry {
@@ -152,6 +194,8 @@ export interface WhatsAppState {
   lastInboundMessageAt: string | null;
   pendingQueueCount: number;
   uptimeSeconds: number;
+  serverInstanceId?: string;
+  serverCheckedAt?: string;
 }
 
 export interface SystemHealthSummary {
@@ -581,6 +625,86 @@ export type ServerEvent =
   | { type: 'activity_logged'; payload: ActivityLogEntry }
   | { type: 'blocked_numbers_updated'; payload: BlockedNumberEntry[] }
   | { type: 'handoff_alerts_updated'; payload: HandoffAlertRecord[] }
+  | { type: 'manager_alerts_updated'; payload: ManagerAlertQueueRecord[] }
   | { type: 'arbox_status_updated'; payload: ArboxStatusSummary };
 
+export type ManagerAlertType =
+  | 'new_customer'
+  | 'returning_customer'
+  | 'conversation_summary'
+  | 'handoff_context'
+  | 'system_fault'
+  | 'system_recovery'
+  | 'daily_report';
+
+export type ManagerAlertSeverity = 'info' | 'warning' | 'critical';
+
+export type ManagerAlertQueueStatus = 'pending' | 'sent' | 'failed' | 'expired';
+
+export interface ManagerAlertQueueRecord {
+  id: number;
+  eventKey: string;
+  alertType: ManagerAlertType;
+  severity: ManagerAlertSeverity;
+  targetPhone: string;
+  conversationId: string | null;
+  customerPhone: string | null;
+  customerName: string | null;
+  title: string;
+  messageText: string;
+  status: ManagerAlertQueueStatus;
+  waMessageId: string | null;
+  errorMessage: string | null;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt: string | null;
+  expiresAt: string | null;
+  acknowledgedAt: string | null;
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContactProfileRecord {
+  normalizedPhone: string;
+  displayName: string | null;
+  firstConversationId: string | null;
+  firstMessageText: string | null;
+  firstContactAt: string;
+  lastContactAt: string;
+  newCustomerAlertSent: boolean;
+  lastSummaryAt: string | null;
+  lastSummaryInboundCount: number;
+  lastSummaryText: string | null;
+  lastPricingInquiryAt: string | null;
+  lastReturningAlertAt: string | null;
+  updatedAt: string;
+}
+
+export interface ConversationSummaryRecord {
+  id: number;
+  conversationId: string;
+  customerPhone: string;
+  customerName: string | null;
+  inboundCount: number;
+  topic: string;
+  goal: string;
+  interestLevel: string;
+  summaryText: string;
+  usedGemini: boolean;
+  alertEventKey: string;
+  createdAt: string;
+}
+
+export interface AdminCommandLogRecord {
+  id: number;
+  senderPhone: string;
+  command: string;
+  rawArgs: string;
+  requiresConfirm: boolean;
+  confirmed: boolean;
+  ok: boolean;
+  resultSummary: string;
+  createdAt: string;
+}
 

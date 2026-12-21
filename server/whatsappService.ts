@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import makeWASocket, {
@@ -12,6 +13,15 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
+import { tryHandleAdminCommand } from './adminCommands.ts';
+import {
+  flushPendingManagerAlerts,
+  formatEnhancedHandoffContext,
+  handleContactInboundForAlerts,
+  reportSystemFault,
+  resolveSystemFault,
+  setManagerAlertTransportProvider,
+} from './alertService.ts';
 import { tryHandleArboxQuery } from './arboxQuery.ts';
 import { runtimeCache } from './cache.ts';
 import {
@@ -111,6 +121,7 @@ const MAX_RECONNECT_DELAY_MS = 60_000;
 const BASE_RECONNECT_DELAY_MS = 1_500;
 
 const SERVER_STARTED_AT_MS = Date.now();
+const SERVER_INSTANCE_ID = crypto.randomUUID();
 
 function sanitizeLogText(raw: string): string {
   return raw
@@ -550,7 +561,10 @@ export class WhatsAppManager {
 
     return {
       status: effectiveStatus,
-      qrCodeDataUrl: effectiveStatus === 'qr_required' ? this.qrCodeDataUrl : null,
+      qrCodeDataUrl:
+        effectiveStatus === 'qr_required' && !isSocketOpen && !this.manualDisconnect
+          ? this.qrCodeDataUrl
+          : null,
       connectedPhone: effectiveStatus === 'connected' ? this.connectedPhone : null,
       connectedName: effectiveStatus === 'connected' ? this.connectedName : null,
       lastError: this.lastError,
@@ -570,6 +584,8 @@ export class WhatsAppManager {
       lastInboundMessageAt: meta.lastInboundMessageAt,
       pendingQueueCount: this.getPendingQueueCount(),
       uptimeSeconds: Math.floor((Date.now() - SERVER_STARTED_AT_MS) / 1000),
+      serverInstanceId: SERVER_INSTANCE_ID,
+      serverCheckedAt: new Date().toISOString(),
     };
   }
 
@@ -926,8 +942,9 @@ export class WhatsAppManager {
           return;
         }
 
-        // Process any due durable handoff alert retries while connection is healthy
+        // Process any due durable handoff & manager alert retries while connection is healthy
         void this.retryPendingHandoffAlerts();
+        void flushPendingManagerAlerts();
         return;
       }
 
@@ -1269,6 +1286,9 @@ export class WhatsAppManager {
     if (this.status === 'connected' && isSocketTransportOpen(this.sock)) {
       return this.getState();
     }
+    if (this.status === 'qr_required' && this.qrCodeDataUrl && this.sock && !this.manualDisconnect) {
+      return this.getState();
+    }
 
     this.acquireInstanceLock();
     this.manualDisconnect = false;
@@ -1363,9 +1383,15 @@ export class WhatsAppManager {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
+          // Never allow a late QR update to overwrite an already open authenticated socket
+          if (this.status === 'connected' && isSocketTransportOpen(sock)) {
+            this.logLine('info', 'late_qr_ignored', 'Ignoring QR update while socket is already connected');
+            return;
+          }
           try {
             const qrCodeDataUrl = await this.deps.renderQr(qr);
             if (this.sock !== sock) return;
+            if (this.status === 'connected' && isSocketTransportOpen(sock)) return;
             this.reconnectAttempts = 0;
             this.setState({
               status: 'qr_required',
@@ -1431,8 +1457,14 @@ export class WhatsAppManager {
 
           // Recover any fresh unfinished messages saved before a crash or transient disconnect
           void this.recoverUnfinishedMessages();
-          // Flush any pending human handoff alerts immediately upon reconnect
+          // Flush any pending human handoff & manager alerts immediately upon reconnect
           void this.retryPendingHandoffAlerts(undefined, { ignoreBackoff: true });
+          resolveSystemFault({
+            alertKey: 'wa_disconnected',
+            title: 'חיבור WhatsApp',
+            detail: phone ? `החיבור חזר ופועל (${phone}).` : 'החיבור חזר ופועל.',
+          });
+          void flushPendingManagerAlerts(undefined, { ignoreBackoff: true });
         }
 
         if (connection === 'close') {
@@ -1547,6 +1579,12 @@ export class WhatsAppManager {
 
           // All transient disconnects (408, 428, 503, 515, network drop, unknown):
           // Persistent Exponential Backoff + Jitter keeping saved session intact!
+          reportSystemFault({
+            alertKey: 'wa_disconnected',
+            title: 'ניתוק מחיבור WhatsApp',
+            detail: reasonText,
+            severity: 'warning',
+          });
           const immediate = statusCode === DisconnectReason.restartRequired;
           this.scheduleReconnect(reasonText, statusCode ?? null, immediate);
         }
@@ -1813,6 +1851,49 @@ export class WhatsAppManager {
       return;
     }
 
+    // Intercept authorized manager WhatsApp commands (!פקודות, !סטטוס, etc.)
+    // BEFORE conversation upsert, new-customer alerts, or Gemini!
+    // Regular customers fall through completely untouched.
+    if (classified.kind === 'text' && classified.text.trim().startsWith('!')) {
+      const cmdResult = await tryHandleAdminCommand(
+        {
+          rawText: classified.text,
+          senderPhone: phone,
+          remoteJid,
+          fromMe: Boolean(msg.key.fromMe),
+        },
+        {
+          getWaState: () => this.getState(),
+          getStartedAtMs: () => SERVER_STARTED_AT_MS,
+          getQueueCount: () => this.getPendingQueueCount(),
+          onSettingsChanged: () => {
+            eventBus.publish({ type: 'settings_updated', payload: getBotSettings() });
+          },
+          onConversationChanged: (convId) => {
+            const refreshed = getConversationById(convId);
+            if (refreshed) {
+              eventBus.publish({ type: 'conversation_updated', payload: refreshed });
+            }
+          },
+          sendReply: async (toE164, replyText) => {
+            if (!transport) {
+              return { ok: false, error: 'WhatsApp אינו מחובר' };
+            }
+            const jid = phoneToWhatsAppJid(toE164);
+            if (!jid) return { ok: false, error: 'מספר יעד לא תקין' };
+            const sent = await transport.sendText(jid, replyText);
+            const sentId = sent?.key?.id?.trim();
+            if (sentId) markWaMessageProcessed(sentId);
+            return { ok: true };
+          },
+        }
+      );
+      if (cmdResult.handled) {
+        markWaMessageProcessed(waMessageId);
+        return;
+      }
+    }
+
     this.lastInboundMessageAtMs = receivedAtMs;
     const inboundIso = new Date(receivedAtMs).toISOString();
     updateWaConnectionMeta({ lastInboundMessageAt: inboundIso });
@@ -1823,6 +1904,8 @@ export class WhatsAppManager {
       ? Number(msg.messageTimestamp) * 1000
       : receivedAtMs;
     const createdAt = new Date(timestampMs).toISOString();
+
+    const preExistingConversationBeforeUpsert = Boolean(getConversationById(remoteJid));
 
     const conversation = upsertConversation({
       id: remoteJid,
@@ -1937,6 +2020,24 @@ export class WhatsAppManager {
 
     if (!savedInbound) return;
     markWaMessageProcessed(waMessageId);
+
+    // Non-blocking manager alert tracking (new customer / returning gap / idle 5+ msg summary)
+    try {
+      handleContactInboundForAlerts({
+        conversationId: remoteJid,
+        phone,
+        displayName: msg.pushName?.trim() || null,
+        messageText: messageTextForDb,
+        touchedAtIso: createdAt,
+        preExistingConversationBeforeUpsert,
+      });
+    } catch (alertErr) {
+      this.logLine(
+        'warn',
+        'manager_alert_hook_error',
+        alertErr instanceof Error ? alertErr.message : String(alertErr)
+      );
+    }
 
     this.logLine('info', 'message_saved', `id=${waMessageId.slice(0, 12)}`);
     logActivity({
@@ -2603,7 +2704,8 @@ export class WhatsAppManager {
       const nextState = updateStateFromBotReply(
         resolved.nextState,
         reply,
-        fastMatch.questionType ?? null
+        fastMatch.questionType ?? null,
+        fastMatch.intent
       );
       saveConversationState(nextState);
       insertMessage({
@@ -2938,6 +3040,7 @@ export class WhatsAppManager {
     customerName: string | null;
     customerMessage: string;
     requestedAt: string;
+    contextBlock?: string | null;
   }): string {
     const formattedCustomerPhone =
       formatInternationalPhoneE164(params.customerPhone) ??
@@ -2955,10 +3058,11 @@ export class WhatsAppManager {
       `👤 שם: ${hasDistinctName ? rawName : 'לא ידוע'}`,
       `📱 מספר: ${formattedCustomerPhone}`,
       `💬 הודעה: ${params.customerMessage.trim()}`,
+      params.contextBlock ? `\n${params.contextBlock}` : '',
       `🕒 שעה: ${time}`,
       'השיחה הועברה למצב מענה אנושי.',
       'יש להיכנס למערכת הניהול ולטפל בשיחה.',
-    ];
+    ].filter(Boolean);
     return lines.join('\n');
   }
 
@@ -3190,11 +3294,17 @@ export class WhatsAppManager {
 
     const formattedCustomerPhone =
       formatInternationalPhoneE164(params.customerPhone) ?? params.customerPhone;
+    const contextBlock = formatEnhancedHandoffContext({
+      conversationId: params.conversationId,
+      reason: params.customerMessage,
+      explicitRequest: detectExplicitHandoffRequest(params.customerMessage),
+    });
     const messageText = this.formatHandoffAlertMessage({
       customerPhone: formattedCustomerPhone,
       customerName: params.customerName,
       customerMessage: params.customerMessage,
       requestedAt: params.requestedAt,
+      contextBlock,
     });
 
     // Strict per-recipient deduplication: index active unresolved alerts by normalized targetPhone
@@ -3397,6 +3507,18 @@ export class WhatsAppManager {
       key === 'server_uncaught_exception' || key === 'wa_bad_session' || key === 'queue_stuck'
         ? 'critical'
         : 'warning';
+    // Persist fault in durable manager_alert_queue for visibility in admin alerts center
+    try {
+      reportSystemFault({
+        alertKey: key,
+        title,
+        detail: sanitizeLogText(details),
+        severity,
+        cooldownMs,
+      });
+    } catch {
+      // Never break operational alert dispatch
+    }
     const webhookRes = await sendExternalAlertWebhook({
       event: key,
       severity,
@@ -3587,6 +3709,40 @@ export class WhatsAppManager {
 }
 
 export const whatsappManager = new WhatsAppManager();
+
+// Wire persistent manager alert service to reuse the single live Baileys socket (never a 2nd socket)
+setManagerAlertTransportProvider(() => ({
+  isConnected: () => {
+    const state = whatsappManager.getState();
+    return state.status === 'connected' && state.isSocketOpen;
+  },
+  sendTextToPhone: async (e164Phone: string, text: string) => {
+    const jid = phoneToWhatsAppJid(e164Phone);
+    if (!jid) {
+      return { ok: false, error: 'מספר טלפון יעד אינו תקין' };
+    }
+    const transport = (whatsappManager as unknown as {
+      getLiveTransport: () => WhatsAppTransport | null;
+    }).getLiveTransport();
+    if (!transport) {
+      return { ok: false, error: 'WhatsApp אינו מחובר כרגע' };
+    }
+    try {
+      const sent = await transport.sendText(jid, text);
+      const waId = sent?.key?.id?.trim();
+      if (!waId) {
+        return { ok: false, error: 'לא התקבל אישור שליחה (waMessageId) מ-WhatsApp' };
+      }
+      markWaMessageProcessed(waId);
+      return { ok: true, waMessageId: waId };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'שגיאה בשליחת הודעת התראה',
+      };
+    }
+  },
+}));
 
 setGeminiPersistentFailureListener(({ consecutiveFailures, errorMessage }) => {
   void whatsappManager.dispatchOperationalAlert(

@@ -44,11 +44,11 @@ export function ScheduleView({ onOpenArbox }: ScheduleViewProps) {
   const days = Object.keys(staticSchedule);
 
   return (
-    <div className="space-y-6">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-6 nl-fade-up">
+      <div className="nl-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="font-display text-base font-semibold text-slate-900">מערכת שעות ואימונים – No Limits Fitness Club</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">מערכת שעות ואימונים · No Limits Studio</h2>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
             מערכת השעות הקבועה נטענת ישירות ממקור האמת של השרת. נתוני תפוסה בזמן אמת מוצגים בנפרד כאשר Arbox מחובר.
           </p>
         </div>
@@ -56,7 +56,7 @@ export function ScheduleView({ onOpenArbox }: ScheduleViewProps) {
           <button
             type="button"
             onClick={() => void load()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>רענן</span>
@@ -64,7 +64,7 @@ export function ScheduleView({ onOpenArbox }: ScheduleViewProps) {
           <button
             type="button"
             onClick={onOpenArbox}
-            className="px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+            className="px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors"
           >
             הגדרות Arbox
           </button>
