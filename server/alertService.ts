@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   countInboundMessagesInConversation,
   enqueueManagerAlert,
@@ -27,6 +28,7 @@ import {
 } from './config.ts';
 import { getDatabaseHealthInfo } from './backupService.ts';
 import {
+  db,
   getConfiguredHandoffAlertPhones,
   getConversationById,
   getRecentMessagesForContext,
@@ -34,7 +36,11 @@ import {
   pruneOldTransientRecords,
 } from './db.ts';
 import { generateConversationSummaryWithGemini } from './geminiService.ts';
-import { formatInternationalPhoneE164, normalizePhoneNumber } from './phone.ts';
+import {
+  formatInternationalPhoneE164,
+  normalizePhoneNumber,
+  phoneToWhatsAppJid,
+} from './phone.ts';
 import type {
   ManagerAlertQueueRecord,
   ManagerAlertSeverity,
@@ -71,6 +77,7 @@ const pendingSummaryTimers = new Map<string, { timer: NodeJS.Timeout; gen: numbe
 const summaryGenerationMap = new Map<string, number>();
 
 let flushInFlight = false;
+let flushPendingAgain = false;
 let schedulerTimer: NodeJS.Timeout | null = null;
 let transportGetter: (() => ManagerAlertTransport) | null = null;
 let activeAlertTransport: ManagerAlertTransport | null = null;
@@ -144,15 +151,115 @@ export function getSystemAlertRecipients(explicitTargetPhone?: string): string[]
 }
 
 function buildRecipientAlertEventKey(eventKeyBase: string, targetPhone: string): string {
-  return targetPhone === PRIMARY_MANAGER_ALERT_PHONE
-    ? eventKeyBase
-    : `${eventKeyBase}:${targetPhone}`;
+  const normalizedTarget = formatInternationalPhoneE164(targetPhone) ?? targetPhone.trim();
+  const suffix = normalizedTarget === PRIMARY_MANAGER_ALERT_PHONE ? '' : `:${normalizedTarget}`;
+  const maxLen = 180;
+  const raw = `${eventKeyBase}${suffix}`;
+  if (raw.length <= maxLen) return raw;
+  const hash = crypto.createHash('sha256').update(eventKeyBase).digest('hex').slice(0, 12);
+  const keepBase = Math.max(16, maxLen - suffix.length - hash.length - 1);
+  return `${eventKeyBase.slice(0, keepBase)}#${hash}${suffix}`;
+}
+
+export interface ManagerDispatchRecipientResult {
+  targetPhone: string;
+  targetJid: string | null;
+  ok: boolean;
+  waMessageId?: string;
+  error?: string;
 }
 
 /**
- * Single centralized fan-out dispatcher for ALL durable manager/system alerts.
- * Guarantees every configured manager AND every permanent recipient (e.g. +972543936319)
- * receives a dedicated queued copy with independent delivery tracking and deduplication.
+ * Single centralized immediate concurrent fan-out dispatcher for ALL manager/system alerts.
+ * Guarantees every configured manager and every permanent recipient (+972502792572, +972543936319)
+ * is sent the alert simultaneously via Promise.allSettled with complete per-recipient error isolation.
+ */
+export async function dispatchToAllManagers(params: {
+  sendToPhone: (
+    targetE164: string,
+    targetJid: string
+  ) => Promise<{ ok: boolean; waMessageId?: string; error?: string }>;
+  explicitTargetPhone?: string;
+  onlyExplicitPhone?: boolean;
+}): Promise<{
+  recipients: string[];
+  results: ManagerDispatchRecipientResult[];
+  sentCount: number;
+  failedCount: number;
+  ok: boolean;
+  errors: string[];
+}> {
+  const recipients = params.onlyExplicitPhone && params.explicitTargetPhone?.trim()
+    ? (() => {
+        const e164 = formatInternationalPhoneE164(params.explicitTargetPhone);
+        return e164 ? [e164] : [];
+      })()
+    : getSystemAlertRecipients(params.explicitTargetPhone);
+
+  if (recipients.length === 0) {
+    return {
+      recipients: [],
+      results: [],
+      sentCount: 0,
+      failedCount: 0,
+      ok: false,
+      errors: ['לא הוגדרו מספרי WhatsApp תקינים להתראות מנהל.'],
+    };
+  }
+
+  const settled = await Promise.allSettled(
+    recipients.map(async (targetE164): Promise<ManagerDispatchRecipientResult> => {
+      const targetJid = phoneToWhatsAppJid(targetE164);
+      if (!targetJid) {
+        return {
+          targetPhone: targetE164,
+          targetJid: null,
+          ok: false,
+          error: `מספר יעד לא תקין (${targetE164})`,
+        };
+      }
+      const res = await params.sendToPhone(targetE164, targetJid);
+      return {
+        targetPhone: targetE164,
+        targetJid,
+        ok: res.ok,
+        waMessageId: res.waMessageId,
+        error: res.error,
+      };
+    })
+  );
+
+  const results: ManagerDispatchRecipientResult[] = settled.map((s, idx) => {
+    if (s.status === 'fulfilled') return s.value;
+    const targetE164 = recipients[idx];
+    return {
+      targetPhone: targetE164,
+      targetJid: phoneToWhatsAppJid(targetE164),
+      ok: false,
+      error: s.reason instanceof Error ? s.reason.message : String(s.reason ?? 'שגיאה בשליחת התראה'),
+    };
+  });
+
+  const sentCount = results.filter((r) => r.ok).length;
+  const failedCount = results.length - sentCount;
+  const errors = results
+    .filter((r) => !r.ok)
+    .map((r) => `${r.targetPhone}: ${r.error || 'כשל בשליחה'}`);
+
+  return {
+    recipients,
+    results,
+    sentCount,
+    failedCount,
+    ok: sentCount > 0,
+    errors,
+  };
+}
+
+/**
+ * Single centralized durable queue fan-out dispatcher for ALL manager/system alerts.
+ * Wraps inserts in a SQLite transaction so every configured manager AND every permanent recipient
+ * (+972502792572, +972543936319) atomically receives a dedicated row with independent retry tracking.
  */
 export function enqueueAlertForAllManagers(params: {
   eventKeyBase: string;
@@ -170,6 +277,7 @@ export function enqueueAlertForAllManagers(params: {
 }): {
   anyCreated: boolean;
   createdCount: number;
+  allRecipientsQueued: boolean;
   recipients: string[];
   primaryRecord?: ManagerAlertQueueRecord;
   records: ManagerAlertQueueRecord[];
@@ -179,32 +287,42 @@ export function enqueueAlertForAllManagers(params: {
   let anyCreated = false;
   let createdCount = 0;
 
-  for (const targetPhone of recipients) {
-    const eventKey = buildRecipientAlertEventKey(params.eventKeyBase, targetPhone);
-    const { record, created } = enqueueManagerAlert({
-      eventKey,
-      alertType: params.alertType,
-      severity: params.severity,
-      targetPhone,
-      conversationId: params.conversationId,
-      customerPhone: params.customerPhone,
-      customerName: params.customerName,
-      title: params.title,
-      messageText: params.messageText,
-      metadata: params.metadata,
-      maxAttempts: params.maxAttempts,
-      expiresInMs: params.expiresInMs,
-    });
-    records.push(record);
-    if (created) {
-      anyCreated = true;
-      createdCount += 1;
+  const enqueueAllTx = db.transaction(() => {
+    for (const targetPhone of recipients) {
+      const eventKey = buildRecipientAlertEventKey(params.eventKeyBase, targetPhone);
+      const { record, created } = enqueueManagerAlert({
+        eventKey,
+        alertType: params.alertType,
+        severity: params.severity,
+        targetPhone,
+        conversationId: params.conversationId,
+        customerPhone: params.customerPhone,
+        customerName: params.customerName,
+        title: params.title,
+        messageText: params.messageText,
+        metadata: params.metadata,
+        maxAttempts: params.maxAttempts,
+        expiresInMs: params.expiresInMs,
+      });
+      records.push(record);
+      if (created) {
+        anyCreated = true;
+        createdCount += 1;
+      }
     }
-  }
+  });
+  enqueueAllTx();
+
+  const allRecipientsQueued =
+    recipients.length > 0 &&
+    recipients.every((r) =>
+      records.some((rec) => (formatInternationalPhoneE164(rec.targetPhone) ?? rec.targetPhone) === r)
+    );
 
   return {
     anyCreated,
     createdCount,
+    allRecipientsQueued,
     recipients,
     primaryRecord: records[0],
     records,
@@ -590,7 +708,26 @@ export async function generateAndQueueConversationSummary(params: {
     return { queued: false, reason: 'no_inbound_messages' };
   }
 
-  if (!params.force) {
+  // Deterministic event key prevents duplicate summary alert for the same milestone
+  const milestone = params.force
+    ? `manual:${Date.now()}`
+    : `auto:${inboundCount}`;
+  const eventKey = `summary:${params.conversationId}:${milestone}`;
+
+  const recipients = getSystemAlertRecipients();
+  const existingForMilestone = params.force
+    ? []
+    : recipients.filter((r) => Boolean(getManagerAlertByEventKey(buildRecipientAlertEventKey(eventKey, r))));
+  const missingBeforeSummary = params.force
+    ? recipients
+    : recipients.filter((r) => !getManagerAlertByEventKey(buildRecipientAlertEventKey(eventKey, r)));
+
+  if (!params.force && missingBeforeSummary.length === 0) {
+    return { queued: false, reason: 'already_exists' };
+  }
+
+  // Only enforce min/delta thresholds when this milestone has NOT been generated for any manager yet
+  if (!params.force && existingForMilestone.length === 0) {
     if (inboundCount < SUMMARY_MIN_INBOUND) {
       return { queued: false, reason: 'below_min_inbound' };
     }
@@ -598,16 +735,6 @@ export async function generateAndQueueConversationSummary(params: {
     if (lastSentCount > 0 && inboundCount - lastSentCount < SUMMARY_FOLLOWUP_DELTA) {
       return { queued: false, reason: 'below_followup_delta' };
     }
-  }
-
-  // Deterministic event key prevents duplicate summary alert for the same milestone
-  const milestone = params.force
-    ? `manual:${Date.now()}`
-    : `auto:${inboundCount}`;
-  const eventKey = `summary:${params.conversationId}:${milestone}`;
-
-  if (!params.force && getManagerAlertByEventKey(eventKey)) {
-    return { queued: false, reason: 'already_exists' };
   }
 
   const history = getRecentMessagesForContext(params.conversationId, 24);
@@ -634,7 +761,7 @@ export async function generateAndQueueConversationSummary(params: {
     alertEventKey: eventKey,
   });
 
-  if (!saved && !params.force) {
+  if (!saved && !params.force && missingBeforeSummary.length === 0) {
     return { queued: false, reason: 'duplicate_summary_record' };
   }
 
@@ -767,7 +894,7 @@ export function handleContactInboundForAlerts(params: {
       firstMessage: params.messageText,
       atIso: params.touchedAtIso,
     });
-    const { anyCreated } = enqueueAlertForAllManagers({
+    const { anyCreated, allRecipientsQueued } = enqueueAlertForAllManagers({
       eventKeyBase: eventKey,
       alertType: 'new_customer',
       severity: 'info',
@@ -779,7 +906,9 @@ export function handleContactInboundForAlerts(params: {
       metadata: { firstMessage: truncateText(params.messageText, 200) },
       expiresInMs: EXPIRY_NEW_CUSTOMER_MS,
     });
-    markNewCustomerAlertFlag(norm);
+    if (allRecipientsQueued) {
+      markNewCustomerAlertFlag(norm);
+    }
     newCustomerAlertQueued = anyCreated;
   } else if (touch.isReturningAfterGap) {
     const lastReturningMs = touch.profile.lastReturningAlertAt
@@ -905,6 +1034,7 @@ export async function flushPendingManagerAlerts(
     return { attempted: 0, sent: 0, retried: 0, failed: 0 };
   }
   if (flushInFlight) {
+    flushPendingAgain = true;
     return { attempted: 0, sent: 0, retried: 0, failed: 0 };
   }
 
@@ -915,51 +1045,83 @@ export async function flushPendingManagerAlerts(
   let failed = 0;
 
   try {
-    const due = listDuePendingManagerAlerts(options?.limit ?? 15, options?.ignoreBackoff ?? false);
-    for (const item of due) {
-      if (!transport.isConnected()) break;
+    do {
+      flushPendingAgain = false;
+      const due = listDuePendingManagerAlerts(options?.limit ?? 30, options?.ignoreBackoff ?? false);
+      if (due.length === 0 || !transport.isConnected()) break;
 
-      attempted += 1;
-      const started = markManagerAlertAttemptStart(item.id);
-      const attemptNum = started?.attempts ?? item.attempts + 1;
+      // Deliver alerts across recipients concurrently in bounded waves so a failure or slow send
+      // on one manager number never blocks or delays the other manager number.
+      const waveSize = 6;
+      for (let i = 0; i < due.length; i += waveSize) {
+        if (!transport.isConnected()) break;
+        const wave = due.slice(i, i + waveSize);
+        const results = await Promise.allSettled(
+          wave.map(async (item) => {
+            const started = markManagerAlertAttemptStart(item.id);
+            const attemptNum = started?.attempts ?? item.attempts + 1;
+            try {
+              const res = await transport.sendTextToPhone(item.targetPhone, item.messageText);
+              if (res.ok) {
+                markManagerAlertSent(item.id, res.waMessageId || `mgr_${item.id}_${Date.now()}`);
+                return 'sent' as const;
+              }
+              const errMsg = res.error || 'כשל בשליחת התראת מנהל בוואטסאפ';
+              if (attemptNum >= item.maxAttempts) {
+                markManagerAlertFailed(item.id, errMsg);
+                logActivity({
+                  category: 'error',
+                  level: 'error',
+                  title: `התראת מנהל נכשלה סופית ל-${item.targetPhone}`,
+                  details: `${item.title} | ${errMsg}`,
+                  conversationId: item.conversationId ?? undefined,
+                });
+                return 'failed' as const;
+              }
+              const delay = RETRY_DELAYS_MS[Math.min(attemptNum - 1, RETRY_DELAYS_MS.length - 1)];
+              const nextRetryAt = new Date(Date.now() + delay).toISOString();
+              scheduleManagerAlertRetry(item.id, nextRetryAt, errMsg);
+              logActivity({
+                category: 'error',
+                level: 'warning',
+                title: `כשל זמני בשליחת התראה ל-${item.targetPhone} (ניסיון ${attemptNum}/${item.maxAttempts})`,
+                details: `${item.title} | ${errMsg}`,
+                conversationId: item.conversationId ?? undefined,
+              });
+              return 'retried' as const;
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err ?? 'Unknown send error');
+              if (attemptNum >= item.maxAttempts) {
+                markManagerAlertFailed(item.id, errMsg);
+                logActivity({
+                  category: 'error',
+                  level: 'error',
+                  title: `התראת מנהל נכשלה סופית ל-${item.targetPhone}`,
+                  details: `${item.title} | ${errMsg}`,
+                  conversationId: item.conversationId ?? undefined,
+                });
+                return 'failed' as const;
+              }
+              const delay = RETRY_DELAYS_MS[Math.min(attemptNum - 1, RETRY_DELAYS_MS.length - 1)];
+              const nextRetryAt = new Date(Date.now() + delay).toISOString();
+              scheduleManagerAlertRetry(item.id, nextRetryAt, errMsg);
+              return 'retried' as const;
+            }
+          })
+        );
 
-      try {
-        const res = await transport.sendTextToPhone(item.targetPhone, item.messageText);
-        if (res.ok) {
-          markManagerAlertSent(item.id, res.waMessageId || `mgr_${item.id}_${Date.now()}`);
-          sent += 1;
-        } else {
-          const errMsg = res.error || 'כשל בשליחת התראת מנהל בוואטסאפ';
-          if (attemptNum >= item.maxAttempts) {
-            markManagerAlertFailed(item.id, errMsg);
-            failed += 1;
-            logActivity({
-              category: 'error',
-              level: 'error',
-              title: 'התראת מנהל נכשלה סופית לאחר מספר ניסיונות',
-              details: `${item.title} | ${errMsg}`,
-              conversationId: item.conversationId ?? undefined,
-            });
+        for (const r of results) {
+          attempted += 1;
+          if (r.status === 'fulfilled') {
+            if (r.value === 'sent') sent += 1;
+            else if (r.value === 'failed') failed += 1;
+            else retried += 1;
           } else {
-            const delay = RETRY_DELAYS_MS[Math.min(attemptNum - 1, RETRY_DELAYS_MS.length - 1)];
-            const nextRetryAt = new Date(Date.now() + delay).toISOString();
-            scheduleManagerAlertRetry(item.id, nextRetryAt, errMsg);
             retried += 1;
           }
         }
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err ?? 'Unknown send error');
-        if (attemptNum >= item.maxAttempts) {
-          markManagerAlertFailed(item.id, errMsg);
-          failed += 1;
-        } else {
-          const delay = RETRY_DELAYS_MS[Math.min(attemptNum - 1, RETRY_DELAYS_MS.length - 1)];
-          const nextRetryAt = new Date(Date.now() + delay).toISOString();
-          scheduleManagerAlertRetry(item.id, nextRetryAt, errMsg);
-          retried += 1;
-        }
       }
-    }
+    } while (flushPendingAgain && transport.isConnected());
   } finally {
     flushInFlight = false;
   }

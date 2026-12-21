@@ -15,6 +15,7 @@ export const DEFAULT_HANDOFF_ALERT_PHONES: readonly string[] = [
   '+972543936319',
 ];
 export const PERMANENT_SYSTEM_ALERT_PHONES: readonly string[] = [
+  '+972502792572',
   '+972543936319',
 ];
 

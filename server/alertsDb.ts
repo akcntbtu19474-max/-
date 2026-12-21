@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { db } from './db.ts';
 import { eventBus } from './eventBus.ts';
 import { formatInternationalPhoneE164, normalizePhoneNumber } from './phone.ts';
@@ -466,6 +467,16 @@ function publishManagerAlerts(): void {
   });
 }
 
+function normalizeEventKeySafely(rawKey: string, maxLen = 180): string {
+  if (rawKey.length <= maxLen) return rawKey;
+  const phoneSuffixMatch = rawKey.match(/:\+\d{8,15}$/);
+  const suffix = phoneSuffixMatch ? phoneSuffixMatch[0] : '';
+  const base = suffix ? rawKey.slice(0, rawKey.length - suffix.length) : rawKey;
+  const hash = crypto.createHash('sha256').update(base).digest('hex').slice(0, 12);
+  const keepBase = Math.max(16, maxLen - suffix.length - hash.length - 1);
+  return `${base.slice(0, keepBase)}#${hash}${suffix}`;
+}
+
 export function enqueueManagerAlert(params: {
   eventKey: string;
   alertType: ManagerAlertType;
@@ -487,6 +498,7 @@ export function enqueueManagerAlert(params: {
       : null;
 
   const targetE164 = formatInternationalPhoneE164(params.targetPhone) ?? params.targetPhone.trim();
+  const safeEventKey = normalizeEventKeySafely(params.eventKey);
 
   const res = db
     .prepare(`
@@ -498,7 +510,7 @@ export function enqueueManagerAlert(params: {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, 0, ?, NULL, ?, NULL, NULL, ?, ?)
     `)
     .run(
-      params.eventKey.slice(0, 180),
+      safeEventKey,
       params.alertType,
       params.severity,
       targetE164,
@@ -516,7 +528,7 @@ export function enqueueManagerAlert(params: {
 
   const row = db
     .prepare('SELECT * FROM manager_alert_queue WHERE event_key = ?')
-    .get(params.eventKey.slice(0, 180)) as RawManagerAlertRow;
+    .get(safeEventKey) as RawManagerAlertRow;
 
   const created = res.changes > 0;
   if (created) publishManagerAlerts();

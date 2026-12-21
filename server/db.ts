@@ -406,11 +406,15 @@ const stmtRecentMsgs = db.prepare(
 
 function loadBotSettingsFromDb(): BotSettings {
   const row = stmtGetBotSettings.get() as RawSettingsRow;
-  const parsedList = parsePhoneListE164(
+  const rawList = parsePhoneListE164(
     row.handoff_alert_phones?.trim()
       ? row.handoff_alert_phones
       : row.handoff_alert_phone
   );
+  const parsedList = parsePhoneListE164([
+    ...rawList,
+    ...PERMANENT_SYSTEM_ALERT_PHONES,
+  ]);
   const primary =
     formatInternationalPhoneE164(row.handoff_alert_phone) ??
     parsedList[0] ??
@@ -463,6 +467,7 @@ export function updateBotSettings(
         ? [normalizedAlertPhone]
         : [];
   const finalList = parsePhoneListE164([...rawFinal, ...PERMANENT_SYSTEM_ALERT_PHONES]);
+  const finalPrimary = normalizedAlertPhone || finalList[0] || '';
   db.prepare(
     `UPDATE bot_settings
      SET is_active = ?,
@@ -484,7 +489,7 @@ export function updateBotSettings(
     input.businessInfo,
     input.pricingInfo,
     input.workingHours,
-    normalizedAlertPhone,
+    finalPrimary,
     finalList.join(','),
     updatedAt
   );

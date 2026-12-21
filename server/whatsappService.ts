@@ -15,6 +15,7 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import { tryHandleAdminCommand } from './adminCommands.ts';
 import {
+  dispatchToAllManagers,
   flushPendingManagerAlerts,
   formatEnhancedHandoffContext,
   getSystemAlertRecipients,
@@ -3944,35 +3945,37 @@ export class WhatsAppManager {
     let firstFailed: HandoffAlertRecord | undefined;
     let firstPending: HandoffAlertRecord | undefined;
 
-    for (const targetE164 of targets) {
-      try {
-        const existingActive = activeByTarget.get(targetE164);
-        if (existingActive) {
-          if (existingActive.status === 'sent' && existingActive.waMessageId) {
-            duplicateCount += 1;
-            alerts.push(existingActive);
-            continue;
-          }
-          if (existingActive.status === 'pending') {
-            const lastAttemptMs = existingActive.lastAttemptAt
-              ? Date.parse(existingActive.lastAttemptAt)
-              : Date.parse(existingActive.createdAt);
-            if (!Number.isNaN(lastAttemptMs) && Date.now() - lastAttemptMs < 30_000) {
+    await dispatchToAllManagers({
+      sendToPhone: async (targetE164) => {
+        try {
+          const existingActive = activeByTarget.get(targetE164);
+          if (existingActive) {
+            if (existingActive.status === 'sent' && existingActive.waMessageId) {
               duplicateCount += 1;
-              if (!firstPending) firstPending = existingActive;
               alerts.push(existingActive);
-              continue;
+              return { ok: true, waMessageId: existingActive.waMessageId };
             }
-          }
-          const retryResult = await this.sendAlertRecord(
-            existingActive,
-            targetE164,
-            overrideTransport
-          );
-          alerts.push(retryResult.alert);
-          if (retryResult.ok) {
-            sentCount += 1;
-          } else {
+            if (existingActive.status === 'pending') {
+              const lastAttemptMs = existingActive.lastAttemptAt
+                ? Date.parse(existingActive.lastAttemptAt)
+                : Date.parse(existingActive.createdAt);
+              if (!Number.isNaN(lastAttemptMs) && Date.now() - lastAttemptMs < 30_000) {
+                duplicateCount += 1;
+                if (!firstPending) firstPending = existingActive;
+                alerts.push(existingActive);
+                return { ok: true, waMessageId: existingActive.waMessageId ?? undefined };
+              }
+            }
+            const retryResult = await this.sendAlertRecord(
+              existingActive,
+              targetE164,
+              overrideTransport
+            );
+            alerts.push(retryResult.alert);
+            if (retryResult.ok) {
+              sentCount += 1;
+              return { ok: true, waMessageId: retryResult.alert.waMessageId ?? undefined };
+            }
             failedCount += 1;
             errors.push(`${targetE164}: ${retryResult.error}`);
             if (retryResult.alert.status === 'failed' && !firstFailed) {
@@ -3980,34 +3983,34 @@ export class WhatsAppManager {
             } else if (!firstPending) {
               firstPending = retryResult.alert;
             }
+            return { ok: false, error: retryResult.error };
           }
-          continue;
-        }
 
-        const recipientRequestKey = `${params.requestKey}:${targetE164}`;
-        const { record, created } = createOrGetHandoffAlert({
-          requestKey: recipientRequestKey,
-          kind: 'handoff',
-          conversationId: params.conversationId,
-          customerPhone: formattedCustomerPhone,
-          customerName: params.customerName || null,
-          customerMessage: params.customerMessage,
-          targetPhone: targetE164,
-          messageText,
-          requestedAt: params.requestedAt,
-        });
+          const recipientRequestKey = `${params.requestKey}:${targetE164}`;
+          const { record, created } = createOrGetHandoffAlert({
+            requestKey: recipientRequestKey,
+            kind: 'handoff',
+            conversationId: params.conversationId,
+            customerPhone: formattedCustomerPhone,
+            customerName: params.customerName || null,
+            customerMessage: params.customerMessage,
+            targetPhone: targetE164,
+            messageText,
+            requestedAt: params.requestedAt,
+          });
 
-        if (!created && record.status === 'sent' && record.waMessageId) {
-          duplicateCount += 1;
-          alerts.push(record);
-          continue;
-        }
+          if (!created && record.status === 'sent' && record.waMessageId) {
+            duplicateCount += 1;
+            alerts.push(record);
+            return { ok: true, waMessageId: record.waMessageId };
+          }
 
-        const sendResult = await this.sendAlertRecord(record, targetE164, overrideTransport);
-        alerts.push(sendResult.alert);
-        if (sendResult.ok) {
-          sentCount += 1;
-        } else {
+          const sendResult = await this.sendAlertRecord(record, targetE164, overrideTransport);
+          alerts.push(sendResult.alert);
+          if (sendResult.ok) {
+            sentCount += 1;
+            return { ok: true, waMessageId: sendResult.alert.waMessageId ?? undefined };
+          }
           failedCount += 1;
           errors.push(`${targetE164}: ${sendResult.error}`);
           if (sendResult.alert.status === 'failed' && !firstFailed) {
@@ -4015,16 +4018,18 @@ export class WhatsAppManager {
           } else if (!firstPending) {
             firstPending = sendResult.alert;
           }
+          return { ok: false, error: sendResult.error };
+        } catch (err: unknown) {
+          failedCount += 1;
+          const msg = sanitizeLogText(
+            err instanceof Error ? err.message : 'שגיאה לא צפויה בשליחת התראה לנמען'
+          );
+          errors.push(`${targetE164}: ${msg}`);
+          this.logLine('error', 'handoff_alert_recipient_error', `target=${targetE164} err=${msg}`);
+          return { ok: false, error: msg };
         }
-      } catch (err: unknown) {
-        failedCount += 1;
-        const msg = sanitizeLogText(
-          err instanceof Error ? err.message : 'שגיאה לא צפויה בשליחת התראה לנמען'
-        );
-        errors.push(`${targetE164}: ${msg}`);
-        this.logLine('error', 'handoff_alert_recipient_error', `target=${targetE164} err=${msg}`);
-      }
-    }
+      },
+    });
 
     const allDuplicate =
       duplicateCount === targets.length && sentCount === 0 && failedCount === 0;
@@ -4046,34 +4051,73 @@ export class WhatsAppManager {
   async sendTestHandoffAlert(
     overridePhoneRaw?: string
   ): Promise<{ ok: true; alert: HandoffAlertRecord } | { ok: false; alert: HandoffAlertRecord; error: string }> {
+    const hasExplicitPhone = typeof overridePhoneRaw === 'string' && overridePhoneRaw.trim().length > 0;
     const settings = getBotSettings();
-    const candidate =
-      typeof overridePhoneRaw === 'string' && overridePhoneRaw.trim()
-        ? overridePhoneRaw.trim()
-        : settings.handoffAlertPhone;
-    const targetE164 = formatInternationalPhoneE164(candidate);
-
-    if (!targetE164) {
-      throw new Error('מספר ההתראות אינו תקין. יש להזין מספר ישראלי או בינלאומי תקין (לדוגמה: 050-1234567).');
+    if (hasExplicitPhone) {
+      const targetE164 = formatInternationalPhoneE164(overridePhoneRaw!.trim());
+      if (!targetE164) {
+        throw new Error('מספר ההתראות אינו תקין. יש להזין מספר ישראלי או בינלאומי תקין (לדוגמה: 050-1234567).');
+      }
+      const requestedAt = new Date().toISOString();
+      const requestKey = `test:${Date.now()}:${Math.random().toString(36).slice(2, 8)}:${targetE164}`;
+      const messageText = this.formatTestAlertMessage(targetE164, requestedAt);
+      const { record } = createOrGetHandoffAlert({
+        requestKey,
+        kind: 'test',
+        conversationId: null,
+        customerPhone: null,
+        customerName: null,
+        customerMessage: 'שליחת הודעת בדיקה ממסך ההגדרות',
+        targetPhone: targetE164,
+        messageText,
+        requestedAt,
+      });
+      return this.sendAlertRecord(record, targetE164);
     }
 
+    // No explicit phone override -> send test alert to ALL configured manager numbers simultaneously
+    const targets = getSystemAlertRecipients(settings.handoffAlertPhone || undefined);
+    if (targets.length === 0) {
+      throw new Error('מספר ההתראות אינו תקין. יש להזין מספר ישראלי או בינלאומי תקין (לדוגמה: 050-1234567).');
+    }
     const requestedAt = new Date().toISOString();
-    const requestKey = `test:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
-    const messageText = this.formatTestAlertMessage(targetE164, requestedAt);
+    const batchKey = `test:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+    const sentRecords: HandoffAlertRecord[] = [];
+    const failedRecords: Array<{ alert: HandoffAlertRecord; error: string }> = [];
 
-    const { record } = createOrGetHandoffAlert({
-      requestKey,
-      kind: 'test',
-      conversationId: null,
-      customerPhone: null,
-      customerName: null,
-      customerMessage: 'שליחת הודעת בדיקה ממסך ההגדרות',
-      targetPhone: targetE164,
-      messageText,
-      requestedAt,
+    await dispatchToAllManagers({
+      sendToPhone: async (targetE164) => {
+        const messageText = this.formatTestAlertMessage(targetE164, requestedAt);
+        const { record } = createOrGetHandoffAlert({
+          requestKey: `${batchKey}:${targetE164}`,
+          kind: 'test',
+          conversationId: null,
+          customerPhone: null,
+          customerName: null,
+          customerMessage: 'שליחת הודעת בדיקה לכל המנהלים',
+          targetPhone: targetE164,
+          messageText,
+          requestedAt,
+        });
+        const res = await this.sendAlertRecord(record, targetE164);
+        if (res.ok) {
+          sentRecords.push(res.alert);
+          return { ok: true, waMessageId: res.alert.waMessageId ?? undefined };
+        }
+        failedRecords.push({ alert: res.alert, error: res.error });
+        return { ok: false, error: res.error };
+      },
     });
 
-    return this.sendAlertRecord(record, targetE164);
+    if (failedRecords.length === 0 && sentRecords.length > 0) {
+      return { ok: true, alert: sentRecords[0] };
+    }
+    const firstFail = failedRecords[0];
+    return {
+      ok: false,
+      alert: firstFail.alert,
+      error: failedRecords.map((f) => `${f.alert.targetPhone}: ${f.error}`).join(' | '),
+    };
   }
 
   async retryHandoffAlert(
@@ -4188,35 +4232,40 @@ export class WhatsAppManager {
     const sentTargets: string[] = [];
     const failedErrors: string[] = [];
 
-    for (const { targetE164, targetJid } of targetPhones) {
-      try {
-        const sent = await transport.sendText(targetJid, text);
-        const waMessageId = sent?.key?.id?.trim();
-        if (!waMessageId) {
-          throw new Error('לא התקבל מזהה הודעה מ-WhatsApp');
+    const dispatchRes = await dispatchToAllManagers({
+      sendToPhone: async (targetE164, targetJid) => {
+        try {
+          const sent = await transport.sendText(targetJid, text);
+          const waMessageId = sent?.key?.id?.trim();
+          if (!waMessageId) {
+            throw new Error('לא התקבל מזהה הודעה מ-WhatsApp');
+          }
+          markWaMessageProcessed(waMessageId);
+          sentIds.push(waMessageId);
+          sentTargets.push(targetE164);
+          this.logLine('info', 'operational_alert_sent', `key=${key} target=${targetE164} waId=${waMessageId}`);
+          logActivity({
+            category: 'whatsapp',
+            level: 'info',
+            title: `נשלחה התראת תקינות מערכת למנהל (${title})`,
+            details: `יעד: ${targetE164} | אישור: ${waMessageId}`,
+          });
+          return { ok: true, waMessageId };
+        } catch (err: unknown) {
+          const msg = sanitizeLogText(err instanceof Error ? err.message : 'שגיאה בשליחת התראת מערכת');
+          failedErrors.push(`${targetE164}: ${msg}`);
+          this.logLine('error', 'operational_alert_failed', `key=${key} target=${targetE164} err=${msg}`);
+          logActivity({
+            category: 'error',
+            level: 'error',
+            title: `כשל בשליחת התראת מערכת ל-${targetE164} (${title})`,
+            details: msg,
+          });
+          return { ok: false, error: msg };
         }
-        markWaMessageProcessed(waMessageId);
-        sentIds.push(waMessageId);
-        sentTargets.push(targetE164);
-        this.logLine('info', 'operational_alert_sent', `key=${key} target=${targetE164} waId=${waMessageId}`);
-        logActivity({
-          category: 'whatsapp',
-          level: 'info',
-          title: `נשלחה התראת תקינות מערכת למנהל (${title})`,
-          details: `יעד: ${targetE164} | אישור: ${waMessageId}`,
-        });
-      } catch (err: unknown) {
-        const msg = sanitizeLogText(err instanceof Error ? err.message : 'שגיאה בשליחת התראת מערכת');
-        failedErrors.push(`${targetE164}: ${msg}`);
-        this.logLine('error', 'operational_alert_failed', `key=${key} target=${targetE164} err=${msg}`);
-        logActivity({
-          category: 'error',
-          level: 'error',
-          title: `כשל בשליחת התראת מערכת ל-${targetE164} (${title})`,
-          details: msg,
-        });
-      }
-    }
+      },
+    });
+    void dispatchRes;
 
     if (sentIds.length === 0) {
       // Only clear cooldown when NO WhatsApp recipient received the alert
