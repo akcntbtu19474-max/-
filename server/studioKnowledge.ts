@@ -23,11 +23,34 @@ export const LOCATION_BLOCK = [
   `- קישור ניווט (Google Maps): ${STUDIO_LOCATION.googleMapsUrl}`,
 ].join('\n');
 
+export const TRIAL_PRICE_NIS = 50;
+
+export const TRIAL_PAYMENT_URL =
+  'https://nolimitsfitnessclub.web.arboxapp.com/group?whitelabel=Arbox&lang=he&location=712&referrer=SITE&filters=%7B%22trial%22%3A%22trial%22%2C%22pageName%22%3A%22group%22%7D';
+
+export function buildTrialPaymentLinkReply(seed = 0, alreadySent = false): string {
+  if (alreadySent) {
+    const resends = [
+      `בכיף, שולח לך שוב את הקישור לאימון הניסיון (${TRIAL_PRICE_NIS} ₪):\n${TRIAL_PAYMENT_URL}`,
+      `אין בעיה, הנה הקישור להרשמה ולתשלום על הניסיון (${TRIAL_PRICE_NIS} ₪) פעם נוספת:\n${TRIAL_PAYMENT_URL}`,
+    ];
+    return resends[Math.abs(seed) % resends.length];
+  }
+  const intros = [
+    `בכיף! 😁 הנה הקישור להרשמה ולתשלום על אימון הניסיון (${TRIAL_PRICE_NIS} ₪):`,
+    `בשמחה! 😊 אפשר להירשם ולשלם על אימון הניסיון (${TRIAL_PRICE_NIS} ₪) ישירות מכאן:`,
+    `בטח! הנה הקישור לתשלום והרשמה לאימון הניסיון ב-${TRIAL_PRICE_NIS} ₪:`,
+    `סגור, שולח לך ישירות — מכאן נרשמים ומשלמים על אימון הניסיון (${TRIAL_PRICE_NIS} ₪):`,
+  ];
+  return `${intros[Math.abs(seed) % intros.length]}\n${TRIAL_PAYMENT_URL}`;
+}
+
 export const NEW_CUSTOMER_ONBOARDING_BLOCK = [
   `מדיניות קליטת לקוחות חדשים וקביעת אימונים ב-${STUDIO_NAME}:`,
   '- ברירת מחדל: כל פנייה לגבי התחלת אימונים, קביעת אימון, הגעה או התנסות היא מלקוח חדש שעדיין לא התאמן בסטודיו, אלא אם ברור במפורש מהשיחה שהוא כבר מתאמן קיים.',
-  '- מול לקוח חדש: תמיד התחל בהצגת אימון ניסיון בעלות 50 ₪ בלבד (לעולם לא בחינם, ולעולם לא לשלוח את כל המחירון בהודעת "בוא נקבע" ראשונה אלא אם ביקש מחירון/פירוט מחירים).',
-  '- איסור מוחלט: לעולם אל תאמר ללקוח חדש "פשוט תגיע" או "מגיעים ומזיעים כשמתאים לך", ואל תמציא קישורי תשלום, מערכת הרשמה או אישור שקבעת/שריינת לו מקום.',
+  `- מול לקוח חדש: אימון ניסיון עולה ${TRIAL_PRICE_NIS} ₪ (לעולם לא בחינם). כשמבקשים קישור תשלום/הרשמה לאימון ניסיון — שלח מיד את הקישור הרשמי בלי שאלות מקדימות ובלי תפריט מסלולים:`,
+  `  ${TRIAL_PAYMENT_URL}`,
+  '- איסור מוחלט: לעולם אל תאמר ללקוח חדש "פשוט תגיע", אל תמציא קישורי תשלום אחרים, ואל תטען שהתשלום התקבל או ששריינת מקום לפני אישור אמיתי מ-Arbox.',
   '- מול לקוח קיים (שמציין במפורש שכבר מתאמן/מנוי אצלנו): אל תציע שוב אימון ניסיון; ציין בחום שהבוט לא משריין מקומות בפועל והסבר שתיאום אימון נעשה מול צוות הסטודיו.',
 ].join('\n');
 

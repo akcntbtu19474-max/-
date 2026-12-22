@@ -27,7 +27,14 @@ async function bootstrap() {
     next();
   });
 
-  app.use(express.json({ limit: '64kb' }));
+  app.use(
+    express.json({
+      limit: '64kb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    })
+  );
 
   app.use('/api', apiRouter);
 

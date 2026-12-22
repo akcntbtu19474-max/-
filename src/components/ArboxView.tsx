@@ -4,6 +4,7 @@ import {
   CalendarCheck,
   CheckCircle2,
   Clock,
+  CreditCard,
   KeyRound,
   RefreshCw,
   ShieldCheck,
@@ -13,6 +14,7 @@ import {
 import type {
   ArboxConnectionStatus,
   ArboxErrorLogEntry,
+  ArboxPaymentSummary,
   ArboxSessionRecord,
   ArboxStatusSummary,
 } from '../../shared/types.ts';
@@ -22,6 +24,7 @@ interface ArboxViewProps {
   status: ArboxStatusSummary | null;
   sessions: ArboxSessionRecord[];
   errors: ArboxErrorLogEntry[];
+  payments: ArboxPaymentSummary | null;
   loading: boolean;
   busy: boolean;
   actionMessage: { type: 'success' | 'error'; text: string } | null;
@@ -37,6 +40,7 @@ interface ArboxViewProps {
   onClearKey: () => Promise<void>;
   onTestConnection: () => Promise<void>;
   onManualSync: () => Promise<void>;
+  onRetryPaymentConfirmation: (paymentId: number) => Promise<void>;
 }
 
 const STATUS_META: Record<
@@ -79,6 +83,7 @@ export function ArboxView({
   status,
   sessions,
   errors,
+  payments,
   loading,
   busy,
   actionMessage,
@@ -87,6 +92,7 @@ export function ArboxView({
   onClearKey,
   onTestConnection,
   onManualSync,
+  onRetryPaymentConfirmation,
 }: ArboxViewProps) {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [locationIdInput, setLocationIdInput] = useState('');
@@ -512,6 +518,190 @@ export function ArboxView({
             </table>
           </div>
         )}
+      </section>
+
+      {/* Verified Arbox payments */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+              <CreditCard className="w-4 h-4 text-teal-700" />
+              <span>זיהוי ואימות תשלומים מ-Arbox</span>
+              <span
+                className={`text-[11px] font-semibold ${
+                  payments?.setupStatus === 'configured' ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                · {payments?.setupStatus === 'configured' ? 'Webhook מוגדר' : 'ממתין להגדרת Webhook'}
+              </span>
+            </h3>
+            <p className="text-xs text-slate-500">
+              אישור תשלום ב-WhatsApp נשלח רק לאחר אימות סטטוס <span className="font-mono" dir="ltr">succeeded</span> והתאמת טלפון חד-משמעית.
+            </p>
+          </div>
+          <span className="text-[11px] font-mono text-slate-500" dir="ltr">
+            POST /api/webhooks/arbox/payments
+          </span>
+        </div>
+
+        <div className="p-4 space-y-4">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-lg">
+              <p className="text-[11px] text-emerald-800">תשלומים מאומתים (WA נשלח)</p>
+              <p className="text-lg font-bold text-emerald-900 mt-0.5 tabular-nums">
+                {payments?.counts.confirmedWaSent ?? 0}
+              </p>
+            </div>
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+              <p className="text-[11px] text-slate-600">סה״כ תשלומים שזוהו</p>
+              <p className="text-lg font-bold text-slate-900 mt-0.5 tabular-nums">
+                {payments?.counts.total ?? 0}
+              </p>
+            </div>
+            <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg">
+              <p className="text-[11px] text-amber-800">ממתינים / דורשים בדיקה</p>
+              <p className="text-lg font-bold text-amber-900 mt-0.5 tabular-nums">
+                {(payments?.counts.pending ?? 0) + (payments?.counts.needsReview ?? 0)}
+              </p>
+            </div>
+            <div className="p-3 bg-red-50/70 border border-red-200 rounded-lg">
+              <p className="text-[11px] text-red-800">כשלי תשלום / שליחה</p>
+              <p className="text-lg font-bold text-red-900 mt-0.5 tabular-nums">
+                {(payments?.counts.failed ?? 0) + (payments?.counts.waErrors ?? 0)}
+              </p>
+            </div>
+          </div>
+
+          <div
+            className={`p-3 rounded-lg border text-xs ${
+              payments?.setupStatus === 'configured'
+                ? 'bg-emerald-50/50 border-emerald-200 text-emerald-800'
+                : 'bg-amber-50/70 border-amber-200 text-amber-900'
+            }`}
+          >
+            {payments?.setupNote ??
+              'ממתין להגדרה: לא הוגדר ARBOX_WEBHOOK_SECRET בשרת. כתובת ה-Webhook חסומה בברירת מחדל (HTTP 503).'}
+          </div>
+
+          {!payments || payments.recentPayments.length === 0 ? (
+            <div className="py-5 text-center text-xs text-slate-500">
+              טרם התקבלו אירועי תשלום מאומתים מ-Arbox.
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">עסקה</th>
+                    <th className="px-3 py-2 font-medium">סוג</th>
+                    <th className="px-3 py-2 font-medium">סכום</th>
+                    <th className="px-3 py-2 font-medium">טלפון</th>
+                    <th className="px-3 py-2 font-medium">סטטוס תשלום</th>
+                    <th className="px-3 py-2 font-medium">אישור WhatsApp</th>
+                    <th className="px-3 py-2 font-medium">מועד</th>
+                    <th className="px-3 py-2 font-medium">פעולה</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {payments.recentPayments.map((p) => {
+                    const typeLabel =
+                      p.productType === 'trial'
+                        ? 'אימון ניסיון'
+                        : p.productType === 'ten_pass'
+                          ? 'כרטיסייה'
+                          : p.productType === 'membership'
+                            ? 'מנוי'
+                            : 'כללי';
+                    const payStatusLabel =
+                      p.paymentStatus === 'succeeded'
+                        ? 'שולם'
+                        : p.paymentStatus === 'pending'
+                          ? 'ממתין'
+                          : p.paymentStatus === 'refunded'
+                            ? 'זוכה'
+                            : 'נכשל';
+                    const waLabel =
+                      p.waConfirmationStatus === 'sent'
+                        ? 'נשלח'
+                        : p.waConfirmationStatus === 'needs_review'
+                          ? 'דורש בדיקה'
+                          : p.waConfirmationStatus === 'failed'
+                            ? 'נכשל'
+                            : p.waConfirmationStatus === 'pending'
+                              ? 'ממתין'
+                              : 'לא רלוונטי';
+                    const canRetry =
+                      p.paymentStatus === 'succeeded' &&
+                      p.waConfirmationStatus !== 'sent' &&
+                      Boolean(p.customerPhoneE164);
+
+                    return (
+                      <tr key={p.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-2 font-mono text-slate-600" dir="ltr">
+                          {p.transactionId ?? p.externalEventId}
+                        </td>
+                        <td className="px-3 py-2 font-medium text-slate-900">{typeLabel}</td>
+                        <td className="px-3 py-2 font-mono tabular-nums">
+                          {p.amountNis !== null ? `${p.amountNis} ₪` : '—'}
+                        </td>
+                        <td className="px-3 py-2 font-mono tabular-nums text-slate-600" dir="ltr">
+                          {p.customerPhoneE164 ?? p.customerPhoneRaw ?? 'חסר'}
+                        </td>
+                        <td
+                          className={`px-3 py-2 font-semibold ${
+                            p.paymentStatus === 'succeeded'
+                              ? 'text-emerald-700'
+                              : p.paymentStatus === 'pending'
+                                ? 'text-amber-700'
+                                : 'text-red-700'
+                          }`}
+                        >
+                          {payStatusLabel}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`font-medium ${
+                              p.waConfirmationStatus === 'sent'
+                                ? 'text-emerald-700'
+                                : p.waConfirmationStatus === 'needs_review' ||
+                                    p.waConfirmationStatus === 'failed'
+                                  ? 'text-amber-800'
+                                  : 'text-slate-500'
+                            }`}
+                          >
+                            {waLabel}
+                          </span>
+                          {p.errorMessage && (
+                            <span className="block text-[10px] text-slate-500 mt-0.5 max-w-[200px] truncate" title={p.errorMessage}>
+                              {p.errorMessage}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-slate-500 tabular-nums">
+                          {formatDateTime(p.paidAt ?? p.createdAt)}
+                        </td>
+                        <td className="px-3 py-2">
+                          {canRetry ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void onRetryPaymentConfirmation(p.id)}
+                              className="px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100 cursor-pointer disabled:opacity-50"
+                            >
+                              שלח אישור
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Error log */}

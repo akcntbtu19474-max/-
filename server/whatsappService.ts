@@ -25,6 +25,7 @@ import {
   setManagerAlertTransportProvider,
 } from './alertService.ts';
 import { tryHandleArboxQuery } from './arboxQuery.ts';
+import { setArboxPaymentTransportProvider } from './arboxPaymentService.ts';
 import { arboxService } from './arboxService.ts';
 import { runtimeCache } from './cache.ts';
 import {
@@ -3202,12 +3203,14 @@ export class WhatsAppManager {
     }
 
     // 1.5. Live Arbox occupancy, natural date/time queries, and explicit booking flow
-    // (Leaves static schedule & 50 ₪ new-lead trial flow untouched while Arbox is pending_setup)
-    const arboxMatch = await tryHandleArboxQuery({
-      conversationId: batch.conversationId,
-      customerPhone: batch.phone,
-      userText: combinedText,
-    });
+    // (Skip when the customer explicitly asks for the trial payment link so it sends immediately.)
+    const arboxMatch = resolved.isTrialPaymentLinkRequest
+      ? null
+      : await tryHandleArboxQuery({
+          conversationId: batch.conversationId,
+          customerPhone: batch.phone,
+          userText: combinedText,
+        });
 
     if (arboxMatch) {
       const currentEpoch = this.conversationEpochs.get(batch.conversationId) ?? 0;
@@ -4396,6 +4399,40 @@ setManagerAlertTransportProvider(() => ({
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'שגיאה בשליחת הודעת התראה',
+      };
+    }
+  },
+}));
+
+// Reuse the single live Baileys socket for verified Arbox payment confirmations (never a 2nd socket)
+setArboxPaymentTransportProvider(() => ({
+  isConnected: () => {
+    const state = whatsappManager.getState();
+    return state.status === 'connected' && state.isSocketOpen;
+  },
+  sendTextToPhone: async (e164Phone: string, text: string) => {
+    const jid = phoneToWhatsAppJid(e164Phone);
+    if (!jid) {
+      return { ok: false, error: 'מספר טלפון יעד אינו תקין' };
+    }
+    const transport = (whatsappManager as unknown as {
+      getLiveTransport: () => WhatsAppTransport | null;
+    }).getLiveTransport();
+    if (!transport) {
+      return { ok: false, error: 'WhatsApp אינו מחובר כרגע' };
+    }
+    try {
+      const sent = await transport.sendText(jid, text);
+      const waId = sent?.key?.id?.trim();
+      if (!waId) {
+        return { ok: false, error: 'לא התקבל אישור שליחה (waMessageId) מ-WhatsApp' };
+      }
+      markWaMessageProcessed(waId);
+      return { ok: true, waMessageId: waId };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'שגיאה בשליחת אישור תשלום',
       };
     }
   },

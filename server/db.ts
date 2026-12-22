@@ -27,6 +27,11 @@ import type {
   ArboxBookingStatus,
   ArboxConnectionStatus,
   ArboxErrorLogEntry,
+  ArboxPaymentProductType,
+  ArboxPaymentRecord,
+  ArboxPaymentStatus,
+  ArboxPaymentWaStatus,
+  ArboxBookingSyncStatus,
   ArboxSessionRecord,
   ArboxSyncState,
   BlockedNumberEntry,
@@ -1049,6 +1054,11 @@ interface StoredConvContextJson {
   turnCount?: number;
   clarificationCount?: number;
   lastUserMessageAt?: string | null;
+  activePlan?: string | null;
+  trialLinkSent?: boolean;
+  trialLinkSentAt?: string | null;
+  lastBotReplies?: string[];
+  answeredTopics?: string[];
 }
 
 export function getConversationState(
@@ -1088,6 +1098,11 @@ export function getConversationState(
       turnCount: 0,
       clarificationCount: 0,
       lastUserMessageAt: null,
+      activePlan: null,
+      trialLinkSent: false,
+      trialLinkSentAt: null,
+      lastBotReplies: [],
+      answeredTopics: [],
     };
   }
 
@@ -1144,6 +1159,15 @@ export function getConversationState(
     turnCount: typeof ctx.turnCount === 'number' ? ctx.turnCount : 0,
     clarificationCount: typeof ctx.clarificationCount === 'number' ? ctx.clarificationCount : 0,
     lastUserMessageAt: typeof ctx.lastUserMessageAt === 'string' ? ctx.lastUserMessageAt : null,
+    activePlan: typeof ctx.activePlan === 'string' ? ctx.activePlan : null,
+    trialLinkSent: Boolean(ctx.trialLinkSent),
+    trialLinkSentAt: typeof ctx.trialLinkSentAt === 'string' ? ctx.trialLinkSentAt : null,
+    lastBotReplies: Array.isArray(ctx.lastBotReplies)
+      ? ctx.lastBotReplies.filter((r): r is string => typeof r === 'string').slice(-5)
+      : [],
+    answeredTopics: Array.isArray(ctx.answeredTopics)
+      ? ctx.answeredTopics.filter((t): t is string => typeof t === 'string').slice(-20)
+      : [],
   };
 }
 
@@ -1164,6 +1188,11 @@ export function saveConversationState(state: ConversationStateRecord): void {
     turnCount: state.turnCount ?? 0,
     clarificationCount: state.clarificationCount ?? 0,
     lastUserMessageAt: state.lastUserMessageAt ?? null,
+    activePlan: state.activePlan ?? null,
+    trialLinkSent: Boolean(state.trialLinkSent),
+    trialLinkSentAt: state.trialLinkSentAt ?? null,
+    lastBotReplies: (state.lastBotReplies ?? []).slice(-5),
+    answeredTopics: (state.answeredTopics ?? []).slice(-20),
   };
   stmtSaveConvState.run(
     state.conversationId,
@@ -1867,6 +1896,37 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_arbox_booking_conv
     ON arbox_booking_requests(conversation_id, status);
+
+  CREATE TABLE IF NOT EXISTS arbox_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    external_event_id TEXT NOT NULL UNIQUE,
+    transaction_id TEXT UNIQUE,
+    source TEXT NOT NULL CHECK (source IN ('webhook', 'polling')),
+    payment_status TEXT NOT NULL CHECK (payment_status IN ('pending', 'succeeded', 'failed', 'refunded')),
+    booking_status TEXT NOT NULL DEFAULT 'none' CHECK (booking_status IN ('none', 'pending', 'completed')),
+    product_type TEXT NOT NULL DEFAULT 'unknown' CHECK (product_type IN ('trial', 'membership', 'ten_pass', 'unknown')),
+    product_name TEXT,
+    amount_nis REAL,
+    currency TEXT NOT NULL DEFAULT 'ILS',
+    customer_phone_raw TEXT,
+    customer_phone_e164 TEXT,
+    customer_name TEXT,
+    conversation_id TEXT,
+    paid_at TEXT,
+    confirmed_at TEXT,
+    wa_confirmation_status TEXT NOT NULL DEFAULT 'not_applicable' CHECK (wa_confirmation_status IN ('not_applicable', 'pending', 'sent', 'failed', 'needs_review')),
+    wa_message_id TEXT,
+    error_message TEXT,
+    raw_summary_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_arbox_payments_status
+    ON arbox_payments(payment_status, wa_confirmation_status, created_at DESC);
+
+  CREATE INDEX IF NOT EXISTS idx_arbox_payments_phone
+    ON arbox_payments(customer_phone_e164);
 `);
 
 const existingArboxConfig = db
@@ -2396,6 +2456,341 @@ export function listArboxBookingRequests(limit = 50): ArboxBookingRequestRecord[
     )
     .all(safeLimit) as RawArboxBookingRow[];
   return rows.map(mapArboxBookingRow);
+}
+
+// --- Arbox Payment Verification Storage (idempotent, parameterized, zero card secrets) ---
+
+interface RawArboxPaymentRow {
+  id: number;
+  external_event_id: string;
+  transaction_id: string | null;
+  source: 'webhook' | 'polling';
+  payment_status: ArboxPaymentStatus;
+  booking_status: ArboxBookingSyncStatus;
+  product_type: ArboxPaymentProductType;
+  product_name: string | null;
+  amount_nis: number | null;
+  currency: string;
+  customer_phone_raw: string | null;
+  customer_phone_e164: string | null;
+  customer_name: string | null;
+  conversation_id: string | null;
+  paid_at: string | null;
+  confirmed_at: string | null;
+  wa_confirmation_status: ArboxPaymentWaStatus;
+  wa_message_id: string | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapArboxPaymentRow(row: RawArboxPaymentRow): ArboxPaymentRecord {
+  return {
+    id: row.id,
+    externalEventId: row.external_event_id,
+    transactionId: row.transaction_id,
+    source: row.source,
+    paymentStatus: row.payment_status,
+    bookingStatus: row.booking_status,
+    productType: row.product_type,
+    productName: row.product_name,
+    amountNis: row.amount_nis,
+    currency: row.currency,
+    customerPhoneRaw: row.customer_phone_raw,
+    customerPhoneE164: row.customer_phone_e164,
+    customerName: row.customer_name,
+    conversationId: row.conversation_id,
+    paidAt: row.paid_at,
+    confirmedAt: row.confirmed_at,
+    waConfirmationStatus: row.wa_confirmation_status,
+    waMessageId: row.wa_message_id,
+    errorMessage: row.error_message,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function getArboxPaymentById(id: number): ArboxPaymentRecord | null {
+  const row = db
+    .prepare('SELECT * FROM arbox_payments WHERE id = ?')
+    .get(id) as RawArboxPaymentRow | undefined;
+  return row ? mapArboxPaymentRow(row) : null;
+}
+
+export function findArboxPaymentByKeys(params: {
+  externalEventId: string;
+  transactionId?: string | null;
+}): ArboxPaymentRecord | null {
+  const byEvent = db
+    .prepare('SELECT * FROM arbox_payments WHERE external_event_id = ? LIMIT 1')
+    .get(params.externalEventId) as RawArboxPaymentRow | undefined;
+  if (byEvent) return mapArboxPaymentRow(byEvent);
+
+  if (params.transactionId) {
+    const byTx = db
+      .prepare('SELECT * FROM arbox_payments WHERE transaction_id = ? LIMIT 1')
+      .get(params.transactionId) as RawArboxPaymentRow | undefined;
+    if (byTx) return mapArboxPaymentRow(byTx);
+  }
+  return null;
+}
+
+export function insertArboxPayment(params: {
+  externalEventId: string;
+  transactionId: string | null;
+  source: 'webhook' | 'polling';
+  paymentStatus: ArboxPaymentStatus;
+  bookingStatus: ArboxBookingSyncStatus;
+  productType: ArboxPaymentProductType;
+  productName: string | null;
+  amountNis: number | null;
+  currency: string;
+  customerPhoneRaw: string | null;
+  customerPhoneE164: string | null;
+  customerName: string | null;
+  conversationId: string | null;
+  paidAt: string | null;
+  confirmedAt: string | null;
+  waConfirmationStatus: ArboxPaymentWaStatus;
+  rawSummaryJson: string | null;
+}): { inserted: boolean; record: ArboxPaymentRecord } {
+  const now = new Date().toISOString();
+  const result = db
+    .prepare(
+      `INSERT OR IGNORE INTO arbox_payments (
+        external_event_id, transaction_id, source, payment_status, booking_status,
+        product_type, product_name, amount_nis, currency,
+        customer_phone_raw, customer_phone_e164, customer_name, conversation_id,
+        paid_at, confirmed_at, wa_confirmation_status, raw_summary_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      params.externalEventId.slice(0, 180),
+      params.transactionId ? params.transactionId.slice(0, 180) : null,
+      params.source,
+      params.paymentStatus,
+      params.bookingStatus,
+      params.productType,
+      params.productName ? params.productName.slice(0, 200) : null,
+      params.amountNis,
+      (params.currency || 'ILS').slice(0, 10).toUpperCase(),
+      params.customerPhoneRaw ? params.customerPhoneRaw.slice(0, 64) : null,
+      params.customerPhoneE164 ? params.customerPhoneE164.slice(0, 24) : null,
+      params.customerName ? params.customerName.slice(0, 120) : null,
+      params.conversationId ? params.conversationId.slice(0, 160) : null,
+      params.paidAt,
+      params.confirmedAt,
+      params.waConfirmationStatus,
+      params.rawSummaryJson ? params.rawSummaryJson.slice(0, 1500) : null,
+      now,
+      now
+    );
+
+  const existing = findArboxPaymentByKeys({
+    externalEventId: params.externalEventId,
+    transactionId: params.transactionId,
+  });
+  if (!existing) {
+    throw new Error('Failed to load inserted arbox_payments record');
+  }
+  return { inserted: result.changes > 0, record: existing };
+}
+
+export function updateArboxPaymentStatusFromEvent(params: {
+  id: number;
+  paymentStatus: ArboxPaymentStatus;
+  bookingStatus: ArboxBookingSyncStatus;
+  productType?: ArboxPaymentProductType;
+  productName?: string | null;
+  amountNis?: number | null;
+  customerPhoneE164?: string | null;
+  customerName?: string | null;
+  conversationId?: string | null;
+  paidAt?: string | null;
+  confirmedAt?: string | null;
+}): ArboxPaymentRecord | null {
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE arbox_payments
+     SET payment_status = ?,
+         booking_status = CASE WHEN ? != 'none' THEN ? ELSE booking_status END,
+         product_type = CASE WHEN ? IS NOT NULL AND ? != 'unknown' THEN ? ELSE product_type END,
+         product_name = COALESCE(?, product_name),
+         amount_nis = COALESCE(?, amount_nis),
+         customer_phone_e164 = COALESCE(customer_phone_e164, ?),
+         customer_name = COALESCE(customer_name, ?),
+         conversation_id = COALESCE(conversation_id, ?),
+         paid_at = COALESCE(paid_at, ?),
+         confirmed_at = COALESCE(confirmed_at, ?),
+         updated_at = ?
+     WHERE id = ?`
+  ).run(
+    params.paymentStatus,
+    params.bookingStatus,
+    params.bookingStatus,
+    params.productType ?? null,
+    params.productType ?? null,
+    params.productType ?? null,
+    params.productName ? params.productName.slice(0, 200) : null,
+    params.amountNis ?? null,
+    params.customerPhoneE164 ?? null,
+    params.customerName ? params.customerName.slice(0, 120) : null,
+    params.conversationId ?? null,
+    params.paidAt ?? null,
+    params.confirmedAt ?? null,
+    now,
+    params.id
+  );
+  return getArboxPaymentById(params.id);
+}
+
+export function updateArboxPaymentWaStatus(params: {
+  id: number;
+  waConfirmationStatus: ArboxPaymentWaStatus;
+  waMessageId?: string | null;
+  errorMessage?: string | null;
+  conversationId?: string | null;
+}): ArboxPaymentRecord | null {
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE arbox_payments
+     SET wa_confirmation_status = ?,
+         wa_message_id = COALESCE(?, wa_message_id),
+         error_message = ?,
+         conversation_id = COALESCE(conversation_id, ?),
+         updated_at = ?
+     WHERE id = ?`
+  ).run(
+    params.waConfirmationStatus,
+    params.waMessageId ?? null,
+    params.errorMessage ? params.errorMessage.slice(0, 400) : null,
+    params.conversationId ?? null,
+    now,
+    params.id
+  );
+  return getArboxPaymentById(params.id);
+}
+
+export function listArboxPayments(limit = 50): ArboxPaymentRecord[] {
+  const safeLimit = Math.min(Math.max(limit, 1), 200);
+  const rows = db
+    .prepare('SELECT * FROM arbox_payments ORDER BY id DESC LIMIT ?')
+    .all(safeLimit) as RawArboxPaymentRow[];
+  return rows.map(mapArboxPaymentRow);
+}
+
+export function getArboxPaymentCounts(): {
+  total: number;
+  succeeded: number;
+  pending: number;
+  failed: number;
+  confirmedWaSent: number;
+  needsReview: number;
+  waErrors: number;
+  lastPaymentAt: string | null;
+} {
+  const row = db
+    .prepare(
+      `SELECT
+         COUNT(*) AS total,
+         SUM(CASE WHEN payment_status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+         SUM(CASE WHEN payment_status = 'pending' THEN 1 ELSE 0 END) AS pending,
+         SUM(CASE WHEN payment_status = 'failed' THEN 1 ELSE 0 END) AS failed,
+         SUM(CASE WHEN wa_confirmation_status = 'sent' THEN 1 ELSE 0 END) AS confirmed_wa_sent,
+         SUM(CASE WHEN wa_confirmation_status = 'needs_review' THEN 1 ELSE 0 END) AS needs_review,
+         SUM(CASE WHEN wa_confirmation_status = 'failed' THEN 1 ELSE 0 END) AS wa_errors,
+         MAX(COALESCE(paid_at, created_at)) AS last_payment_at
+       FROM arbox_payments`
+    )
+    .get() as {
+    total: number;
+    succeeded: number | null;
+    pending: number | null;
+    failed: number | null;
+    confirmed_wa_sent: number | null;
+    needs_review: number | null;
+    wa_errors: number | null;
+    last_payment_at: string | null;
+  };
+  return {
+    total: row.total ?? 0,
+    succeeded: row.succeeded ?? 0,
+    pending: row.pending ?? 0,
+    failed: row.failed ?? 0,
+    confirmedWaSent: row.confirmed_wa_sent ?? 0,
+    needsReview: row.needs_review ?? 0,
+    waErrors: row.wa_errors ?? 0,
+    lastPaymentAt: row.last_payment_at ?? null,
+  };
+}
+
+/**
+ * Deterministic phone match ONLY — never guesses!
+ * Matches conversations strictly by normalized E.164 digits (`+972...` / `972...`).
+ * Returns `ambiguous: true` if more than one distinct conversation matches.
+ */
+export function findDeterministicCustomerByPhone(e164Phone: string): {
+  matched: boolean;
+  ambiguous: boolean;
+  conversationId: string | null;
+  customerName: string | null;
+  source: 'conversation' | 'customer' | null;
+} {
+  const digits = normalizePhoneNumber(e164Phone);
+  if (!digits) {
+    return { matched: false, ambiguous: false, conversationId: null, customerName: null, source: null };
+  }
+
+  const convRows = db
+    .prepare('SELECT id, phone, contact_name FROM conversations')
+    .all() as Array<{ id: string; phone: string; contact_name: string }>;
+
+  const matchingConvs = convRows.filter((r) => normalizePhoneNumber(r.phone) === digits);
+  if (matchingConvs.length === 1) {
+    return {
+      matched: true,
+      ambiguous: false,
+      conversationId: matchingConvs[0].id,
+      customerName: matchingConvs[0].contact_name || null,
+      source: 'conversation',
+    };
+  }
+  if (matchingConvs.length > 1) {
+    return {
+      matched: false,
+      ambiguous: true,
+      conversationId: null,
+      customerName: null,
+      source: null,
+    };
+  }
+
+  const bookingRows = db
+    .prepare('SELECT DISTINCT conversation_id, customer_phone FROM arbox_booking_requests')
+    .all() as Array<{ conversation_id: string; customer_phone: string }>;
+  const matchingBookings = bookingRows.filter(
+    (b) => normalizePhoneNumber(b.customer_phone) === digits
+  );
+  if (matchingBookings.length === 1) {
+    return {
+      matched: true,
+      ambiguous: false,
+      conversationId: matchingBookings[0].conversation_id,
+      customerName: null,
+      source: 'customer',
+    };
+  }
+  if (matchingBookings.length > 1) {
+    return {
+      matched: false,
+      ambiguous: true,
+      conversationId: null,
+      customerName: null,
+      source: null,
+    };
+  }
+
+  return { matched: false, ambiguous: false, conversationId: null, customerName: null, source: null };
 }
 
 export { ARBOX_DEFAULT_BASE_URL };

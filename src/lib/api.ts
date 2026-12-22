@@ -404,6 +404,25 @@ export const api = {
     return requestJson<{ bookings: ArboxBookingRequestRecord[] }>('/api/arbox/bookings');
   },
 
+  getArboxPayments(): Promise<{ payments: import('../../shared/types.ts').ArboxPaymentSummary }> {
+    return requestJson<{ payments: import('../../shared/types.ts').ArboxPaymentSummary }>(
+      '/api/arbox/payments'
+    );
+  },
+
+  retryArboxPaymentConfirmation(paymentId: number): Promise<{
+    ok: boolean;
+    duplicate: boolean;
+    waSent: boolean;
+    needsReview: boolean;
+    error: string | null;
+    summary: import('../../shared/types.ts').ArboxPaymentSummary;
+  }> {
+    return requestJson(`/api/arbox/payments/${paymentId}/retry-confirmation`, {
+      method: 'POST',
+    });
+  },
+
   // --- Customers (CRM) ---
   listCustomers(params?: { search?: string; status?: CustomerStatus | 'all' }): Promise<{ customers: CustomerRecord[] }> {
     const qs = new URLSearchParams();

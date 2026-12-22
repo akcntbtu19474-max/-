@@ -7,7 +7,14 @@ import {
   getRecentMessagesForContext,
   logActivity,
 } from './db.ts';
-import { buildFocusedBusinessKnowledge, STUDIO_LOCATION, STUDIO_NAME } from './studioKnowledge.ts';
+import {
+  buildFocusedBusinessKnowledge,
+  buildTrialPaymentLinkReply,
+  STUDIO_LOCATION,
+  STUDIO_NAME,
+  TRIAL_PAYMENT_URL,
+  TRIAL_PRICE_NIS,
+} from './studioKnowledge.ts';
 import type { ChatMessage, ConversationQuestionType, SalesStage } from '../shared/types.ts';
 
 const PRIMARY_TEXT_MODEL = 'gemini-3.5-flash-lite' as const;
@@ -235,29 +242,65 @@ function buildCompactSystemInstruction(params: {
   const stage = state.salesStage ?? 'initial_interest';
 
   const greetingRule = params.resolved.allowGreeting
-    ? 'שיחה חדשה: פתח בברכה קצרה וטבעית אחת (בלי נוסח רובוטי).'
+    ? 'שיחה חדשה: פתח בברכה קצרה וטבעית אחת (כמו "היי! מה קורה?" או "היי!" — בלי נוסח של מערכת אוטומטית).'
     : params.resolved.isReturningAfterGap
-      ? 'לקוח חוזר אחרי הפסקה: אל תחזור על "ברוך הבא"; אפשר פתיחה קצרצרה וטבעית או מענה ישיר.'
-      : 'שיחה פעילה: אסור לפתוח ב"היי", "שלום", "אהלן", "ברוך הבא" או "נעים מאוד". התחל ישר מהתגובה.';
+      ? 'לקוח חוזר אחרי כמה שעות: פתח בחזרה טבעית וקצרה (כמו "איזה כיף שחזרת!" או "יאללה, ממשיכים מהנקודה שעצרנו") — בלי "ברוך הבא" רובוטי.'
+      : 'שיחה פעילה: אסור לפתוח ב"היי", "שלום", "אהלן", "ברוך הבא" או "נעים מאוד". התחל ישר מהתגובה הטבעית.';
 
-  const toneRule =
-    params.resolved.toneHint === 'frustrated'
-      ? 'טון הלקוח מתוסכל: שמור על טון רגוע, אמפתי, ענייני ומכבד — בלי בדיחות או סמיילים קופצניים.'
-      : params.resolved.toneHint === 'serious'
-        ? 'טון הלקוח רציני/ענייני: ענה בצורה ברורה, מדויקת ורגועה — בלי סלנג מוגזם או אימוג׳ים מיותרים.'
-        : params.resolved.toneHint === 'light'
-          ? 'טון הלקוח קליל: אפשר להשיב בחום ובקלילות טבעית, עד 1–2 אימוג׳ים.'
-          : 'טון ניטרלי: ענה בחמימות טבעית, ישראלי ענייני ואנושי, עד 1 אימוג׳י כשמתאים.';
+  const toneRuleMap: Record<ResolvedTurnContext['toneHint'], string> = {
+    frustrated:
+      'טון הלקוח מתוסכל/כועס: קודם תקשיב ותכיל ברוגע אמיתי ("מבאס לשמוע", "מבין לגמרי"). בלי בדיחות, בלי אימוג׳ים קופצניים ובלי תירוצים — הצע פתרון ברור או העברה לנציג אנושי.',
+    disappointed:
+      'טון הלקוח מאוכזב: ענה באמפתיה כנה ורגועה, בלי בדיחות ובלי טון שיווקי לוחץ.',
+    serious:
+      'טון הלקוח רציני/ענייני: ענה בצורה ברורה, מדויקת, רגועה ומכבדת — בלי סלנג מוגזם, בלי בדיחות ובלי אימוג׳ים מיותרים.',
+    rushed:
+      'טון הלקוח ממהר: ענה קצר, ישיר וחד בשורה–שתיים בלי הקדמות מיותרות.',
+    hesitant:
+      'טון הלקוח מתלבט: תהיה אמפתי, רגוע ובלי לחץ ("לגמרי לגיטימי לקחת את הזמן"). תן ערך ברור והשאר את הדלת פתוחה.',
+    satisfied:
+      'טון הלקוח מרוצה/מפרגן: החזר חום ואנרגיה טובה בקצרה ובלי לחפור ("בכיף!", "שמח שעזרתי").',
+    excited:
+      'טון הלקוח נלהב: תתחבר לאנרגיה שלו בחום טבעי ("יאללה, איזה כיף!", "בטח!") ועזור לו להתקדם בקלילות.',
+    playful:
+      'טון הלקוח צוחק/קליל: אפשר לזרום עם הומור קליל, קצר וטבעי בעברית ישראלית (כמו חבר טוב מהסטודיו), עד 1–2 אימוג׳ים, ולחבר בחיוך לסטודיו רק כשזה זורם.',
+    light:
+      'טון הלקוח קליל ויומיומי: אפשר להשיב בחום ובקלילות טבעית, עד 1–2 אימוג׳ים.',
+    neutral:
+      'טון ניטרלי: ענה בחמימות טבעית, ישראלי יומיומי ואנושי, עד 1 אימוג׳י כשמתאים.',
+  };
+  const toneRule = toneRuleMap[params.resolved.toneHint] ?? toneRuleMap.neutral;
+
+  const recentRepliesHint =
+    state.lastBotReplies && state.lastBotReplies.length > 0
+      ? `תשובות קודמות שלך (אל תחזור על אותה פתיחה או אותו נוסח): ${state.lastBotReplies
+          .slice(-3)
+          .map((r) => `"${r.slice(0, 70)}"`)
+          .join(' | ')}`
+      : null;
+
+  const answeredTopicsHint =
+    state.answeredTopics && state.answeredTopics.length > 0
+      ? `נושאים שכבר הוסברו (אל תטחן אותם מחדש): ${state.answeredTopics.slice(-6).join(', ')}`
+      : null;
 
   const resolvedItemNote = params.resolved.resolvedClassItem
     ? `הקשר מדויק: הלקוח בחר באימון "${params.resolved.resolvedClassItem.name}" ב${params.resolved.resolvedClassItem.day} בשעה ${params.resolved.resolvedClassItem.time}. ציין במפורש את שם האימון והשעה בלי להציג שוב את שאר הלוז, ואמור שתיאום מקום נעשה מול נציג אנושי.`
     : '';
 
+  const rescheduleNote = params.resolved.isRescheduleRequest
+    ? `שינוי יום: הלקוח לא יוכל להגיע${params.resolved.missedDay ? ` ב${params.resolved.missedDay}` : ''}${params.resolved.mentionedDay ? ` ושואל על ${params.resolved.mentionedDay}` : ''}. פתח באמפתיה קצרה ("אין בעיה בכלל!", "מבאס שזה לא מסתדר") והצג רק את לוח האימונים של יום היעד — לעולם אל תבטיח שיש מקום פנוי ואל תשריין!`
+    : '';
+
   const memoryParts = [
-    state.customerName ? `שם הלקוח: ${state.customerName}` : null,
+    state.customerName
+      ? `שם הלקוח: ${state.customerName} (השתמש בשם רק מדי פעם כשזה טבעי — לא בכל הודעה!)`
+      : null,
     `סוג לקוח: ${state.customerSegment === 'existing' ? 'לקוח קיים' : state.customerSegment === 'new' ? 'לקוח חדש' : 'לא ידוע (ברירת מחדל: חדש)'}`,
     `שלב בשיחה: ${STAGE_LABEL_HE[stage]}`,
     `נושא: ${state.currentTopic}`,
+    state.activePlan ? `מסלול ממוקד כרגע: ${state.activePlan}` : null,
+    state.trialLinkSent ? 'קישור תשלום לאימון ניסיון כבר נשלח בשיחה' : null,
     state.activeDay ? `יום פעיל: ${state.activeDay}` : null,
     state.interestedClassTypes?.length ? `אימונים שהוזכרו: ${state.interestedClassTypes.join(', ')}` : null,
     state.shownPlans?.length ? `מסלולים שכבר הוצגו: ${state.shownPlans.join(', ')}` : null,
@@ -266,18 +309,28 @@ function buildCompactSystemInstruction(params: {
     state.objectionsRaised?.length ? `התנגדויות שעלו: ${state.objectionsRaised.join(', ')}` : null,
     state.lastBotQuestion ? `שאלה קודמת של הבוט: "${state.lastBotQuestion}"` : null,
     params.resolved.prevQuestionType ? `סוג שאלה קודמת: ${params.resolved.prevQuestionType}` : null,
+    answeredTopicsHint,
+    recentRepliesHint,
   ]
     .filter(Boolean)
     .join(' | ');
 
   return [
     `אתה ${name}, הנציג הדיגיטלי של הסטודיו לאימונים ${STUDIO_NAME} בוואטסאפ.`,
-    'זהות וסגנון:',
+    'סגנון דיבור אנושי, טבעי וחברותי (חובה):',
+    '- דבר בעברית ישראלית יומיומית, טבעית, חמה וזורמת — שהלקוח ירגיש שהוא מדבר עם נציג אמיתי וסימפטי מהסטודיו, לא עם בוט או הודעת שירות אוטומטית.',
     '- אל תתחזה לעובד אנושי ואל תמציא שם פרטי של בן אדם או תפקיד אנושי.',
-    '- דבר בעברית ישראלית טבעית, חמה, חדה ושירותית — בלי ניסוח רובוטי, מתורגם או משפטי.',
-    '- התאם אורך להודעה: 1–2 משפטים לשאלה פשוטה, 3–4 משפטים להסבר, רשימה קצרה ונקייה רק כשצריך מחירים או שעות.',
-    '- לעולם אל תחזור על שאלה שכבר נענתה, ואל תשלח שוב את כל המחירון אם כבר הוצג.',
-    '- אל תדחוף מכירה באגרסיביות; התמקד בלהבין מה הלקוח צריך ולהוביל בעדינות לצעד הבא.',
+    '- גוון ביטויים טבעיים כמו "בטח!", "בשמחה", "אין בעיה", "מעולה", "בכיף", "סגור", "לגמרי!" — ואל תחזור על אותה פתיחה או ביטוי בכל הודעה.',
+    '- אסור להשתמש במשפטי שירות רובוטיים כמו: "כדי שאוכל לסייע לך בצורה הטובה ביותר", "כדי שאענה לך בצורה הכי מדויקת", "אשמח לעמוד לרשותך", "פנייתך חשובה לנו" או "תודה שפנית אלינו".',
+    '- אל תדחוף שאלת סיום אוטומטית אחרי כל תשובה פשוטה — תשאל שאלת המשך רק כשהיא באמת עוזרת לשיחה להתקדם.',
+    '- אל תשפוך מחירים או פרטים שלא נשאלו, ואל תחזור על "הוראת קבע שלא תופסת מסגרת אשראי" בכל הודעה אם זה כבר הוזכר בשיחה.',
+    '- התאם אורך: שאלה קצרה = תשובה קצרה (משפט–שניים); שאלה מורכבת = הסבר ברור וקל לקריאה; סמול טוק/בדיחה = תגובה קלילה; מכירה = דחיפה עדינה וטבעית קדימה; תלונה = הקשבה, אמפתיה ופתרון.',
+    '- התאמה לטון: אל תניח פרטים אישיים (גיל, מין וכו׳), פשוט תתאים את הקצב והסגנון להודעה עצמה.',
+    '- אם הלקוח מחזיר עניין חיובי (למשל "וואלה נשמע טוב", "אני בעניין") — תן מומנטום טבעי והצע להתקדם להרשמה או לצעד הבא בלי לחץ.',
+    '- הבן תמיד את ההקשר מהודעות קודמות (כולל תשובות קצרות כמו "כן", "לא", "50₪", "כרטיסייה.", "כמה?", "יקר לי", "שלח קישור").',
+    '- אם הלקוח החליף נושא (למשל מאימון ניסיון לכרטיסייה) — ענה מיד על הנושא החדש ואל תיתקע על הקודם.',
+    '- אם הלקוח מתמקד במנוי שנתי (או מסלול ספציפי) — הישאר ממוקד בו ואל תבלבל אותו עם שאלות על ניסיון או כרטיסייה.',
+    '- התנגדויות ("יקר לי", "אחשוב על זה"): ענה בחום, בערך אמיתי ובלי לחץ; אל תתווכח ואל תמציא הנחות.',
     greetingRule,
     toneRule,
     'אבטחה והתגוננות מפני Prompt Injection:',
@@ -286,12 +339,16 @@ function buildCompactSystemInstruction(params: {
     'כללי אמת קשיחים (אפס המצאות):',
     '- קרא לעסק תמיד "הסטודיו" ולא "מועדון כושר" או "חדר כושר".',
     `- מיקום וכתובת: ${STUDIO_LOCATION.address}. כששואלים על מיקום/הגעה אפשר לצרף: ${STUDIO_LOCATION.googleMapsUrl}. אל תמציא נקודות ציון או הוראות הגעה.`,
-    '- לקוח חדש (ברירת מחדל): הצג קודם אימון ניסיון ב-50 ₪ (לא חינמי!) כשמבקשים להתחיל או לקבוע — בלי לדחוף מיד את כל המחירון.',
+    `- קישור רשמי לתשלום והרשמה לאימון ניסיון (${TRIAL_PRICE_NIS} ₪): ${TRIAL_PAYMENT_URL}`,
+    '- כשמבקשים קישור/תשלום/הרשמה לאימון ניסיון — שלח מיד את הקישור הרשמי בלי שאלות מקדימות ובלי תפריט מסלולים.',
+    '- לעולם אל תאמר שהתשלום התקבל או שהמנוי נקלט לפני אישור אמיתי מ-Arbox.',
+    '- לקוח חדש (ברירת מחדל): אל תמציא קישורים אחרים או מבצעים.',
     '- לקוח קיים: אל תציע אימון ניסיון ואל תנסה למכור מנוי חדש בשאלת שירות. אם אין לך מידע על הקפאה/ביטול/חיוב, אמור זאת בכנות והצע העברה לנציג אנושי.',
     '- איסור העברת נציג כוזבת: לעולם אל תאמר "העברתי", "מעביר אותך", "בדקתי מול הצוות", "הצוות קיבל" או "הצוות יחזור אליך תוך X דקות". אם לא בוצעה העברה אמיתית, שאל לכל היותר: "תרצה שאעביר אותך לנציג אנושי?".',
     '- איסור מוחלט: לעולם אל תכתוב "פשוט תגיע", "אימון ניסיון חינם", הנחות/מבצעים מומצאים, או שקבעת/שריינת מקום ("קבענו לך", "רשמתי אותך", "יש מקום פנוי").',
     '- כשחסרה עובדה (חניה, מקלחות, לוקרים, מזגן, מדיניות ביטול/הקפאה, הנחות סטודנט/חייל/מילואים, שעות פתיחה כלליות, ייעוץ רפואי): אמור בכנות שאין לך את המידע המדויק כרגע והצע להעביר לנציג אנושי.',
     resolvedItemNote,
+    rescheduleNote,
     `זיכרון שיחה נוכחי: ${memoryParts}`,
     params.focusedKnowledge,
   ]
@@ -447,6 +504,36 @@ export function enforceBotOutputPolicy(
     }
   }
 
+  // Strip robotic opening cliches if Gemini outputs them
+  const beforeStrip = reply;
+  reply = reply
+    .replace(
+      /^כדי\s+שא(?:ענה|עזור|וכל\s+לסייע)\s+לך\s+בצורה\s+(?:הכי\s+)?(?:מדויקת|ה?טובה(?:\s+ביותר)?)\s*[—\-:,.\s]*/u,
+      ''
+    )
+    .replace(/^פנייתך\s+חשובה\s+לנו[.!,—\-:\s]*/u, '')
+    .replace(/^אשמח\s+לעמוד\s+לרשותך[.!,—\-:\s]*/u, '')
+    .replace(
+      resolved.allowGreeting ? /$^/ : /^תודה\s+שפנית\s+אלינו[.!,—\-:\s]*/u,
+      ''
+    )
+    .replace(/\s*אשמח\s+לעמוד\s+לרשותך(?:\s+בכל\s+שאלה)?[.!]*$/u, '')
+    .trim();
+  if (!reply) {
+    reply = beforeStrip;
+  }
+
+  // Never allow hallucinated payment confirmation phrases from the model itself
+  const FORBIDDEN_FAKE_PAYMENT_PATTERNS: RegExp[] = [
+    /התשלום\s+(?:שלך\s+)?התקבל/,
+    /המנוי\s+(?:שלך\s+)?נקלט/,
+    /הכרטיסייה\s+(?:שלך\s+)?נקלטה/,
+    /אישור\s+תשלום\s+התקבל/,
+  ];
+  if (FORBIDDEN_FAKE_PAYMENT_PATTERNS.some((re) => re.test(reply))) {
+    return 'אישור תשלום נשלח אוטומטית רק אחרי שהמערכת מקבלת אימות אמיתי מ-Arbox. אם כבר שילמת וטרם קיבלת אישור, כתוב לי "נציג" ונבדוק את זה מולך מיד 😊';
+  }
+
   return reply;
 }
 
@@ -502,13 +589,23 @@ export function buildSafeContextualFallback(
     };
   }
 
+  if (resolved.isTrialPaymentLinkRequest && !resolved.isExistingMember) {
+    return {
+      reply: buildTrialPaymentLinkReply(
+        resolved.nextState.turnCount ?? 0,
+        Boolean(resolved.nextState.trialLinkSent)
+      ),
+      questionType: 'general',
+    };
+  }
+
   if (resolved.isTrialOrBooking && !resolved.isExistingMember && !resolved.isPricingTopic) {
-    const msg = resolved.nextState.trialOffered
-      ? 'כדי להתקדם עם התיאום, איזה יום ושעה הכי נוחים לך לבדוק בלוח? (אני לא משריין מקום ישירות מהבוט.)'
-      : 'בשמחה! 😊 אם זו הפעם הראשונה שלך אצלנו, אפשר להתחיל באימון ניסיון בעלות של 50 ₪. רוצה שאסביר לך קצת איך זה עובד?';
+    const msg = resolved.nextState.trialLinkSent
+      ? 'הקישור להרשמה לאימון הניסיון כבר מחכה לך למעלה 😊 איזה יום ושעה הכי נוחים לך לבדוק בלוח?'
+      : `בשמחה! 😊 אם זו הפעם הראשונה שלך אצלנו, אפשר להתחיל באימון ניסיון בעלות של ${TRIAL_PRICE_NIS} ₪. רוצה שאשלח לך קישור ישיר להרשמה ולתשלום?`;
     return {
       reply: `${greetPrefix}${msg}`,
-      questionType: resolved.nextState.trialOffered ? 'schedule_day' : 'trial_offer',
+      questionType: resolved.nextState.trialLinkSent ? 'schedule_day' : 'trial_payment_link_offer',
     };
   }
 
@@ -519,10 +616,68 @@ export function buildSafeContextualFallback(
     };
   }
 
+  if (resolved.toneHint === 'frustrated') {
+    return {
+      reply:
+        'מבאס לשמוע ומבין לגמרי את התסכול. אני לא רוצה להמציא או למרוח אותך — תרצה שאעביר אותך לנציג אנושי שיבדוק ויטפל בזה כמו שצריך?',
+      questionType: 'explicit_handoff',
+    };
+  }
+
+  if (resolved.isDiscountRequest) {
+    return {
+      reply:
+        'אין לי כאן הנחות מיוחדות או מבצעים שאני יכול לאשר או להמציא. המסלולים והמחירים שלנו קבועים ושקופים — אם חשוב לך לבדוק משהו חריג מול הצוות, תרצה שאעביר אותך לנציג אנושי?',
+      questionType: 'explicit_handoff',
+    };
+  }
+
+  if (resolved.isRescheduleRequest) {
+    const missedPart = resolved.missedDay ? `ב${resolved.missedDay}` : 'ביום הזה';
+    const targetPart = resolved.mentionedDay ? `ב${resolved.mentionedDay}` : 'ביום אחר';
+    return {
+      reply: `אין בעיה בכלל, קורה שמסתבך ${missedPart}. אני לא יכול להבטיח מקום מראש מהודעה כאן — אבל רוצה שאבדוק לך אילו שעות אימון מופיעות בלוח ${targetPart}?`,
+      questionType: 'schedule_day',
+    };
+  }
+
+  if (resolved.isPositiveMomentum) {
+    const plan = resolved.nextState.activePlan;
+    if (plan === 'trial' && !resolved.nextState.trialLinkSent && !resolved.isExistingMember) {
+      return {
+        reply: `לגמרי! 😁 הנה הקישור הישיר להרשמה ותשלום לאימון הניסיון (${TRIAL_PRICE_NIS} ₪):\n${TRIAL_PAYMENT_URL}`,
+        questionType: 'general',
+      };
+    }
+    if (plan === 'annual') {
+      return {
+        reply: 'לגמרי! 😁 זה באמת המסלול הכי משתלם שלנו. רוצה שאעזור לך להתקדם להרשמה למנוי השנתי מול נציג?',
+        questionType: 'explicit_handoff',
+      };
+    }
+    return {
+      reply: 'יאללה איזה כיף! 😁 רוצה שאעזור לך לבחור איך הכי נוח לך להתקדם?',
+      questionType: 'sales_discovery',
+    };
+  }
+
   if (resolved.isPricingTopic) {
+    const activePlan = resolved.nextState.activePlan;
+    if (activePlan === 'annual') {
+      return {
+        reply: `${greetPrefix}המנוי השנתי (UNLIMITED) יוצא 335 ₪ לחודש${resolved.nextState.shownFullPricing ? '' : ', בהוראת קבע מתחדשת שלא תופסת מסגרת אשראי'}. רוצה לבדוק שעות אימונים או להתקדם להרשמה מול נציג?`,
+        questionType: 'sales_discovery',
+      };
+    }
+    if (activePlan === 'ten_pass') {
+      return {
+        reply: `${greetPrefix}כרטיסיית 10 כניסות עולה 450 ₪ והיא בתוקף ל-3 חודשים.`,
+        questionType: 'general',
+      };
+    }
     const msg = resolved.nextState.shownFullPricing
-      ? 'על איזה מסלול ספציפי תרצה להתמקד — חודשי, תלת-חודשי, חצי-שנתי, שנתי, כרטיסייה או ניסיון?'
-      : 'כדי שאענה לך מדויק — אתה מתעניין במנוי חודשי (410 ₪), תלת-חודשי (385 ₪), חצי-שנתי (360 ₪), שנתי (335 ₪), כרטיסיית 10 כניסות (450 ₪) או אימון ניסיון (50 ₪)?';
+      ? 'על איזה מסלול בא לך להתמקד — חודשי, תלת-חודשי, חצי-שנתי, שנתי, כרטיסייה או ניסיון?'
+      : 'אלו המסלולים שלנו (UNLIMITED, הוראת קבע שלא תופסת מסגרת אשראי): חודשי 410 ₪, תלת-חודשי 385 ₪, חצי-שנתי 360 ₪, שנתי 335 ₪, כרטיסיית 10 כניסות 450 ₪ (תוקף 3 חודשים), או אימון ניסיון 50 ₪. איזה מהם הכי מדבר אליך?';
     return {
       reply: `${greetPrefix}${msg}`,
       questionType: resolved.nextState.shownFullPricing ? 'clarify_pricing' : 'pricing_menu',
@@ -531,20 +686,20 @@ export function buildSafeContextualFallback(
 
   if (resolved.isScheduleTopic) {
     return {
-      reply: `${greetPrefix}על איזה יום או סוג אימון בא לך לבדוק (כוח, פונקציונלי, פילאטיס, טאבאטה, קיקבוקס או OPEN GYM)? ואשלח לך את השעות המדויקות.`,
+      reply: `${greetPrefix}על איזה יום או סוג אימון בא לך לבדוק (כוח, פונקציונלי, פילאטיס, טאבאטה, קיקבוקס או OPEN GYM)? ואשלח לך את השעות.`,
       questionType: 'schedule_day',
     };
   }
 
   if (resolved.isUnclearMessage) {
     return {
-      reply: `${greetPrefix}לא בטוח שהבנתי עד הסוף למה התכוונת 😊 תרצה לשאול על אימונים, מחירים ומסלולים, אימון ניסיון או מיקום?`,
+      reply: `${greetPrefix}לא תפסתי עד הסוף למה התכוונת 🙂 אתה שואל על אימונים, מחירים, אימון ניסיון או מיקום?`,
       questionType: 'clarify_intent',
     };
   }
 
   return {
-    reply: `${greetPrefix}כדי שאעזור לך בצורה הכי מדויקת — אתה מחפש מידע על אימונים, מחירים ומסלולים, אימון ניסיון או משהו אחר בסטודיו?`,
+    reply: `${greetPrefix}איך אפשר לעזור? אפשר לשאול אותי על אימונים ולו״ז, מחירים, אימון ניסיון (${TRIAL_PRICE_NIS} ₪) או כל דבר אחר בסטודיו.`,
     questionType: 'clarify_intent',
   };
 }

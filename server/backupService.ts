@@ -233,6 +233,7 @@ export function restoreDatabaseFromBackup(fileName: string): {
     'arbox_config',
     'arbox_sessions',
     'arbox_booking_requests',
+    'arbox_payments',
   ];
 
   const copiedTables: string[] = [];

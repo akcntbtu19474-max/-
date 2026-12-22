@@ -10,6 +10,12 @@ import {
 } from './auth.ts';
 import { arboxService } from './arboxService.ts';
 import {
+  getArboxPaymentSummary,
+  processVerifiedArboxPaymentEvent,
+  retryArboxPaymentConfirmation,
+  verifyArboxWebhookRequest,
+} from './arboxPaymentService.ts';
+import {
   acknowledgeManagerAlert,
   countManagerAlertQueueByStatus,
   listAdminCommandLogs,
@@ -168,6 +174,57 @@ apiRouter.get('/health/whatsapp', (_req: Request, res: Response) => {
     whatsappStatus: wa.status,
     isSocketOpen: wa.isSocketOpen,
     checkedAt: new Date().toISOString(),
+  });
+});
+
+// --- Verified Arbox Payment Webhook (Public endpoint protected by ARBOX_WEBHOOK_SECRET / HMAC) ---
+
+const webhookRateLimit = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  message: 'יותר מדי בקשות Webhook בדקה.',
+});
+
+apiRouter.post('/webhooks/arbox/payments', webhookRateLimit, async (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const rawBody = (req as Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body ?? {});
+  const auth = verifyArboxWebhookRequest({
+    secretHeader:
+      (typeof req.headers['x-arbox-webhook-secret'] === 'string'
+        ? req.headers['x-arbox-webhook-secret']
+        : null) ??
+      (typeof req.headers['x-webhook-secret'] === 'string'
+        ? req.headers['x-webhook-secret']
+        : null),
+    authHeader:
+      typeof req.headers.authorization === 'string' ? req.headers.authorization : null,
+    signatureHeader:
+      typeof req.headers['x-arbox-signature'] === 'string'
+        ? req.headers['x-arbox-signature']
+        : null,
+    rawBody,
+  });
+
+  if (!auth.ok) {
+    res.status(auth.httpStatus).json({ ok: false, error: auth.reason ?? 'Unauthorized' });
+    return;
+  }
+
+  const result = await processVerifiedArboxPaymentEvent(req.body, 'webhook');
+  if (!result.ok && !result.payment) {
+    res.status(400).json({ ok: false, error: result.error ?? 'Payload לא תקין.' });
+    return;
+  }
+
+  res.status(200).json({
+    ok: result.ok,
+    duplicate: result.duplicate,
+    waSent: result.waSent,
+    needsReview: result.needsReview,
+    paymentId: result.payment?.id ?? null,
+    paymentStatus: result.payment?.paymentStatus ?? null,
+    waConfirmationStatus: result.payment?.waConfirmationStatus ?? null,
+    error: result.error ?? null,
   });
 });
 
@@ -809,6 +866,31 @@ apiRouter.get('/arbox/bookings', (req: Request, res: Response) => {
   res.json({ bookings: listArboxBookingRequests(limit) });
 });
 
+apiRouter.get('/arbox/payments', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const limit = Math.min(Math.max(Number(req.query.limit) || 40, 1), 200);
+  res.json({ payments: getArboxPaymentSummary(limit) });
+});
+
+apiRouter.post('/arbox/payments/:id/retry-confirmation', async (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ ok: false, error: 'מזהה תשלום אינו תקין.' });
+    return;
+  }
+  const result = await retryArboxPaymentConfirmation(id);
+  res.status(result.ok ? 200 : 400).json({
+    ok: result.ok,
+    duplicate: result.duplicate,
+    waSent: result.waSent,
+    needsReview: result.needsReview,
+    payment: result.payment,
+    error: result.error ?? null,
+    summary: getArboxPaymentSummary(40),
+  });
+});
+
 apiRouter.get('/events', (req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
@@ -838,6 +920,9 @@ apiRouter.get('/events', (req: Request, res: Response) => {
   );
   safeWrite(
     `data: ${JSON.stringify({ type: 'arbox_status_updated', payload: arboxService.getStatusSummary() })}\n\n`
+  );
+  safeWrite(
+    `data: ${JSON.stringify({ type: 'arbox_payments_updated', payload: getArboxPaymentSummary(40) })}\n\n`
   );
 
   const unsubscribe = eventBus.subscribe((event) => {

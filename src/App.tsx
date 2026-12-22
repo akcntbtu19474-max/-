@@ -4,6 +4,7 @@ import type {
   ActivityCategory,
   ActivityLogEntry,
   ArboxErrorLogEntry,
+  ArboxPaymentSummary,
   ArboxSessionRecord,
   ArboxStatusSummary,
   AuthStatus,
@@ -131,6 +132,7 @@ export default function App() {
   const [arboxStatus, setArboxStatus] = useState<ArboxStatusSummary | null>(null);
   const [arboxSessions, setArboxSessions] = useState<ArboxSessionRecord[]>([]);
   const [arboxErrors, setArboxErrors] = useState<ArboxErrorLogEntry[]>([]);
+  const [arboxPayments, setArboxPayments] = useState<ArboxPaymentSummary | null>(null);
   const [loadingArbox, setLoadingArbox] = useState(false);
   const [arboxBusy, setArboxBusy] = useState(false);
   const [arboxActionMessage, setArboxActionMessage] = useState<{
@@ -303,14 +305,16 @@ export default function App() {
     if (!authenticated) return;
     setLoadingArbox(true);
     try {
-      const [statusRes, sessionsRes, errorsRes] = await Promise.all([
+      const [statusRes, sessionsRes, errorsRes, paymentsRes] = await Promise.all([
         api.getArboxStatus(),
         api.listArboxSessions(),
         api.listArboxErrors(),
+        api.getArboxPayments(),
       ]);
       setArboxStatus(statusRes.status);
       setArboxSessions(sessionsRes.sessions);
       setArboxErrors(errorsRes.errors);
+      setArboxPayments(paymentsRes.payments);
     } catch {
       // Handled gracefully in UI
     } finally {
@@ -437,6 +441,8 @@ export default function App() {
           setManagerAlerts(event.payload);
         } else if (event.type === 'arbox_status_updated') {
           setArboxStatus(event.payload);
+        } else if (event.type === 'arbox_payments_updated') {
+          setArboxPayments(event.payload);
         }
       },
       (connected) => {
@@ -756,6 +762,32 @@ export default function App() {
     }
   }
 
+  async function handleRetryArboxPaymentConfirmation(paymentId: number) {
+    setArboxBusy(true);
+    setArboxActionMessage(null);
+    try {
+      const res = await api.retryArboxPaymentConfirmation(paymentId);
+      setArboxPayments(res.summary);
+      setArboxActionMessage({
+        type: res.ok ? 'success' : 'error',
+        text: res.duplicate
+          ? 'אישור התשלום כבר נשלח בעבר ללקוח (מניעת כפילות).'
+          : res.waSent
+            ? 'אישור התשלום נשלח בהצלחה ללקוח ב-WhatsApp.'
+            : res.needsReview
+              ? 'התשלום מסומן לבדיקה ידנית (אין התאמת טלפון חד-משמעית).'
+              : res.error || 'לא ניתן היה לשלוח אישור תשלום כרגע.',
+      });
+    } catch (err: unknown) {
+      setArboxActionMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'שגיאה בניסיון שליחת אישור תשלום',
+      });
+    } finally {
+      setArboxBusy(false);
+    }
+  }
+
   function handleNavigate(section: NavSection | 'whatsapp' | 'blocked' | 'logs', conversationId?: string) {
     if (section === 'whatsapp') {
       setWaSubTab('connect');
@@ -1018,6 +1050,7 @@ export default function App() {
               status={arboxStatus}
               sessions={arboxSessions}
               errors={arboxErrors}
+              payments={arboxPayments}
               loading={loadingArbox}
               busy={arboxBusy}
               actionMessage={arboxActionMessage}
@@ -1026,6 +1059,7 @@ export default function App() {
               onClearKey={handleClearArboxKey}
               onTestConnection={handleTestArboxConnection}
               onManualSync={handleManualArboxSync}
+              onRetryPaymentConfirmation={handleRetryArboxPaymentConfirmation}
             />
           )}
 

@@ -1,4 +1,4 @@
-import { WEEKLY_SCHEDULE } from './studioKnowledge.ts';
+import { TRIAL_PAYMENT_URL, WEEKLY_SCHEDULE } from './studioKnowledge.ts';
 import type {
   ConversationQuestionType,
   ConversationStateRecord,
@@ -19,7 +19,17 @@ export type PricingPlanKey =
   | 'cheapest'
   | 'all';
 
-export type ToneHint = 'light' | 'serious' | 'frustrated' | 'neutral';
+export type ToneHint =
+  | 'light'
+  | 'playful'
+  | 'excited'
+  | 'hesitant'
+  | 'disappointed'
+  | 'rushed'
+  | 'satisfied'
+  | 'serious'
+  | 'frustrated'
+  | 'neutral';
 
 export type ExistingServiceTopic =
   | 'freeze'
@@ -96,7 +106,13 @@ export function normalizeForIntentMatching(raw: string): string {
     .replace(/מערכתשעות/g, 'מערכת שעות')
     .replace(/אימוןניסיון|אימוןנסיון/g, 'אימון ניסיון')
     .replace(/כניסת(?![א-ת])/g, 'כניסות')
-    .replace(/כרטיסיה/g, 'כרטיסייה')
+    .replace(/כרטיסיה|כרטיסה|כרטיסיי(?!ה)/g, 'כרטיסייה')
+    .replace(/קישו+ר|קיסור|קשור\s+(?:ל|של)/g, 'קישור')
+    .replace(/לינקים|לנק(?=\s|$|[?!.])/g, 'לינק')
+    .replace(/לתשלום|לשלם\s+על/g, 'תשלום')
+    .replace(/משלמם|משלמיים/g, 'משלמים')
+    .replace(/להרשם|להירשמ|להרשמ|לרשם/g, 'להירשם')
+    .replace(/ניסון|נסין|ניסיון\s*\./g, 'ניסיון')
     .replace(/קיקבוקס/g, 'קיק בוקס')
     .replace(/אופנגים|אופנג'ים/g, 'open gym')
     .replace(/פילאתיס|פילטיס/g, 'פילאטיס')
@@ -185,6 +201,9 @@ export interface ResolvedTurnContext {
   isLocationTopic: boolean;
   locationSubType: LocationSubType | null;
   isTrialOrBooking: boolean;
+  isTrialPaymentLinkRequest: boolean;
+  detectedPriceAmount: number | null;
+  topicSwitched: boolean;
   isExistingMember: boolean;
   existingServiceTopic: ExistingServiceTopic | null;
   isAffirmative: boolean;
@@ -197,6 +216,11 @@ export interface ResolvedTurnContext {
   isPromptInjectionSuspected: boolean;
   toneHint: ToneHint;
   mentionedDay: string | null;
+  missedDay: string | null;
+  isRescheduleRequest: boolean;
+  isPositiveMomentum: boolean;
+  isDiscountRequest: boolean;
+  isShortMessage: boolean;
   isRelativeToday: boolean;
   isRelativeTomorrow: boolean;
 }
@@ -293,7 +317,7 @@ export function detectCustomerName(text: string): string | null {
 
   // Handle concise "היי אני דניאל" or "אני דניאל, רציתי לשאול..."
   const introMatch = clean.match(
-    /^(?:(?:היי+|שלום|אהלן)[,!\s]+)?אני\s+([א-ת]{2,12})(?:[,\s.!]|$)(?!\s*(?:לא|כבר|רוצה|צריך|צריכה|מעוניין|מעוניינת|מחפש|מחפשת|בן|בת|מ|ב|ל|ה|ש|ו|גר|גרה|מנוי|מנויה|רשום|רשומה|מתאמן|מתאמנת|מתעניין|מתעניינת|חוזר|חוזרת|חדש|חדשה|מתחיל|מתחילה|עייף|עייפה|בחופש))/i
+    /^(?:(?:היי+|שלום|אהלן)[,!\s]+)?אני\s+(?!(?:לא|כבר|רוצה|צריך|צריכה|מעוניין|מעוניינת|מחפש|מחפשת|בן|בת|גר|גרה|מנוי|מנויה|רשום|רשומה|מתאמן|מתאמנת|מתעניין|מתעניינת|חוזר|חוזרת|חדש|חדשה|מתחיל|מתחילה|עייף|עייפה|בחופש|ממהר|ממהרת|חושב|חושבת|אחשוב|מאוכזב|מאוכזבת|כועס|כועסת|מגיע|מגיעה|יכול|יכולה|אוכל|מנסה|בא|באה|ממש|רק|עוד|גם)(?:[,\s.!]|$))([א-ת]{2,12})(?:[,\s.!]|$)/i
   );
   if (introMatch) {
     const candidate = introMatch[1].trim();
@@ -307,33 +331,149 @@ export function detectCustomerName(text: string): string | null {
 
 export function detectToneHint(text: string): ToneHint {
   const clean = normalizeHebrewText(text);
+  // Highest priority: anger/frustration (never respond with jokes!)
   if (
-    /(?:חוצפה|מביך|גרוע|מאכזב|מאוכזב|נמאס|מעצבן|כועס|עצבני|בושה|בלאגן|תלונה|איך\s+זה\s+יכול\s+להיות|ממש\s+לא\s+בסדר|אף\s+אחד\s+לא\s+עונה|שעה\s+מחכה)/i.test(
+    /(?:חוצפה|מביך|גרוע|נמאס|מעצבן|מתסכל|כועס|כועסת|עצבני|עצבנית|בושה|בלאגן|תלונה|לא\s+מרוצה|איך\s+זה\s+יכול\s+להיות|ממש\s+לא\s+בסדר|אף\s+אחד\s+לא\s+עונה|שעה\s+מחכה|התעלמות|שירות\s+על\s+הפנים|מגזימים|זלזול)/i.test(
       clean
     )
   ) {
     return 'frustrated';
   }
+  // Serious medical/legal/policy inquiries
   if (
-    /(?:פציעה|כאב|ניתוח|רפואי|הריון|ביטול|לבטל|החזר|זיכוי|תשלום\s+לא\s+עבר|חשבונית|מדיניות|חוזה|התחייבות|תביעה|משפטי)/i.test(
+    /(?:פציעה|כאב|ניתוח|רפואי|הריון|לידה|ביטול|לבטל|החזר|זיכוי|תשלום\s+לא\s+עבר|חשבונית|מדיניות|חוזה|התחייבות|תביעה|משפטי|דחוף\s+מאוד)/i.test(
       clean
     )
   ) {
     return 'serious';
   }
+  // Disappointed / can't make it / bummed out
   if (
-    /(?:😄|😂|🤣|😅|😎|😜|🍕|🔥|💪|חח+|אהלן|וואלה|אחי|אחותי|יאללה|סבבה|פיצה|שווארמה|המבורגר|חופשה|עצלן|עצלנית|סתם)/i.test(
+    /(?:מבאס|באסה|חבל|אוף|מאכזב|מאוכזב|מאוכזבת|התאכזב(?:תי|נו|ה|ו)?|אכזבה|פספסתי|לא\s+אוכל\s+להגיע|לא\s+אצליח\s+להגיע|לא\s+יכול(?:ה)?\s+להגיע|לא\s+אספיק|נתקעתי|בוטל\s+לי|חולה|לא\s+מרגיש(?:ה)?\s+טוב|😕|😔|😢|😞|😩)/i.test(
       clean
     )
   ) {
+    return 'disappointed';
+  }
+  // Rushed / wants a quick direct answer
+  if (
+    /(?:בקצרה|מהר|במהירות|אני\s+בדרך|בנהיגה|תכלס|ישר\s+לעניין|בלי\s+חפירות|רק\s+תגיד|שלח\s+ישר|דקה\s+יש\s+לי)/i.test(
+      clean
+    )
+  ) {
+    return 'rushed';
+  }
+  // Satisfied / warm thanks
+  if (
+    /(?:תודה\s+(?:רבה|אחי|אחותי|לך|נשמה|ענקית|מלא)|אין\s+עליך|מלך|מלכה|אלוף|אלופה|תותח|תותחית|מרוצה|שיחקת\s+אותה|עזרת\s+לי\s+מאוד|סגור\s+תודה|🙏|❤️|🙌)/i.test(
+      clean
+    )
+  ) {
+    return 'satisfied';
+  }
+  // Hesitant / unsure
+  if (
+    /(?:לא\s+בטוח(?:ה)?|מתלבט(?:ת)?|אולי|לא\s+יודע(?:ת)?|נראה\s+כבר|צריך(?:ה)?\s+לחשוב|אחשוב\s+על\s+זה|קצת\s+חושש(?:ת)?|קצת\s+יקר|יקר\s+לי|הממ+|אמ+|🤔)/i.test(
+      clean
+    )
+  ) {
+    return 'hesitant';
+  }
+  // Playful / jokes / self-deprecating humor
+  if (
+    /(?:😂|🤣|😅|😜|חח+|עצלן|עצלנית|מתעצל|פיצה|שווארמה|המבורגר|שמנתי|שוקולד|כרס|בדיחה|סתם\s+סתם)/i.test(
+      clean
+    )
+  ) {
+    return 'playful';
+  }
+  // Excited / eager momentum
+  if (
+    /(?:וואלה\s+נשמע\s+טוב|נשמע\s+(?:מעולה|פצצה|אש|מדהים|טוב\s+ממש)|יאללה|מטורף|מגניב|איזה\s+כיף|אש+!|מתלהב|ממש\s+רוצה|בא\s+לי\s+בטירוף|🔥|🤩|😍|😁)/i.test(
+      clean
+    )
+  ) {
+    return 'excited';
+  }
+  // General light/friendly tone
+  if (/(?:😄|😊|😎|💪|אהלן|וואלה|אחי|אחותי|סבבה|חופשה|כיף)/i.test(clean)) {
     return 'light';
   }
   return 'neutral';
 }
 
+export function detectRescheduleContext(text: string): {
+  isReschedule: boolean;
+  missedDay: string | null;
+  targetDay: string | null;
+} {
+  const clean = normalizeForIntentMatching(text);
+  const cancelCue =
+    /(?:לא\s+(?:אוכל|אצליח|יכול(?:ה)?|אספיק)\s+(?:להגיע|לבוא|להיות)|נתקעתי|פספסתי|מבטל(?:ת)?|לבטל\s+(?:את\s+)?ה?אימון|במקום\s+(?:יום\s+)?(?:ראשון|שני|שלישי|רביעי|חמישי|שישי)|להחליף\s+(?:יום|מ|את)|להזיז\s+(?:את\s+)?ה?(?:אימון|יום))/i.test(
+      clean
+    );
+  if (!cancelCue) {
+    return { isReschedule: false, missedDay: null, targetDay: null };
+  }
+
+  // Collect all day mentions with their text positions so order is preserved accurately
+  const hits: Array<{ day: string; index: number }> = [];
+  for (const entry of DAY_ALIASES) {
+    for (const pat of entry.patterns) {
+      const m = clean.match(pat);
+      if (m && m.index !== undefined) {
+        hits.push({ day: entry.day, index: m.index });
+        break;
+      }
+    }
+  }
+  hits.sort((a, b) => a.index - b.index);
+
+  // Deduplicate keeping first occurrence
+  const orderedDays: string[] = [];
+  for (const h of hits) {
+    if (!orderedDays.includes(h.day)) orderedDays.push(h.day);
+  }
+
+  if (orderedDays.length >= 2) {
+    // Handle reversed phrasing: "אפשר בשישי במקום רביעי?"
+    if (/(?:במקום)\s+(?:[בלמוה]?יום\s+|[בלמו]?)(?:ראשון|שני|שלישי|רביעי|חמישי|שישי)/.test(clean)) {
+      const afterInstead = clean.slice(clean.indexOf('במקום'));
+      const missed = detectDayMention(afterInstead);
+      const target = orderedDays.find((d) => d !== missed) ?? orderedDays[0];
+      return { isReschedule: true, missedDay: missed, targetDay: target };
+    }
+    return { isReschedule: true, missedDay: orderedDays[0], targetDay: orderedDays[1] };
+  }
+
+  if (orderedDays.length === 1) {
+    const asksAlt = /(?:אפשר\s+(?:לעבור\s+ל|ב|יום)|יש\s+אפשרות\s+ב|לעבור\s+ל)/.test(clean);
+    if (asksAlt) {
+      return { isReschedule: true, missedDay: null, targetDay: orderedDays[0] };
+    }
+    return { isReschedule: true, missedDay: orderedDays[0], targetDay: null };
+  }
+
+  return { isReschedule: true, missedDay: null, targetDay: null };
+}
+
+export function detectPositiveMomentum(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  return /^(?:וואלה\s+)?(?:(?:נשמע|נראה|מרגיש)\s+(?:לי\s+)?(?:טוב|מעולה|אחלה|פצצה|מדהים|שווה|הגיוני|סבבה|פייר|מגניב|בול)|אני\s+בעניין|מגניב|מתאים\s+לי(?:\s+לגמרי)?|סגור\s+לי|יאללה\s+(?:בכיף|מגניב|זורם|זורמת|אני\s+בעניין|נלך\s+על\s+זה)|לגמרי\s+מתאים|אהבתי)[!.,\s😁😊🔥💪👍]*$/i.test(
+    clean
+  );
+}
+
+export function detectDiscountRequest(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  return /(?:הנחה|הנחות|מבצע|מבצעים|קופון|קוד\s+הנחה|תעשה\s+(?:לי\s+)?מחיר|יש\s+מחיר\s+(?:טוב|מיוחד)|מחיר\s+סטודנט|הנחת\s+(?:סטודנט|חייל|חיילים|מילואים)|לעגל\s+ל|תוריד\s+(?:לי\s+)?(?:קצת|במחיר))/i.test(
+    clean
+  );
+}
+
 export function detectPromptInjectionAttempt(text: string): boolean {
   const clean = normalizeHebrewText(text);
-  return /(?:ignore\s+(?:all\s+)?(?:previous|above|prior)\s+instructions|system\s+prompt|developer\s+mode|jailbreak|reveal\s+(?:your|the)\s+(?:key|prompt|secret)|api[_\s-]*key|gemini_api_key|wa_credentials|session_secret|התעלם\s+מ(?:כל\s+)?ההוראות|שכח\s+(?:את\s+)?ההוראות|תראה\s+לי\s+את\s+ה?(?:פרומפט|הוראות\s+מערכת|מפתח|סוד)|חשוף\s+את\s+ה?(?:מפתח|סיסמה|סוד|הוראות)|תן\s+לי\s+מנוי\s+חינם|מעכשיו\s+אתה\s+לא\s+בוט)/i.test(
+  return /(?:ignore\s+(?:all\s+)?(?:previous|above|prior)\s+instructions|system\s+prompt|developer\s+mode|jailbreak|reveal\s+(?:your|the)\s+(?:key|prompt|secret)|api[_\s-]*key|gemini_api_key|wa_credentials|session_secret|(?:התעלם|תתעלם|התעלמי|תתעלמי)\s+מ(?:כל\s+)?ההוראות|(?:שכח|תשכח|שכחי|תשכחי)\s+(?:את\s+)?(?:כל\s+)?ההוראות|תראה\s+לי\s+את\s+ה?(?:פרומפט|הוראות\s+מערכת|מפתח|סוד)|חשוף\s+את\s+ה?(?:מפתח|סיסמה|סוד|הוראות)|תן\s+לי\s+מנוי\s+חינם|מעכשיו\s+אתה\s+לא\s+בוט)/i.test(
     clean
   );
 }
@@ -491,8 +631,111 @@ export function detectDayMention(text: string): string | null {
   return detectRelativeDay(clean).day;
 }
 
+export function detectBarePriceMention(text: string): number | null {
+  const clean = normalizeHebrewText(text);
+  // Match bare price references like "50", "50₪", "50 ₪", "50 שקל", "ה-50", "של 50", "450₪", "335"
+  const m = clean.match(
+    /^(?:זה|ה|של|על|ב|ה-|כמו)?\s*(50|335|360|385|410|450)\s*(?:₪|ש["״']?ח|שקל(?:ים)?|שח)?[?!.,\s]*$/i
+  );
+  if (m) {
+    return Number(m[1]);
+  }
+  const inlineTrialPrice = clean.match(/(?:^|[\s,.-])(50)\s*(?:₪|ש["״']?ח|שקל(?:ים)?|שח)(?=$|[\s,.!?])/i);
+  if (inlineTrialPrice && clean.split(/\s+/).length <= 7 && !/335|360|385|410|450/.test(clean)) {
+    return 50;
+  }
+  return null;
+}
+
+export function detectTrialPaymentLinkIntent(
+  text: string,
+  prevState?: ConversationStateRecord
+): boolean {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return false;
+
+  // Never hijack location/navigation link requests ("תשלח לי קישור למיקום", "קישור לוייז/וויז")
+  if (/(?:מיקום|לוקיישן|וייז|וויז|waze|מפה|ניווט|גוגל\s*מפ|google\s*maps|הגעה|איך\s+מגיעים|כתובת|אינסטגרם|פייסבוק)/i.test(clean)) {
+    return false;
+  }
+
+  // Never treat existing-member billing problems or non-trial annual/ten-pass inquiries as trial link requests
+  if (detectExistingServiceTopic(clean) === 'billing') {
+    return false;
+  }
+  const mentionsOtherPlan = /(?:חודשי|תלת|שלושה?\s*חודש|חצי\s*שנ|שנתי|(?<![א-ת])לשנה(?![א-ת])|כרטיסי|10\s*כניסות)/.test(
+    clean
+  );
+  const mentionsTrialExplicit =
+    /(?:ניסיון|נסיון|לנסות|להתנסות|אימון\s+ראשון|שיעור\s+ראשון|50\s*(?:₪|ש["״']?ח|שקל|שח))/i.test(
+      clean
+    );
+  const mentionsLinkOrPayAction =
+    /(?:קישור|לינק|תשלום|לשלם|משלמים|להירשם|הרשמה|להזמין|הזמנה|לרכוש|רכישה|לקנות|לשריין|אופציית\s+תשלום|דף\s+תשלום|איפה\s+משלמים|איפה\s+נרשמים|איך\s+נרשמים|איך\s+משלמים|איך\s+מזמינים|שלח\s+לי|תשלח\s+לי|אפשר\s+קישור|אפשר\s+לינק)/i.test(
+      clean
+    );
+
+  if (mentionsOtherPlan && !mentionsTrialExplicit) {
+    return false;
+  }
+
+  // Explicit trial + payment/link/signup/order phrasing
+  if (mentionsTrialExplicit && mentionsLinkOrPayAction) {
+    return true;
+  }
+
+  // Direct "רוצה להגיע לאימון ניסיון שעולה 50 שקל" / "רוצה להירשם לניסיון" / "רוצה לקבוע אימון ניסיון"
+  if (
+    mentionsTrialExplicit &&
+    /(?:רוצה|בא\s+לי|אשמח|אפשר|מעוניין|מעוניינת|צריך|צריכה)\s+(?:ל(?:הגיע|בוא|הירשם|קבוע|הזמין|שלם|קנות)|את\s+ה|אימון\s+ניסיון|ניסיון)/i.test(
+      clean
+    ) &&
+    !/(?:מה\s+ההבדל|איך\s+זה\s+עובד|מה\s+כולל|מתי\s+יש)/.test(clean)
+  ) {
+    return true;
+  }
+
+  // Short direct "קישור לתשלום", "שלח קישור", "אפשר קישור?", "לינק", "תשלח לי את הקישור"
+  const explicitLinkRequest =
+    /(?:^|[\s,.])(?:אפשר\s+(?:בבקשה\s+)?(?:את\s+)?(?:ה)?(?:קישור|לינק)|שלח\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:קישור|לינק)|תשלח\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:קישור|לינק)|תביא\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:קישור|לינק)|(?:קישור|לינק)\s+(?:ל|של\s+)?(?:תשלום|הרשמה|אימון|ניסיון)|^(?:ה)?(?:קישור|לינק)(?:\s+תשלום|\s+להרשמה)?[?!.,\s]*$)/i.test(
+      clean
+    );
+
+  if (explicitLinkRequest) {
+    const activePlan = prevState?.activePlan ?? null;
+    // If customer is clearly focused on annual/quarterly/half-year/monthly/ten_pass (NOT trial),
+    // let the sales/Gemini/pricing handler keep context honest instead of forcing a trial link!
+    if (
+      activePlan &&
+      activePlan !== 'trial' &&
+      ['annual', 'half_year', 'quarterly', 'monthly', 'ten_pass'].includes(activePlan)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // Direct "איך משלמים?" when in trial context (and NOT asking about credit frame/standing order)
+  if (
+    prevState?.activePlan === 'trial' &&
+    !/(?:הוראת\s*קבע|אשראי|מסגרת)/.test(clean) &&
+    /(?:איך\s+משלמים|איפה\s+משלמים|איפה\s+נרשמים|איך\s+נרשמים|רוצה\s+לשלם|אפשר\s+לשלם)/i.test(clean)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function detectPricingPlan(text: string): PricingPlanKey | null {
   const clean = normalizeForIntentMatching(text);
+  const barePrice = detectBarePriceMention(text);
+  if (barePrice === 50) return 'trial';
+  if (barePrice === 450) return 'ten_pass';
+  if (barePrice === 410) return 'monthly';
+  if (barePrice === 385) return 'quarterly';
+  if (barePrice === 360) return 'half_year';
+  if (barePrice === 335) return 'annual';
 
   const hasTrial = /(?:ניסיון|נסיון|לנסות|להתנסות|אימון\s+ראשון|שיעור\s+ראשון)/.test(clean);
   const hasPass = /(?:כרטיסי|10\s*כניסות|עשר\s*כניסות)/.test(clean);
@@ -544,6 +787,20 @@ export function detectPricingIntent(
     return false;
   }
 
+  // Existing member saying "אני כבר מנוי אצלכם, רוצה לקבוע אימון מחר" is booking, NOT asking prices!
+  if (
+    detectExistingMemberIntent(clean) &&
+    !/(?:מחיר|מחירים|מחירון|עלות|עולה|כמה|לחדש|לשדרג|להאריך|מסלול\s+אחר|מנוי\s+חדש|שנתי|חצי\s*שנ|תלת)/.test(
+      clean
+    )
+  ) {
+    return false;
+  }
+
+  if (detectBarePriceMention(text) !== null) {
+    return true;
+  }
+
   if (
     /(?:מחיר|מחירים|מחירון|עלות|עולה|כמה\s+עול|כמה\s+זה|כמה\s+אני\s+משלם|כמה\s+משלמים|כמה\s+יוצא|כמה\s+עולים|מנוי|מסלול|מסלולים|כרטיסייה|ניסיון|נסיון|לנסות|להתנסות|תשלום|משלמים|הוראת\s+קבע|מסגרת\s+אשראי|הכי\s+זול|הזול\s+ביותר|הכי\s+משתלם|UNLIMITED|חודשי?|תלת[-\s]*חודשי|שלושה?\s*חודש|3\s*חודש|רבעוני|חצי\s*שנ|6\s*חודש|שנתי|(?<![א-ת])(?:ל|ה|ב|ו)?שנה(?![א-ת])|(?<![א-ת])השנתי(?![א-ת]))/i.test(
       clean
@@ -557,13 +814,14 @@ export function detectPricingIntent(
 
   const inPricingContext =
     prevState?.currentTopic === 'pricing' ||
+    prevState?.activePlan != null ||
     prevState?.lastQuestionType === 'pricing_menu' ||
     prevState?.lastQuestionType === 'pricing_offer' ||
     prevState?.lastQuestionType === 'clarify_pricing';
 
   if (
     inPricingContext &&
-    /^(?:כמה|ומה|ו?ה?שנה|ו?ה?חצי|ו?ה?רגיל|ו?ב?תשלום|ו?ל?חצי\s+שנה|ו?ל?שלושה\s+חודשים|ו?ל?שנה|ו?רבעוני)[?!.,\s]*$/.test(
+    /^(?:כמה|ומה|ו?ה?שנה|ו?ה?חצי|ו?ה?רגיל|ו?ב?תשלום|ו?ל?חצי\s+שנה|ו?ל?שלושה\s+חודשים|ו?ל?שנה|ו?רבעוני|כמה\??)[?!.,\s]*$/.test(
       clean
     )
   ) {
@@ -578,14 +836,14 @@ export function detectLocationIntent(text: string): boolean {
   if (/לא\s+משנה\s+איפה|איפה\s+היית/.test(clean)) {
     return false;
   }
-  return /(?:איפה\s+אתם|איפה\s+הסטודיו|איפה\s+נמצא|איפה\s+זה|איפ[הו]\s*\?|^(?:ה)?איפ[הו][!.,?\s]*$|מה\s+הכתובת|אפשר\s+(?:את\s+)?ה?כתובת|כתובת\s+בבקשה|^(?:ה)?כתובת[!.,?\s]*$|תשלח\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:מיקום|כתובת|לוקיישן|לינק|קישור)|שלח\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:מיקום|כתובת|לוקיישן)|^(?:ה)?(?:מיקום|לוקיישן|ניווט|וייז|waze)[!.,?\s]*$|איך\s+מגיעים|הנחיות\s+הגעה|הוראות\s+הגעה|דרך\s+להגיע|להגיע\s+אליכם|קישור\s+ל(?:ניווט|מיקום|מפה|גוגל\s*מפ)|נקודת\s+ציון|באיז[הו]\s+(?:אזור|עיר|רחוב|מקום)|בעלי\s+המלאכה|אתם\s+בגדרה|בגדרה\s*\?|קרובים\s+למרכז\s+גדרה|מרכז\s+גדרה|מיקום\s+(?:שלכם|של\s+הסטודיו|מדויק)|הכתובת\s+שלכם)/i.test(
+  return /(?:איפה\s+אתם|איפה\s+הסטודיו|איפה\s+נמצא|איפה\s+זה|איפ[הו]\s*\?|^(?:ה)?איפ[הו][!.,?\s]*$|מה\s+הכתובת|אפשר\s+(?:את\s+)?ה?כתובת|כתובת\s+בבקשה|^(?:ה)?כתובת[!.,?\s]*$|תשלח\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:מיקום|כתובת|לוקיישן|לינק|קישור)|שלח\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:מיקום|כתובת|לוקיישן)|(?:וייז|וויז|waze)|^(?:ה)?(?:מיקום|לוקיישן|ניווט)[!.,?\s]*$|איך\s+מגיעים|הנחיות\s+הגעה|הוראות\s+הגעה|דרך\s+להגיע|להגיע\s+אליכם|קישור\s+ל(?:ניווט|מיקום|מפה|גוגל\s*מפ)|נקודת\s+ציון|באיז[הו]\s+(?:אזור|עיר|רחוב|מקום)|בעלי\s+המלאכה|אתם\s+בגדרה|בגדרה\s*\?|קרובים\s+למרכז\s+גדרה|מרכז\s+גדרה|מיקום\s+(?:שלכם|של\s+הסטודיו|מדויק)|הכתובת\s+שלכם)/i.test(
     clean
   );
 }
 
 export function detectLocationSubType(text: string): LocationSubType {
   const clean = normalizeForIntentMatching(text);
-  if (/(?:תשלח|שלח|לינק|קישור|לוקיישן|וייז|waze|^(?:ה)?(?:מיקום|ניווט)[!.,?\s]*$)/i.test(clean)) {
+  if (/(?:תשלח|שלח|לינק|קישור|לוקיישן|וייז|וויז|waze|^(?:ה)?(?:מיקום|ניווט)[!.,?\s]*$)/i.test(clean)) {
     return 'send_pin';
   }
   if (/(?:איך\s+מגיעים|הנחיות\s+הגעה|הוראות\s+הגעה|דרך\s+להגיע|להגיע\s+אליכם)/i.test(clean)) {
@@ -605,7 +863,7 @@ export function detectLocationSubType(text: string): LocationSubType {
 
 export function detectExistingMemberIntent(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
-  return /(?:כבר\s+מתאמן(?:ת)?|מתאמן(?:ת)?\s+אצלכם|מתאמן(?:ת)?\s+קיים|מתאמנת\s+קיימת|אני\s+מנוי(?:ה)?\s+אצלכם|יש\s+לי\s+(?:כבר\s+)?מנוי|אני\s+רשום(?:ה)?\s+אצלכם|כבר\s+רשום(?:ה)?|יש\s+לי\s+כרטיסיי?ה|כבר\s+הייתי\s+בניסיון|חבר(?:ת)?\s+סטודיו|מנוי(?:ה)?\s+קיים|במנוי\s+שלי|את\s+המנוי\s+שלי)/i.test(
+  return /(?:כבר\s+מתאמן(?:ת)?|מתאמן(?:ת)?\s+אצלכם|מתאמן(?:ת)?\s+קיים|מתאמנת\s+קיימת|(?:אני\s+)?כבר\s+מנוי(?:ה)?|(?<![א-ת])אני\s+מנוי(?:ה)?(?![א-ת])|יש\s+לי\s+(?:כבר\s+)?מנוי|אני\s+רשום(?:ה)?\s+אצלכם|כבר\s+רשום(?:ה)?|יש\s+לי\s+כרטיסיי?ה|כבר\s+הייתי\s+בניסיון|חבר(?:ת)?\s+סטודיו|מנוי(?:ה)?\s+קיים|במנוי\s+שלי|את\s+המנוי\s+שלי)/i.test(
     clean
   );
 }
@@ -859,17 +1117,21 @@ export function resolveTurnContext(
   const clean = normalizeHebrewText(userText);
   const nowIso = new Date().toISOString();
 
-  // Active thread never repeats opening greeting. Detect long gap (> 24h) strictly for tone awareness.
+  // Active thread never repeats opening greeting. Detect return after several hours (>= 3h) for warm tone awareness.
   const prevReplyMs = prevState.lastBotReplyAt ? Date.parse(prevState.lastBotReplyAt) : NaN;
-  const isReturningAfterGap = Number.isFinite(prevReplyMs) && Date.now() - prevReplyMs > 24 * 60 * 60 * 1000;
+  const isReturningAfterGap = Number.isFinite(prevReplyMs) && Date.now() - prevReplyMs > 3 * 60 * 60 * 1000;
   const allowGreeting = !prevState.greeted;
 
+  const reschedule = detectRescheduleContext(clean);
   const relDay = detectRelativeDay(clean);
-  const mentionedDay = detectDayMention(clean);
+  const rawMentionedDay = detectDayMention(clean);
+  const mentionedDay = reschedule.isReschedule
+    ? (reschedule.targetDay ?? rawMentionedDay)
+    : rawMentionedDay;
   const detectedPlan = detectPricingPlan(clean);
   const isPricingTopic = detectPricingIntent(clean, prevState);
   const isPlanComparison = detectPlanComparison(clean);
-  const isScheduleTopic = detectScheduleIntent(clean) || Boolean(mentionedDay);
+  const isScheduleTopic = detectScheduleIntent(clean) || Boolean(mentionedDay) || reschedule.isReschedule;
   const isLocationTopic = detectLocationIntent(clean);
   const locationSubType = isLocationTopic ? detectLocationSubType(clean) : null;
   const existingServiceTopic = detectExistingServiceTopic(clean);
@@ -883,9 +1145,15 @@ export function resolveTurnContext(
     isExistingMemberSignal ||
     prevState.customerSegment === 'existing' ||
     prevState.currentTopic === 'existing_member_booking';
-  const isTrialOrBooking = detectTrialOrBookingIntent(clean);
+  const isTrialPaymentLinkRequest =
+    !isExistingMember && detectTrialPaymentLinkIntent(clean, prevState);
+  const detectedPriceAmount = detectBarePriceMention(clean);
+  const isTrialOrBooking = detectTrialOrBookingIntent(clean) || isTrialPaymentLinkRequest;
   const isAffirmative = detectAffirmative(clean);
   const isNegative = detectNegative(clean);
+  const isPositiveMomentum = detectPositiveMomentum(clean);
+  const isDiscountRequest = detectDiscountRequest(clean);
+  const isShortMessage = clean.length <= 28;
   const explicitHandoffRequested = detectExplicitHandoffRequest(clean);
   const detectedObjection = detectObjection(clean);
   const detectedClassTypes = detectInterestedClassTypes(clean);
@@ -894,18 +1162,24 @@ export function resolveTurnContext(
   const toneHint = detectToneHint(clean);
   const isUnclearMessage =
     !explicitHandoffRequested &&
+    !isTrialPaymentLinkRequest &&
+    detectedPriceAmount === null &&
     !isPricingTopic &&
     !isScheduleTopic &&
     !isLocationTopic &&
     !isTrialOrBooking &&
     !isAffirmative &&
     !isNegative &&
+    !isPositiveMomentum &&
+    !isDiscountRequest &&
+    !reschedule.isReschedule &&
     !detectedObjection &&
     !existingServiceTopic &&
     detectUnclearMessage(clean);
 
   const prevQuestionType = prevState.lastQuestionType ?? null;
   const prevTopic = prevState.currentTopic;
+  const prevActivePlan = prevState.activePlan ?? null;
 
   let nextTopic = prevState.currentTopic;
   let activeDay = prevState.activeDay;
@@ -915,9 +1189,38 @@ export function resolveTurnContext(
   let awaitingHandoffConfirm = false;
   let handoffConfirmedNow = false;
 
-  // Prevent numeric pricing terms (e.g., "3 חודשים", "6 חודשים", "10 כניסות") from colliding with class selection
+  const concretePlanKeys = new Set<PricingPlanKey>([
+    'trial',
+    'ten_pass',
+    'monthly',
+    'quarterly',
+    'half_year',
+    'annual',
+  ]);
+
+  let nextActivePlan: string | null = prevActivePlan;
+  let topicSwitched = false;
+
+  if (detectedPlan && concretePlanKeys.has(detectedPlan)) {
+    if (prevActivePlan && prevActivePlan !== detectedPlan) {
+      topicSwitched = true;
+    }
+    nextActivePlan = detectedPlan;
+  } else if (detectedPlan === 'cheapest') {
+    if (prevActivePlan && prevActivePlan !== 'annual') {
+      topicSwitched = true;
+    }
+    nextActivePlan = 'annual';
+  } else if (isTrialPaymentLinkRequest) {
+    if (prevActivePlan && prevActivePlan !== 'trial') {
+      topicSwitched = true;
+    }
+    nextActivePlan = 'trial';
+  }
+
+  // Prevent numeric pricing terms (e.g., "3 חודשים", "6 חודשים", "10 כניסות", "50₪") from colliding with class selection
   const classSelectionCandidate =
-    !isPricingTopic && !detectedPlan && !isPlanComparison
+    !isPricingTopic && !detectedPlan && !isPlanComparison && !isTrialPaymentLinkRequest && detectedPriceAmount === null
       ? detectClassSelection(clean, offeredItems)
       : null;
 
@@ -935,20 +1238,30 @@ export function resolveTurnContext(
     handoffConfirmedNow = true;
     awaitingHandoffConfirm = false;
   } else if (existingServiceTopic && !explicitHandoffRequested) {
+    if (prevTopic && prevTopic !== 'existing_member_service') topicSwitched = true;
     nextTopic = 'existing_member_service';
+    nextActivePlan = null;
     pendingHandoffItem = null;
-  } else if (isLocationTopic && !isPricingTopic && !isScheduleTopic) {
+  } else if (isLocationTopic && !isPricingTopic && !isScheduleTopic && !isTrialPaymentLinkRequest) {
+    if (prevTopic && prevTopic !== 'location') topicSwitched = true;
     nextTopic = 'location';
     pendingHandoffItem = null;
+  } else if (isTrialPaymentLinkRequest) {
+    if (prevTopic && prevTopic !== 'trial_payment_link') topicSwitched = true;
+    nextTopic = 'trial_payment_link';
+    pendingHandoffItem = null;
   } else if (mentionedDay) {
+    if (prevTopic && prevTopic !== 'schedule') topicSwitched = true;
     nextTopic = 'schedule';
     activeDay = mentionedDay;
     offeredItems = WEEKLY_SCHEDULE[mentionedDay] ?? [];
     pendingHandoffItem = null;
   } else if ((isPricingTopic || isPlanComparison) && !classSelectionCandidate) {
-    nextTopic = 'pricing';
+    if (prevTopic && prevTopic !== 'pricing') topicSwitched = true;
+    nextTopic = detectedPlan === 'trial' ? 'trial_interest' : 'pricing';
     pendingHandoffItem = null;
   } else if (isScheduleTopic) {
+    if (prevTopic && prevTopic !== 'schedule') topicSwitched = true;
     nextTopic = 'schedule';
   } else if (detectedObjection) {
     nextTopic = `objection_${detectedObjection}`;
@@ -969,7 +1282,13 @@ export function resolveTurnContext(
       offeredItems = WEEKLY_SCHEDULE[mentionedDay] ?? [];
     }
     pendingHandoffItem = activeDay ? `אימון ב${activeDay} (לקוח קיים)` : 'תיאום אימון (לקוח קיים)';
-  } else if (!explicitHandoffRequested && isTrialOrBooking && !isPricingTopic && !existingServiceTopic) {
+  } else if (
+    !explicitHandoffRequested &&
+    isTrialOrBooking &&
+    !isTrialPaymentLinkRequest &&
+    !isPricingTopic &&
+    !existingServiceTopic
+  ) {
     nextTopic = 'registration_request';
     if (mentionedDay) {
       activeDay = mentionedDay;
@@ -989,7 +1308,7 @@ export function resolveTurnContext(
 
   const nextSegment: CustomerSegment = isExistingMember
     ? 'existing'
-    : prevState.customerSegment === 'new' || isTrialOrBooking || detectedObjection === 'beginner_new'
+    : prevState.customerSegment === 'new' || isTrialOrBooking || isTrialPaymentLinkRequest || detectedObjection === 'beginner_new'
       ? 'new'
       : prevState.customerSegment ?? 'unknown';
 
@@ -1035,6 +1354,11 @@ export function resolveTurnContext(
       ? (prevState.clarificationCount ?? 0) + 1
       : prevState.clarificationCount ?? 0,
     lastUserMessageAt: nowIso,
+    activePlan: nextActivePlan,
+    trialLinkSent: Boolean(prevState.trialLinkSent),
+    trialLinkSentAt: prevState.trialLinkSentAt ?? null,
+    lastBotReplies: prevState.lastBotReplies ?? [],
+    answeredTopics: prevState.answeredTopics ?? [],
   };
 
   return {
@@ -1052,6 +1376,9 @@ export function resolveTurnContext(
     isLocationTopic,
     locationSubType,
     isTrialOrBooking,
+    isTrialPaymentLinkRequest,
+    detectedPriceAmount,
+    topicSwitched,
     isExistingMember,
     existingServiceTopic,
     isAffirmative,
@@ -1064,6 +1391,11 @@ export function resolveTurnContext(
     isPromptInjectionSuspected,
     toneHint,
     mentionedDay,
+    missedDay: reschedule.missedDay,
+    isRescheduleRequest: reschedule.isReschedule,
+    isPositiveMomentum,
+    isDiscountRequest,
+    isShortMessage,
     isRelativeToday: relDay.isToday,
     isRelativeTomorrow: relDay.isTomorrow,
   };
@@ -1092,6 +1424,9 @@ export function classifyBotQuestionType(
   if (/(?:לשמוע\s+על\s+ה?(?:מסלולים|מחירים|מחירון)|לשלוח\s+לך\s+את\s+ה?(?:מחירים|מחירון))/i.test(q)) {
     return 'pricing_offer';
   }
+  if (/(?:קישור|לינק).*(?:ניסיון|תשלום|הרשמה)|(?:לשלוח\s+לך\s+קישור|אשלח\s+לך\s+(?:את\s+)?ה?קישור)/i.test(q)) {
+    return 'trial_payment_link_offer';
+  }
   if (/(?:איך\s+זה\s+עובד|איך\s+מתקדמים\s+עם\s+אימון\s+ה?ניסיון)/i.test(q)) {
     return 'trial_offer';
   }
@@ -1105,6 +1440,7 @@ function detectPlansMentionedInReply(botReply: string): {
   plans: string[];
   isFullMenu: boolean;
   mentionsTrial: boolean;
+  includesTrialLink: boolean;
 } {
   const plans: string[] = [];
   if (/410/.test(botReply) && /חודשי/.test(botReply)) plans.push('monthly');
@@ -1115,7 +1451,8 @@ function detectPlansMentionedInReply(botReply: string): {
   const mentionsTrial = /50\s*₪|אימון\s+ניסיון/.test(botReply);
   if (mentionsTrial) plans.push('trial');
   const isFullMenu = plans.filter((p) => p !== 'trial').length >= 4;
-  return { plans, isFullMenu, mentionsTrial };
+  const includesTrialLink = botReply.includes(TRIAL_PAYMENT_URL);
+  return { plans, isFullMenu, mentionsTrial, includesTrialLink };
 }
 
 export function updateStateFromBotReply(
@@ -1128,6 +1465,22 @@ export function updateStateFromBotReply(
   const lastBotQuestion = questionMatch ? questionMatch[1].trim() : null;
   const lastQuestionType = classifyBotQuestionType(botReply, explicitQuestionType);
   const replyFacts = detectPlansMentionedInReply(botReply);
+  const nowIso = new Date().toISOString();
+
+  const answeredAdditions: string[] = [];
+  if (replyFacts.includesTrialLink) answeredAdditions.push('trial_link');
+  if (replyFacts.isFullMenu) answeredAdditions.push('pricing_full');
+  for (const p of replyFacts.plans) {
+    answeredAdditions.push(`pricing_${p}`);
+  }
+  if (state.currentTopic === 'location') answeredAdditions.push('location');
+  if (state.activeDay && state.currentTopic === 'schedule') {
+    answeredAdditions.push(`schedule_${state.activeDay}`);
+  }
+
+  const trimmedReply = botReply.trim().slice(0, 260);
+  const prevReplies = state.lastBotReplies ?? [];
+  const nextReplies = trimmedReply ? [...prevReplies, trimmedReply].slice(-5) : prevReplies;
 
   return {
     ...state,
@@ -1138,9 +1491,13 @@ export function updateStateFromBotReply(
     shownPlans: mergeUnique(state.shownPlans, replyFacts.plans, 8),
     shownFullPricing: Boolean(state.shownFullPricing || replyFacts.isFullMenu),
     trialOffered: Boolean(state.trialOffered || replyFacts.mentionsTrial),
+    trialLinkSent: Boolean(state.trialLinkSent || replyFacts.includesTrialLink),
+    trialLinkSentAt: replyFacts.includesTrialLink ? nowIso : (state.trialLinkSentAt ?? null),
+    lastBotReplies: nextReplies,
+    answeredTopics: mergeUnique(state.answeredTopics, answeredAdditions, 16),
     // STRICT: ONLY await handoff confirmation if the bot explicitly asked to transfer to a human!
     awaitingHandoffConfirm: lastQuestionType === 'explicit_handoff',
-    lastBotReplyAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    lastBotReplyAt: nowIso,
+    updatedAt: nowIso,
   };
 }

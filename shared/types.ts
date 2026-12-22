@@ -12,6 +12,7 @@ export type ConversationQuestionType =
   | 'pricing_offer'
   | 'clarify_pricing'
   | 'trial_offer'
+  | 'trial_payment_link_offer'
   | 'schedule_day'
   | 'class_confirm'
   | 'explicit_handoff'
@@ -114,6 +115,11 @@ export interface ConversationStateRecord {
   turnCount?: number;
   clarificationCount?: number;
   lastUserMessageAt?: string | null;
+  activePlan?: string | null;
+  trialLinkSent?: boolean;
+  trialLinkSentAt?: string | null;
+  lastBotReplies?: string[];
+  answeredTopics?: string[];
 }
 
 export interface BlockedNumberEntry {
@@ -358,6 +364,61 @@ export interface ArboxStatusSummary {
   isDataFresh: boolean;
   dataAgeSeconds: number | null;
   webhookNote: string;
+}
+
+export type ArboxPaymentStatus = 'pending' | 'succeeded' | 'failed' | 'refunded';
+
+export type ArboxBookingSyncStatus = 'none' | 'pending' | 'completed';
+
+export type ArboxPaymentProductType = 'trial' | 'membership' | 'ten_pass' | 'unknown';
+
+export type ArboxPaymentWaStatus =
+  | 'not_applicable'
+  | 'pending'
+  | 'sent'
+  | 'failed'
+  | 'needs_review';
+
+export interface ArboxPaymentRecord {
+  id: number;
+  externalEventId: string;
+  transactionId: string | null;
+  source: 'webhook' | 'polling';
+  paymentStatus: ArboxPaymentStatus;
+  bookingStatus: ArboxBookingSyncStatus;
+  productType: ArboxPaymentProductType;
+  productName: string | null;
+  amountNis: number | null;
+  currency: string;
+  customerPhoneRaw: string | null;
+  customerPhoneE164: string | null;
+  customerName: string | null;
+  conversationId: string | null;
+  paidAt: string | null;
+  confirmedAt: string | null;
+  waConfirmationStatus: ArboxPaymentWaStatus;
+  waMessageId: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ArboxPaymentSummary {
+  webhookConfigured: boolean;
+  pollingConfigured: boolean;
+  setupStatus: 'configured' | 'pending_setup';
+  setupNote: string;
+  counts: {
+    total: number;
+    succeeded: number;
+    pending: number;
+    failed: number;
+    confirmedWaSent: number;
+    needsReview: number;
+    waErrors: number;
+  };
+  recentPayments: ArboxPaymentRecord[];
+  lastPaymentAt: string | null;
 }
 
 export type CustomerStatus = 'active' | 'inactive' | 'trial' | 'vip' | 'paused';
@@ -626,7 +687,8 @@ export type ServerEvent =
   | { type: 'blocked_numbers_updated'; payload: BlockedNumberEntry[] }
   | { type: 'handoff_alerts_updated'; payload: HandoffAlertRecord[] }
   | { type: 'manager_alerts_updated'; payload: ManagerAlertQueueRecord[] }
-  | { type: 'arbox_status_updated'; payload: ArboxStatusSummary };
+  | { type: 'arbox_status_updated'; payload: ArboxStatusSummary }
+  | { type: 'arbox_payments_updated'; payload: ArboxPaymentSummary };
 
 export type ManagerAlertType =
   | 'new_customer'
