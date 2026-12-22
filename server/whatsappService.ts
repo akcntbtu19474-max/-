@@ -78,6 +78,7 @@ import {
   enforceBotOutputPolicy,
   generateTrainerBotReply,
   getGeminiHealthState,
+  sanitizeCustomerFacingReply,
   setGeminiPersistentFailureListener,
   transcribeVoiceMessage,
 } from './geminiService.ts';
@@ -135,7 +136,11 @@ const SERVER_INSTANCE_ID = crypto.randomUUID();
 function sanitizeLogText(raw: string): string {
   return raw
     .replace(/(?:AIza|sk-)[A-Za-z0-9_-]{12,}/g, '[REDACTED_KEY]')
-    .replace(/(?:token|secret|password|auth|cred|noiseKey|signedIdentityKey|advSecretKey)["']?\s*[:=]\s*["']?[^\s,"'}]+/gi, '$&'.split(/[:=]/)[0] + '=[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(
+      /(api[_-]?key|token|secret|password|auth|cred|noiseKey|signedIdentityKey|advSecretKey)["']?\s*[:=]\s*["']?[^\s,"'}]+/gi,
+      (match) => `${match.split(/[:=]/)[0]}=[REDACTED]`
+    )
     .slice(0, 320);
 }
 
@@ -3203,14 +3208,16 @@ export class WhatsAppManager {
     }
 
     // 1.5. Live Arbox occupancy, natural date/time queries, and explicit booking flow
-    // (Skip when the customer explicitly asks for the trial payment link so it sends immediately.)
-    const arboxMatch = resolved.isTrialPaymentLinkRequest
-      ? null
-      : await tryHandleArboxQuery({
+    // Strictly gated by centralized intent priority ranking — NEVER hijacks pain/injury,
+    // complaints, background time mentions, discounts, or trial payment link requests.
+    const arboxMatch = resolved.allowArboxLookup
+      ? await tryHandleArboxQuery({
           conversationId: batch.conversationId,
           customerPhone: batch.phone,
           userText: combinedText,
-        });
+          resolved,
+        })
+      : null;
 
     if (arboxMatch) {
       const currentEpoch = this.conversationEpochs.get(batch.conversationId) ?? 0;
@@ -3223,8 +3230,8 @@ export class WhatsAppManager {
         return makeSkipped('cancelled_before_arbox_reply');
       }
 
-      // Arbox replies are deterministic server-formatted facts; avoid static-schedule overrides.
-      const reply = arboxMatch.reply.trim();
+      // Sanitize outbound Arbox replies so no internal technical error text can ever leak to customers.
+      const reply = sanitizeCustomerFacingReply(arboxMatch.reply);
       this.setBatchMessagesStatus(batch.items, 'send_pending');
       const sendStartMs = Date.now();
       const sent = await transport.sendText(batch.conversationId, reply);
@@ -3234,7 +3241,9 @@ export class WhatsAppManager {
       if (sentWaId) markWaMessageProcessed(sentWaId);
 
       const wT1 = Date.now();
-      saveConversationState(updateStateFromBotReply(resolved.nextState, reply, 'general'));
+      saveConversationState(
+        updateStateFromBotReply(resolved.nextState, reply, 'general', arboxMatch.intent)
+      );
       insertMessage({
         waMessageId: sentWaId,
         conversationId: batch.conversationId,
@@ -3400,9 +3409,10 @@ export class WhatsAppManager {
       }
       if (!getBotSettings().isActive) return makeSkipped('bot_disabled_during_generation');
 
+      const safeAiReply = sanitizeCustomerFacingReply(genResult.reply);
       this.setBatchMessagesStatus(batch.items, 'send_pending');
       const sendStartMs = Date.now();
-      const sent = await transport.sendText(batch.conversationId, genResult.reply);
+      const sent = await transport.sendText(batch.conversationId, safeAiReply);
       whatsappSendMs = Date.now() - sendStartMs;
 
       const sentWaId = sent?.key?.id || null;
@@ -3411,7 +3421,7 @@ export class WhatsAppManager {
       const wT1 = Date.now();
       const nextState = updateStateFromBotReply(
         resolved.nextState,
-        genResult.reply,
+        safeAiReply,
         genResult.questionType ?? null
       );
       saveConversationState(nextState);
@@ -3420,7 +3430,7 @@ export class WhatsAppManager {
         conversationId: batch.conversationId,
         direction: 'outbound',
         senderType: 'bot',
-        content: genResult.reply,
+        content: safeAiReply,
         processingStatus: 'sent',
       });
       this.setBatchMessagesStatus(batch.items, 'sent');

@@ -1,5 +1,11 @@
 import { addDaysToYmd, arboxService, formatIsraelDateYmd } from './arboxService.ts';
 import {
+  detectBackgroundClassMention,
+  detectBotErrorComplaint,
+  detectHealthPainContext,
+  type ResolvedTurnContext,
+} from './conversationState.ts';
+import {
   createArboxBookingRequest,
   findActiveArboxBooking,
   getLatestAwaitingArboxBooking,
@@ -298,6 +304,16 @@ export function parseArboxQuery(text: string, nowDate: Date = new Date()): Parse
   const { timeHm, timeOfDay } = parseHebrewTime(clean);
   const classKeyword = extractClassKeyword(clean);
 
+  // HARD PRIORITY GUARD: Never hijack pain/injury, complaints about previous replies,
+  // or purely personal background statements (e.g. "כואב לי הגב, רשומה ל-17:30") into an Arbox report.
+  if (
+    detectHealthPainContext(clean).level !== 'none' ||
+    detectBotErrorComplaint(clean) ||
+    detectBackgroundClassMention(clean)
+  ) {
+    return { intent: 'none', dateRange: null, timeHm: null, timeOfDay: null, classKeyword: null };
+  }
+
   // Least busy query
   if (/(?:הכי\s+פחות\s+עמוס|הכי\s+פנוי|הכי\s+רגוע|הכי\s+מעט\s+(?:אנשים|מתאמנים|רשומים|נרשמים))/.test(clean)) {
     return {
@@ -326,10 +342,16 @@ export function parseArboxQuery(text: string, nowDate: Date = new Date()): Parse
     return { intent: 'booking_intent', dateRange, timeHm, timeOfDay, classKeyword };
   }
 
-  // Direct query for a specific timed workout (e.g. "אימון 18:00", "פרטים על האימון של 18:00", "שיעור פילאטיס ב-18:00")
+  // Direct query for a specific timed workout (ONLY when genuinely asking about that class,
+  // e.g. "פרטים על האימון של 18:00", "אימון 18:00?", "שיעור פילאטיס ב-18:00?")
+  const isMetaWhyQuestion = /(?:^|\s)(?:למה|מדוע)\s+(?:שלחת|שולח|ענית|כתבת|הבאת)/.test(clean);
   const isDirectTimedClassQuery =
+    !isMetaWhyQuestion &&
     Boolean(timeHm) &&
-    /(?:אימון|שיעור|פילאטיס|יוגה|קרוספיט|כוח|פונקציונלי|HIIT)/i.test(clean);
+    /(?:אימון|שיעור|פילאטיס|יוגה|קרוספיט|כוח|פונקציונלי|HIIT)/i.test(clean) &&
+    /(?:\?|פרטים|מידע|מה\s+קורה|איזה|יש\s+אימון|פתוח|מתי|כמה|^\s*(?:אימון|שיעור|פילאטיס|יוגה|קרוספיט|כוח|פונקציונלי|HIIT)[^א-ת\d]{0,10}\d{1,2}:\d{2}\s*$)/i.test(
+      clean
+    );
   if (isDirectTimedClassQuery) {
     return { intent: 'occupancy', dateRange, timeHm, timeOfDay, classKeyword };
   }
@@ -349,9 +371,14 @@ function filterSessionsByTime(
   sessions: ArboxSessionRecord[],
   timeHm: string | null,
   timeOfDay: 'morning' | 'afternoon' | 'evening' | null,
-  classKeyword: string | null = null
-): ArboxSessionRecord[] {
+  classKeyword: string | null = null,
+  configuredLocationId: string | null = null
+): { items: ArboxSessionRecord[]; classKeywordUnmatched: boolean } {
   let result = sessions.filter((s) => s.sessionStatus !== 'cancelled');
+  if (configuredLocationId) {
+    const locNorm = configuredLocationId.trim();
+    result = result.filter((s) => !s.locationId || s.locationId.trim() === locNorm);
+  }
   if (timeHm) {
     result = result.filter((s) => s.startTime === timeHm);
   } else if (timeOfDay === 'morning') {
@@ -362,7 +389,8 @@ function filterSessionsByTime(
     result = result.filter((s) => s.startTime >= '17:00');
   }
 
-  if (classKeyword && result.length > 1) {
+  let classKeywordUnmatched = false;
+  if (classKeyword && result.length > 0) {
     const kwLower = classKeyword.toLowerCase();
     const narrowed = result.filter(
       (s) =>
@@ -371,10 +399,14 @@ function filterSessionsByTime(
     );
     if (narrowed.length > 0) {
       result = narrowed;
+    } else {
+      // Never silently substitute a different class type for an explicitly requested workout
+      classKeywordUnmatched = true;
+      result = [];
     }
   }
 
-  return result;
+  return { items: result, classKeywordUnmatched };
 }
 
 function formatFreshnessLine(options: {
@@ -383,13 +415,13 @@ function formatFreshnessLine(options: {
   updatedTimeLabel: string | null;
 }): string {
   if (options.isStale) {
-    return `⚠️ שים לב: לא ניתן היה לשלוף כרגע בזמן אמת מ-Arbox — הנתונים מעודכנים לשעה ${options.updatedTimeLabel ?? 'לא ידועה'} ואינם בהכרח עדכניים.`;
+    return `שים לב: לא הצלחתי לאמת את הנתון בזמן אמת כרגע — זה המידע האחרון שהתקבל בשעה ${options.updatedTimeLabel ?? 'לא ידועה'}, וייתכן שהוא השתנה.`;
   }
   if (options.isLiveFetch) {
-    return `🔄 עודכן בזמן אמת מ-Arbox${options.updatedTimeLabel ? ` בשעה ${options.updatedTimeLabel}` : ''}`;
+    return `מעודכן נכון לשעה ${options.updatedTimeLabel ?? 'עכשיו'}`;
   }
   if (options.updatedTimeLabel) {
-    return `עודכן מ-Arbox בשעה ${options.updatedTimeLabel}`;
+    return `נבדק לאחרונה בשעה ${options.updatedTimeLabel}`;
   }
   return '';
 }
@@ -416,11 +448,11 @@ function formatSessionCard(session: ArboxSessionRecord, includeHeader = true): s
   if (hasRegistered && hasCapacity) {
     lines.push(`👥 רשומים כרגע: ${session.registeredCount} מתוך ${session.maxCapacity}`);
   } else if (hasRegistered) {
-    lines.push(`👥 רשומים כרגע: ${session.registeredCount} (קיבולת מקסימלית אינה זמינה מ-Arbox)`);
+    lines.push(`👥 רשומים כרגע: ${session.registeredCount} (קיבולת מלאה לא מעודכנת כרגע)`);
   } else if (hasCapacity) {
-    lines.push(`👥 רשומים כרגע: לא זמין מ-Arbox (קיבולת מקסימלית: ${session.maxCapacity})`);
+    lines.push(`👥 רשומים כרגע: לא ניתן לאמת כרגע (קיבולת: ${session.maxCapacity})`);
   } else {
-    lines.push('👥 רשומים כרגע: לא זמין מ-Arbox');
+    lines.push('👥 רשומים כרגע: המידע לא זמין כרגע');
   }
 
   if (available !== null) {
@@ -430,7 +462,7 @@ function formatSessionCard(session: ArboxSessionRecord, includeHeader = true): s
       lines.push(`✅ מקומות פנויים: ${available}`);
     }
   } else {
-    lines.push('ℹ️ מקומות פנויים: לא זמין מ-Arbox');
+    lines.push('ℹ️ מקומות פנויים: לא ניתן לאמת כרגע');
   }
 
   if (session.waitlistCount !== null && session.waitlistCount > 0) {
@@ -500,21 +532,27 @@ export async function tryHandleArboxQuery(params: {
   conversationId: string;
   customerPhone: string;
   userText: string;
+  resolved?: ResolvedTurnContext;
   nowDate?: Date;
 }): Promise<{ reply: string; intent: string; source: 'arbox' } | null> {
   const clean = params.userText.trim();
   const nowDate = params.nowDate ?? new Date();
 
+  // Respect centralized intent ranking — NEVER hijack pain, injury, complaints, or background mentions
+  if (params.resolved && !params.resolved.allowArboxLookup) {
+    return null;
+  }
+
   // Check if customer is explicitly confirming or cancelling a pending Arbox booking request
   const awaiting = getLatestAwaitingArboxBooking(params.conversationId);
-  if (awaiting) {
+  if (awaiting && (!params.resolved || params.resolved.healthPainLevel === 'none')) {
     const isConfirm = /^(?:כן+|מאשר|מאשרת|אשמח|בטח|סגור|תרשום|תרשמי|אוקיי|ok)[!.\s😊👍]*$/i.test(clean);
     const isCancel = /^(?:לא+|בטל|לבטל|לא\s+תודה|עזוב|לא\s+צריך)[!.\s😊]*$/i.test(clean);
 
     if (isCancel) {
       updateArboxBookingStatus({ id: awaiting.id, status: 'cancelled' });
       return {
-        reply: 'אין בעיה, ביטלתי את הבקשה ולא בוצעה הרשמה 😊',
+        reply: 'אין בעיה, ביטלתי את הבקשה ולא בוצעה הרשמה.',
         intent: 'arbox_booking_cancelled',
         source: 'arbox',
       };
@@ -534,8 +572,8 @@ export async function tryHandleArboxQuery(params: {
       if (result.ok) {
         return {
           reply: result.duplicate
-            ? `כבר רשמתי את ההרשמה שלך לאימון ${awaiting.sessionName} בתאריך ${awaiting.sessionDate} בשעה ${awaiting.sessionTime} 😊`
-            : `מעולה! ההרשמה שלך לאימון ${awaiting.sessionName} ב-${awaiting.sessionDate} בשעה ${awaiting.sessionTime} אושרה מול Arbox 😊`,
+            ? `אתה כבר רשום לאימון ${awaiting.sessionName} בתאריך ${awaiting.sessionDate} בשעה ${awaiting.sessionTime} 😊`
+            : `מעולה! ההרשמה שלך לאימון ${awaiting.sessionName} ב-${awaiting.sessionDate} בשעה ${awaiting.sessionTime} אושרה 😊`,
           intent: 'arbox_booking_confirmed',
           source: 'arbox',
         };
@@ -544,14 +582,15 @@ export async function tryHandleArboxQuery(params: {
       if (result.reason === 'booking_disabled' || result.reason === 'missing_arbox_user') {
         return {
           reply:
-            'בדקתי זמינות ויש מקום, אך הרשמה ישירה דרך הבוט מול Arbox אינה מופעלת או מחוברת לחשבון המתאמן שלך כרגע. אפשר להירשם ישירות דרך האפליקציה/הצוות של No Limits Fitness Club, או לכתוב לי "נציג" ואעביר אותך לצוות 😊',
+            'בדקתי את השיעור ויש מקום, אבל כרגע אי אפשר להשלים הרשמה ישירה מכאן. אפשר להירשם דרך האפליקציה או לכתוב לי "נציג" ואעביר את הבקשה לצוות.',
           intent: 'arbox_booking_manual_fallback',
           source: 'arbox',
         };
       }
 
       return {
-        reply: result.message,
+        reply:
+          'לא הצלחתי להשלים את ההרשמה כרגע. אפשר לנסות שוב עוד רגע או לכתוב לי "נציג" ונעזור לך.',
         intent: 'arbox_booking_failed',
         source: 'arbox',
       };
@@ -566,7 +605,6 @@ export async function tryHandleArboxQuery(params: {
   const status = arboxService.getStatusSummary();
 
   // For general schedule listing, ONLY hijack when Arbox is connected AND live schedule is enabled
-  // so the existing static studio schedule keeps working smoothly while pending_setup.
   if (
     parsed.intent === 'schedule_list' &&
     (!status.config.botLiveScheduleEnabled || status.connectionStatus === 'pending_setup')
@@ -582,11 +620,11 @@ export async function tryHandleArboxQuery(params: {
     return null;
   }
 
-  // Honest unavailable / pending_setup response for occupancy or least_busy questions
+  // Honest human reply when live occupancy isn't connected yet (no internal setup jargon)
   if (status.connectionStatus === 'pending_setup') {
     return {
       reply:
-        'כרגע איני יכול לבדוק את מספר הנרשמים או המקומות הפנויים בזמן אמת כי החיבור למערכת Arbox של הסטודיו עדיין ממתין להגדרה. כדי לקבל תפוסה עדכנית או לשריין מקום, כתוב לי "נציג" ואעביר אותך לצוות 😊',
+        'כרגע אני לא יכול לבדוק את מספר הנרשמים והמקומות הפנויים בזמן אמת מכאן. רוצה שאבדוק מול צוות הסטודיו? פשוט כתוב לי "נציג".',
       intent: 'arbox_pending_setup',
       source: 'arbox',
     };
@@ -599,7 +637,7 @@ export async function tryHandleArboxQuery(params: {
   // Ask a focused clarifying question if occupancy/booking query lacks both date and time
   if ((parsed.intent === 'occupancy' || parsed.intent === 'booking_intent') && !parsed.dateRange && !parsed.timeHm) {
     return {
-      reply: 'בשמחה אבדוק לך! לאיזה יום ובאיזו שעה תרצה שאבדוק זמינות?',
+      reply: 'בשמחה אבדוק לך! לאיזה יום ובאיזו שעה?',
       intent: 'arbox_clarify_date',
       source: 'arbox',
     };
@@ -623,7 +661,7 @@ export async function tryHandleArboxQuery(params: {
   if (fetched.freshness === 'unavailable') {
     return {
       reply:
-        'כרגע לא ניתן לשלוף נתוני הרשמה עדכניים מ-Arbox. נסה שוב בעוד כמה דקות או כתוב "נציג" והצוות שלנו יעזור לך 😊',
+        'לא מצליח לאמת כרגע את נתוני ההרשמה לשיעור. אפשר לנסות שוב בעוד כמה דקות או לכתוב לי "נציג" ואעביר לצוות.',
       intent: 'arbox_unavailable',
       source: 'arbox',
     };
@@ -635,11 +673,12 @@ export async function tryHandleArboxQuery(params: {
     ? formatIsraelTimeHm(fetched.status.lastSyncAt)
     : null;
 
-  const filtered = filterSessionsByTime(
+  const { items: filtered, classKeywordUnmatched } = filterSessionsByTime(
     fetched.sessions,
     parsed.timeHm,
     parsed.timeOfDay,
-    parsed.classKeyword
+    parsed.classKeyword,
+    status.config.locationId
   );
 
   // Least busy session of the week/range
@@ -648,7 +687,7 @@ export async function tryHandleArboxQuery(params: {
     if (withCounts.length === 0) {
       return {
         reply:
-          'לא התקבלו כרגע נתוני נרשמים מלאים מ-Arbox לטווח המבוקש, ולכן איני יכול לקבוע איזה אימון הכי פחות עמוס.',
+          'לא הצלחתי לקבל כרגע נתוני הרשמה מלאים לטווח הזה, אז אני לא רוצה לנחש איזה אימון הכי פנוי.',
         intent: 'arbox_least_busy_no_data',
         source: 'arbox',
       };
@@ -666,9 +705,10 @@ export async function tryHandleArboxQuery(params: {
 
   if (filtered.length === 0) {
     const timeNote = parsed.timeHm ? ` בשעה ${parsed.timeHm}` : '';
+    const classNote = classKeywordUnmatched && parsed.classKeyword ? ` מסוג ${parsed.classKeyword}` : '';
     const freshnessLine = formatFreshnessLine({ isStale, isLiveFetch, updatedTimeLabel });
     return {
-      reply: `לא נמצאו אימונים ב-Arbox עבור ${range.label}${timeNote}.${freshnessLine ? `\n${freshnessLine}` : ''}`,
+      reply: `לא מצאתי אימון${classNote} ב${range.label}${timeNote}.${freshnessLine ? `\n${freshnessLine}` : ''}`,
       intent: 'arbox_no_sessions',
       source: 'arbox',
     };

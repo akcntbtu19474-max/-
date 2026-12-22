@@ -344,12 +344,17 @@ function buildCompactSystemInstruction(params: {
     '- לעולם אל תאמר שהתשלום התקבל או שהמנוי נקלט לפני אישור אמיתי מ-Arbox.',
     '- לקוח חדש (ברירת מחדל): אל תמציא קישורים אחרים או מבצעים.',
     '- לקוח קיים: אל תציע אימון ניסיון ואל תנסה למכור מנוי חדש בשאלת שירות. אם אין לך מידע על הקפאה/ביטול/חיוב, אמור זאת בכנות והצע העברה לנציג אנושי.',
+    '- אם הלקוח מדווח על כאב, פציעה, בעיה רפואית או אי נוחות גופנית: התייחס קודם לבריאות ולתחושתו באמפתיה אמיתית! אל תציג דוח טכני על השיעור, אל תאבחן, אל תמליץ להתאמן דרך כאב ואל תבטיח שפעילות מסוימת בטוחה. הצע לנוח/לבדוק מול רופא או פיזיותרפיסט לפי הצורך, ובסימני אזהרה (כאב בחזה, קוצר נשימה, סחרחורת, נימול/הקרנה) המלץ לפנות לבדיקה רפואית דחופה.',
+    '- אם הלקוח מתלונן על תשובה קודמת שלא ענתה לעניין: התנצל בכנות ובקצרה, אל תתווכח ואל תצדיק את עצמך, וחזור מיד למה שחשוב ללקוח.',
+    '- חשיפת תקלות פנימיות אסורה: לעולם אל תכתוב ללקוח "Arbox", "Fetch Failed", "API Error", "Timeout", "שגיאת שרת", "SQLite", "Debug" או הודעות סנכרון טכניות.',
+    '- דיוק מחירים והבחנה ברורה: מנוי חודשי 410 ₪, תלת-חודשי 385 ₪/חודש, חצי-שנתי 360 ₪/חודש, שנתי 335 ₪/חודש (מחירים חודשיים בהוראת קבע מתחדשת לתקופת ההתחייבות), כרטיסיית 10 כניסות 450 ₪ (תוקף 3 חודשים), אימון ניסיון 50 ₪.',
+    '- אל תבטיח מקום פנוי ואל תשלח שוב את אותו קישור תשלום שכבר נשלח אלא אם הלקוח ביקש לשלוח שוב במפורש.',
     '- איסור העברת נציג כוזבת: לעולם אל תאמר "העברתי", "מעביר אותך", "בדקתי מול הצוות", "הצוות קיבל" או "הצוות יחזור אליך תוך X דקות". אם לא בוצעה העברה אמיתית, שאל לכל היותר: "תרצה שאעביר אותך לנציג אנושי?".',
     '- איסור מוחלט: לעולם אל תכתוב "פשוט תגיע", "אימון ניסיון חינם", הנחות/מבצעים מומצאים, או שקבעת/שריינת מקום ("קבענו לך", "רשמתי אותך", "יש מקום פנוי").',
-    '- כשחסרה עובדה (חניה, מקלחות, לוקרים, מזגן, מדיניות ביטול/הקפאה, הנחות סטודנט/חייל/מילואים, שעות פתיחה כלליות, ייעוץ רפואי): אמור בכנות שאין לך את המידע המדויק כרגע והצע להעביר לנציג אנושי.',
+    '- כשחסרה עובדה (חניה, מקלחות, לוקרים, מזגן, מדיניות ביטול/הקפאה, הנחות סטודנט/חייל/מילואים, שעות פתיחה כלליות): אמור בכנות שאין לך את המידע המדויק כרגע והצע להעביר לנציג אנושי.',
     resolvedItemNote,
     rescheduleNote,
-    `זיכרון שיחה נוכחי: ${memoryParts}`,
+    `כוונה מדורגת מובילה: ${params.resolved.primaryIntent} | זיכרון שיחה נוכחי: ${memoryParts}`,
     params.focusedKnowledge,
   ]
     .filter(Boolean)
@@ -420,11 +425,44 @@ const FORBIDDEN_HALLUCINATED_PROMO_PATTERNS: RegExp[] = [
   /תוך\s+(?:כמה|חמש|5|10|15|רבע)\s*(?:דקות|שעה)/,
 ];
 
+const INTERNAL_TECHNICAL_LEAK_PATTERNS: RegExp[] = [
+  /fetch\s+failed/i,
+  /api\s+error/i,
+  /\btimeout\b/i,
+  /\beconnrefused\b/i,
+  /\benotfound\b/i,
+  /\bsqlite\b/i,
+  /\bdatabase\s+error\b/i,
+  /\bstack\s*trace\b/i,
+  /\bdebug\b/i,
+  /\bhttp\s*[45]\d{2}\b/i,
+  /שגיאת\s+שרת/,
+  /נתוני\s+סנכרון/,
+  /לא\s+זמין\s+מ-?\s*arbox/i,
+  /arbox_api_key/i,
+  /gemini_api_key/i,
+  /מפתח\s+api/i,
+  /\[redacted/i,
+];
+
+/**
+ * Guarantees NO internal error strings, stack traces, API errors, DB errors, or debug details
+ * ever reach a WhatsApp customer on any reply path (Arbox, fastReply, Gemini, or fallback).
+ */
+export function sanitizeCustomerFacingReply(rawReply: string): string {
+  const trimmed = rawReply.trim();
+  if (!trimmed) return '';
+  if (INTERNAL_TECHNICAL_LEAK_PATTERNS.some((re) => re.test(trimmed))) {
+    return 'לא הצלחתי לאמת את המידע הזה כרגע. אפשר לנסות שוב בעוד רגע או לכתוב לי "נציג" ואעביר לצוות שלנו.';
+  }
+  return trimmed;
+}
+
 export function enforceBotOutputPolicy(
   rawReply: string,
   resolved: ResolvedTurnContext
 ): string {
-  let reply = rawReply.trim();
+  let reply = sanitizeCustomerFacingReply(rawReply);
 
   reply = reply
     .replace(/מועדון\s+ה?כושר/g, 'הסטודיו')
@@ -554,6 +592,42 @@ export function buildSafeContextualFallback(
     return {
       reply:
         'אני כאן רק לעזור במידע על הסטודיו, האימונים והמסלולים של No Limits 🙂 במה אוכל לעזור לך?',
+      questionType: 'general',
+    };
+  }
+
+  if (resolved.healthPainLevel === 'red_flag') {
+    return {
+      reply:
+        'תודה שסיפרת — מה שאתה מתאר נשמע כמו סימן שחשוב לבדוק בהקדם מול גורם רפואי או מוקד רפואי. אני לא גורם רפואי ולא ממליץ להגיע לאימון במצב כזה. תרגיש טוב קודם כל, ואם תרצה שאעביר הודעה לצוות שלנו לגבי שיעור קיים, פשוט כתוב לי "נציג".',
+      questionType: 'explicit_handoff',
+    };
+  }
+
+  if (resolved.healthPainLevel === 'injury_or_medical' || resolved.healthPainLevel === 'mild_pain') {
+    const classNote = resolved.healthMentionedTime
+      ? ` לגבי האימון ב-${resolved.healthMentionedTime}, אם תרצה שאעביר לצוות בקשה לבדוק ביטול או דחייה — פשוט כתוב לי "נציג".`
+      : '';
+    return {
+      reply:
+        'מצטער לשמוע שלא מרגיש נוח 💙 הבריאות שלך קודמת להכול. אני לא גורם רפואי ולא יכול לאבחן או להבטיח שאימון מסוים בטוח, וגם לא ממליץ להתאמן דרך כאב — כדאי להקשיב לגוף ולהתייעץ עם רופא או פיזיותרפיסט אם זה ממשיך או מחמיר.' +
+        classNote,
+      questionType: 'general',
+    };
+  }
+
+  if (resolved.isBotErrorComplaint) {
+    return {
+      reply:
+        'צודק, סליחה על זה — לא עניתי כמו שצריך למה ששאלת. תגיד לי במילה או שתיים מה הכי חשוב לך שאענה עליו עכשיו, ואענה ישר לעניין.',
+      questionType: 'clarify_intent',
+    };
+  }
+
+  if (resolved.isOutOfScope) {
+    return {
+      reply:
+        'בנושא הזה אני פחות יכול לעזור 🙂 אני כאן לכל מה שקשור לסטודיו — אימונים, לוח שבועי, מחירים, אימון ניסיון או מיקום.',
       questionType: 'general',
     };
   }

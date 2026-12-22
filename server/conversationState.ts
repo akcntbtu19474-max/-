@@ -186,12 +186,34 @@ export type LocationSubType =
   | 'address_only'
   | 'where_general';
 
+export type HealthPainLevel = 'none' | 'mild_pain' | 'injury_or_medical' | 'red_flag';
+
+export type RankedIntentCategory =
+  | 'prompt_injection'
+  | 'explicit_handoff'
+  | 'safety_health'
+  | 'bot_error_apology'
+  | 'frustrated_complaint'
+  | 'trial_payment_link'
+  | 'discount_honest'
+  | 'existing_service'
+  | 'reschedule_empathy'
+  | 'objection_hesitation'
+  | 'arbox_live_query'
+  | 'pricing_query'
+  | 'schedule_query'
+  | 'location_query'
+  | 'small_talk'
+  | 'out_of_scope'
+  | 'general_ai';
+
 export interface ResolvedTurnContext {
   nextState: ConversationStateRecord;
   prevQuestionType: ConversationQuestionType | null;
   prevTopic: string;
   allowGreeting: boolean;
   isReturningAfterGap: boolean;
+  isStaleContextReset: boolean;
   resolvedClassItem: { day: string; time: string; name: string } | null;
   handoffConfirmedNow: boolean;
   explicitHandoffRequested: boolean;
@@ -202,6 +224,7 @@ export interface ResolvedTurnContext {
   locationSubType: LocationSubType | null;
   isTrialOrBooking: boolean;
   isTrialPaymentLinkRequest: boolean;
+  isExplicitLinkResend: boolean;
   detectedPriceAmount: number | null;
   topicSwitched: boolean;
   isExistingMember: boolean;
@@ -223,6 +246,14 @@ export interface ResolvedTurnContext {
   isShortMessage: boolean;
   isRelativeToday: boolean;
   isRelativeTomorrow: boolean;
+  healthPainLevel: HealthPainLevel;
+  healthMentionedTime: string | null;
+  isBotErrorComplaint: boolean;
+  isOutOfScope: boolean;
+  isBackgroundClassMention: boolean;
+  allowArboxLookup: boolean;
+  primaryIntent: RankedIntentCategory;
+  rankedIntents: RankedIntentCategory[];
 }
 
 const NAME_STOP_WORDS = new Set([
@@ -329,6 +360,195 @@ export function detectCustomerName(text: string): string | null {
   return null;
 }
 
+export function detectHealthPainContext(text: string): {
+  level: HealthPainLevel;
+  mentionedTime: string | null;
+} {
+  const clean = normalizeHebrewText(text);
+  const timeMatch = clean.match(/(?<!\d)(\d{1,2}:\d{2})(?!\d)/);
+  const mentionedTime = timeMatch ? timeMatch[1]! : null;
+
+  // Red-flag symptoms requiring prompt medical evaluation
+  if (
+    /(?:כאב(?:ים)?\s+בחזה|לחץ\s+בחזה|קוצר\s+נשימה|קושי\s+לנשום|סחרחורת|התעלפתי|עילפון|אובדן\s+הכרה|הקרנה\s+ל(?:רגל|יד|גב)|מקרין\s+ל(?:רגל|יד)|נימול|נרדמ[הות]\s+לי|חוסר\s+תחושה|כאב\s+חד\s+(?:מאוד|ומחמיר)|חום\s+גבוה|שיתוק|דימום)/i.test(
+      clean
+    )
+  ) {
+    return { level: 'red_flag', mentionedTime };
+  }
+
+  // Acute injury, post-surgery, pregnancy/postpartum, or diagnosed medical limitation
+  if (
+    /(?:פציעה|נפצעתי|נקע|שבר|קרע|פריצת\s+דיסק|בלט\s+דיסק|דלקת|ניתוח|אחרי\s+ניתוח|בהריון|הריון|אחרי\s+לידה|פיזיותרפיה|פיזיוטרפיה|אורתופד|אישור\s+רפואי|מגבלה\s+רפואית|בעיה\s+רפואית|בעיות\s+לב|לחץ\s+דם|תרופות|מחלה\s+כרונית)/i.test(
+      clean
+    )
+  ) {
+    return { level: 'injury_or_medical', mentionedTime };
+  }
+
+  // Everyday pain / physical discomfort (e.g. "כואב לי הגב", "נתפס לי הצוואר", "כאבי ברכיים")
+  if (
+    /(?:כואב(?:ת|ים|ות)?\s+(?:לי\s+)?|כאב(?:י|ים)?\s+(?:ב)?|תפוס\s+לי|נתפס\s+לי|תפוסה\s+לי|מציק\s+לי\s+(?:ב)?|רגישות\s+ב)(?:ה?גב|ה?ברך|ברכיים|ה?כתף|כתפיים|ה?צוואר|ה?קרסול|ה?שריר|ה?יד|ה?רגל|רגליים|ה?מפשעה|ה?ירך|ה?גוף|ה?בטן|ה?ראש|ה?מרפק|ה?מפרק)?|(?:כאב|כאבים)\s+(?:בגב|בברך|בברכיים|בכתף|בצוואר|ברגל|ביד|בקרסול|בירך|בשריר|בבטן|בראש)/i.test(
+      clean
+    )
+  ) {
+    if (/(?:כואב\s+לי\s+(?:ה?לב|בכיס|הכיס))/.test(clean) && !/(?:גב|ברך|כתף|צוואר|רגל|קרסול|שריר|פציעה)/.test(clean)) {
+      return { level: 'none', mentionedTime: null };
+    }
+    if (
+      /(?:כואב|כאבים|כאב|תפוס|נתפס|נתפסה|מציק|רגישות)/.test(clean) &&
+      /(?:גב|ברך|ברכיים|כתף|כתפיים|צוואר|קרסול|שריר|יד|רגל|רגליים|מפשעה|ירך|מרפק|מפרק|שורש\s+כף|כף\s+רגל|כף\s+יד|גוף|ראש|בטן|לי\s+הכול|הכל)/.test(
+        clean
+      )
+    ) {
+      return { level: 'mild_pain', mentionedTime };
+    }
+    if (/(?:כואב\s+לי\s+מאוד|כואב\s+לי|כאבים\s+חזקים)/.test(clean)) {
+      return { level: 'mild_pain', mentionedTime };
+    }
+  }
+
+  if (/(?:לא\s+מרגיש(?:ה)?\s+(?:טוב|במיטבי)|חולה|חולשה|מצוננ(?:ת)?|עם\s+חום)/.test(clean)) {
+    return { level: 'mild_pain', mentionedTime };
+  }
+
+  return { level: 'none', mentionedTime: null };
+}
+
+export function detectBotErrorComplaint(text: string): boolean {
+  const clean = normalizeHebrewText(text);
+  return /(?:לא\s+ענית(?:\s+לי)?\s+(?:על\s+)?מה\s+ששאלתי|זו\s+לא\s+התשובה|זה\s+לא\s+מה\s+ששאלתי|לא\s+קשור\s+למה\s+ששאלתי|ענית\s+לא\s+(?:קשור|לעניין)|אתה\s+לא\s+מבין\s+אותי|לא\s+הבנת\s+אותי|למה\s+(?:אתה\s+(?:שולח|נותן)|שלחת(?:\s+לי)?)(?:\s+את)?\s+(?:דוח|ה?אימון|ה?שיעור|זה|את\s+זה|לי)|שוב\s+אותה\s+תשובה|תענה\s+(?:כבר\s+)?על\s+מה\s+ששאלתי|טעית\s+בתשובה|התשובה\s+הקודמת\s+לא\s+עזרה)/i.test(
+    clean
+  );
+}
+
+export function detectOutOfScopeQuery(text: string): boolean {
+  const clean = normalizeHebrewText(text);
+  if (/(?:אימון|אימונים|סטודיו|מנוי|כרטיסייה|ניסיון|מחיר|לו"?ז|שעה|גדרה|מיקום|נציג|הקפאה|ביטול|תשלום|פילאטיס|כוח|קיקבוקס|טאבאטה|כאב|כואב|גב|ברך|פציעה)/.test(clean)) {
+    return false;
+  }
+  return /(?:מזג\s+ה?אוויר|תחזית|בחירות|פוליטיקה|ממשלה|בורסה|מניות|ביטקוין|קריפטו|מתכון\s+ל|עוגת\s+שוקולד|שיעורי\s+בית|תכתוב\s+לי\s+קוד|פייתון|ג'?אווה\s*סקריפט|כמה\s+זה\s+\d+\s*[+\-*/x×]\s*\d+|מי\s+ניצח\s+במשחק|תוצאת\s+משחק)/i.test(
+    clean
+  );
+}
+
+export function detectExplicitLinkResendRequest(text: string): boolean {
+  const clean = normalizeHebrewText(text);
+  return /(?:(?:שלח|תשלח|תשלחי)\s+(?:לי\s+)?(?:שוב|מחדש|עוד\s+פעם)\s+(?:את\s+)?(?:ה?קישור|ה?לינק)|(?:שלח|תשלח|תשלחי)\s+(?:לי\s+)?(?:את\s+)?(?:ה?קישור|ה?לינק)\s+(?:שוב|מחדש|עוד\s+פעם)|לא\s+קיבלתי\s+(?:את\s+)?(?:ה?קישור|ה?לינק)|איבדתי\s+(?:את\s+)?(?:ה?קישור|ה?לינק)|אפשר\s+(?:שוב|עוד\s+פעם)\s+(?:את\s+)?(?:ה?קישור|ה?לינק))/i.test(
+    clean
+  );
+}
+
+/**
+ * True when a message mentions a class or hour ONLY as personal background context
+ * (e.g. "אני רשומה לשעה 17:30", "מתלבטת אם להגיע לאימון של 18:00") rather than asking
+ * about occupancy, availability, schedule, or new booking.
+ */
+export function detectBackgroundClassMention(text: string): boolean {
+  const clean = normalizeHebrewText(text);
+  const hasExplicitArboxAsk =
+    /(?:כמה\s+(?:אנשים|מתאמנים|רשומים|נרשמים|נרשמו|פנוי|נשאר|נשארו|מקומות)|יש\s+מקום|נשאר\s+מקום|מלא\??|תפוסה|עמוס|רשימת\s+המתנה|הכי\s+פחות\s+עמוס|איזה\s+אימונים|מה\s+יש\s+ב|לו"?ז|מערכת\s+שעות|להירשם|להרשם|תרשום\s+אותי|תרשמי\s+אותי|לשריין|פרטים\s+על\s+האימון)/.test(
+      clean
+    );
+  if (hasExplicitArboxAsk) return false;
+
+  return /(?:אני\s+(?:רשום|רשומה|נרשמתי|מגיע|מגיעה|אמור|אמורה)|רשום\s+ל|רשומה\s+ל|נרשמתי\s+ל|יש\s+לי\s+(?:אימון|שיעור)|מתלבט(?:ת)?\s+אם\s+(?:להגיע|לבוא)|לא\s+בטוח(?:ה)?\s+אם\s+(?:להגיע|לבוא)|לא\s+יודע(?:ת)?\s+אם\s+(?:להגיע|לבוא)|אולי\s+אבטל|חושב(?:ת)?\s+לבטל|התכוונתי\s+להגיע)/.test(
+    clean
+  );
+}
+
+export function rankTurnIntent(signals: {
+  isPromptInjectionSuspected: boolean;
+  handoffConfirmedNow: boolean;
+  healthPainLevel: HealthPainLevel;
+  isBotErrorComplaint: boolean;
+  toneHint: ToneHint;
+  isTrialPaymentLinkRequest: boolean;
+  isDiscountRequest: boolean;
+  existingServiceTopic: ExistingServiceTopic | null;
+  isRescheduleRequest: boolean;
+  detectedObjection: ObjectionType | null;
+  isBackgroundClassMention: boolean;
+  isPricingTopic: boolean;
+  isPlanComparison: boolean;
+  isScheduleTopic: boolean;
+  isLocationTopic: boolean;
+  isOutOfScope: boolean;
+  hasExplicitArboxIntent: boolean;
+  isShortMessage: boolean;
+  isPositiveMomentum: boolean;
+}): {
+  primaryIntent: RankedIntentCategory;
+  rankedIntents: RankedIntentCategory[];
+  allowArboxLookup: boolean;
+} {
+  const ranked: RankedIntentCategory[] = [];
+  if (signals.isPromptInjectionSuspected) ranked.push('prompt_injection');
+  if (signals.handoffConfirmedNow) ranked.push('explicit_handoff');
+  if (signals.healthPainLevel !== 'none') ranked.push('safety_health');
+  if (signals.isBotErrorComplaint) ranked.push('bot_error_apology');
+  if (signals.toneHint === 'frustrated') ranked.push('frustrated_complaint');
+  if (signals.isTrialPaymentLinkRequest) ranked.push('trial_payment_link');
+  if (signals.isDiscountRequest) ranked.push('discount_honest');
+  if (signals.existingServiceTopic) ranked.push('existing_service');
+  if (signals.isRescheduleRequest) ranked.push('reschedule_empathy');
+  if (signals.detectedObjection) ranked.push('objection_hesitation');
+  if (signals.isLocationTopic) ranked.push('location_query');
+  if (
+    signals.hasExplicitArboxIntent &&
+    signals.healthPainLevel === 'none' &&
+    !signals.isBackgroundClassMention &&
+    !signals.isBotErrorComplaint &&
+    !signals.isPromptInjectionSuspected &&
+    !signals.isTrialPaymentLinkRequest &&
+    !signals.isDiscountRequest &&
+    !signals.existingServiceTopic &&
+    !signals.isRescheduleRequest &&
+    signals.toneHint !== 'frustrated'
+  ) {
+    ranked.push('arbox_live_query');
+  }
+  if (signals.isPricingTopic || signals.isPlanComparison) ranked.push('pricing_query');
+  if (signals.isScheduleTopic && !signals.isBackgroundClassMention && signals.healthPainLevel === 'none') {
+    ranked.push('schedule_query');
+  }
+  if (signals.isOutOfScope) ranked.push('out_of_scope');
+  if (signals.isPositiveMomentum || signals.toneHint === 'playful' || signals.toneHint === 'light' || signals.isShortMessage) {
+    ranked.push('small_talk');
+  }
+  if (ranked.length === 0) {
+    ranked.push('general_ai');
+  }
+
+  const primaryIntent = ranked[0]!;
+  const arboxBlockingPrimary = new Set<RankedIntentCategory>([
+    'prompt_injection',
+    'explicit_handoff',
+    'safety_health',
+    'bot_error_apology',
+    'frustrated_complaint',
+    'trial_payment_link',
+    'discount_honest',
+    'existing_service',
+    'reschedule_empathy',
+    'objection_hesitation',
+    'location_query',
+    'out_of_scope',
+  ]);
+  const allowArboxLookup =
+    !arboxBlockingPrimary.has(primaryIntent) &&
+    signals.healthPainLevel === 'none' &&
+    !signals.isBackgroundClassMention &&
+    !signals.isBotErrorComplaint &&
+    !signals.isPromptInjectionSuspected &&
+    !signals.isTrialPaymentLinkRequest &&
+    !signals.existingServiceTopic &&
+    !signals.isRescheduleRequest &&
+    signals.toneHint !== 'frustrated';
+
+  return { primaryIntent, rankedIntents: ranked, allowArboxLookup };
+}
+
 export function detectToneHint(text: string): ToneHint {
   const clean = normalizeHebrewText(text);
   // Highest priority: anger/frustration (never respond with jokes!)
@@ -339,9 +559,9 @@ export function detectToneHint(text: string): ToneHint {
   ) {
     return 'frustrated';
   }
-  // Serious medical/legal/policy inquiries
+  // Serious medical/legal/policy inquiries (including everyday pain so humor is suppressed!)
   if (
-    /(?:פציעה|כאב|ניתוח|רפואי|הריון|לידה|ביטול|לבטל|החזר|זיכוי|תשלום\s+לא\s+עבר|חשבונית|מדיניות|חוזה|התחייבות|תביעה|משפטי|דחוף\s+מאוד)/i.test(
+    /(?:פציעה|כאב|כואב|נתפס|תפוס\s+לי|קוצר\s+נשימה|סחרחורת|נימול|ניתוח|רפואי|הריון|לידה|ביטול|לבטל|החזר|זיכוי|תשלום\s+לא\s+עבר|חשבונית|מדיניות|חוזה|התחייבות|תביעה|משפטי|דחוף\s+מאוד)/i.test(
       clean
     )
   ) {
@@ -357,7 +577,7 @@ export function detectToneHint(text: string): ToneHint {
   }
   // Rushed / wants a quick direct answer
   if (
-    /(?:בקצרה|מהר|במהירות|אני\s+בדרך|בנהיגה|תכלס|ישר\s+לעניין|בלי\s+חפירות|רק\s+תגיד|שלח\s+ישר|דקה\s+יש\s+לי)/i.test(
+    /(?:בקצרה|קצר\s+ולעניין|מהר|במהירות|אני\s+בדרך|בנהיגה|תכלס|ישר\s+לעניין|בלי\s+חפירות|רק\s+תגיד|שלח\s+ישר|דקה\s+יש\s+לי)/i.test(
       clean
     )
   ) {
@@ -447,9 +667,14 @@ export function detectRescheduleContext(text: string): {
   }
 
   if (orderedDays.length === 1) {
-    const asksAlt = /(?:אפשר\s+(?:לעבור\s+ל|ב|יום)|יש\s+אפשרות\s+ב|לעבור\s+ל)/.test(clean);
+    const rel = detectRelativeDay(clean);
+    const asksAlt = /(?:אפשר\s+(?:לעבור\s+ל|ב|יום)|יש\s+אפשרות\s+ב|לעבור\s+ל|מה\s+יש\s+ב(?:יום\s+)?)/.test(clean);
     if (asksAlt) {
-      return { isReschedule: true, missedDay: null, targetDay: orderedDays[0] };
+      return {
+        isReschedule: true,
+        missedDay: rel ? rel.day : null,
+        targetDay: orderedDays[0],
+      };
     }
     return { isReschedule: true, missedDay: orderedDays[0], targetDay: null };
   }
@@ -497,7 +722,11 @@ export function detectExistingServiceTopic(text: string): ExistingServiceTopic |
   const clean = normalizeForIntentMatching(text);
   if (/(?:הקפאה|להקפיא|מקפיאים|להקפיא\s+מנוי)/i.test(clean)) return 'freeze';
   if (/(?:ביטול|לבטל|מבטלים|הפסקת\s+מנוי|להפסיק\s+מנוי|סיים\s+מנוי)/i.test(clean)) return 'cancel';
-  if (/(?:תשלום\s+לא\s+עבר|חיוב\s+כפול|בעיה\s+בתשלום|החזר|זיכוי|חשבונית|קבלה|להחליף\s+אשראי|לעדכן\s+אשראי|הוראת\s+קבע\s+נכשלה)/i.test(clean)) {
+  if (
+    /(?:תשלום\s+לא\s+עבר|חיוב\s+כפול|כפל\s+חיוב|חויבתי\s+(?:פעמיים|בטעות|יותר\s+מדי|עוד\s+פעם)|חייבו\s+אותי\s+(?:פעמיים|בטעות)|גבו\s+ממני\s+(?:פעמיים|בטעות)|בעיה\s+בתשלום|החזר|זיכוי|חשבונית|קבלה|להחליף\s+אשראי|לעדכן\s+אשראי|הוראת\s+קבע\s+נכשלה)/i.test(
+      clean
+    )
+  ) {
     return 'billing';
   }
   if (/(?:בעיה\s+בהרשמה|לא\s+מצליח(?:ה)?\s+להירשם|לא\s+מצליח(?:ה)?\s+להרשם|תקלה\s+באפליקציה|בעיה\s+באפליקציה|אפליקצי|קוד\s+כניסה|arbox|ארבוקס|לא\s+עובד\s+לי)/i.test(clean)) {
@@ -1117,22 +1346,39 @@ export function resolveTurnContext(
   const clean = normalizeHebrewText(userText);
   const nowIso = new Date().toISOString();
 
-  // Active thread never repeats opening greeting. Detect return after several hours (>= 3h) for warm tone awareness.
+  // Active thread never repeats opening greeting. Detect return after >= 3h, and expire stale short-term context after 24h.
   const prevReplyMs = prevState.lastBotReplyAt ? Date.parse(prevState.lastBotReplyAt) : NaN;
-  const isReturningAfterGap = Number.isFinite(prevReplyMs) && Date.now() - prevReplyMs > 3 * 60 * 60 * 1000;
+  const elapsedMs = Number.isFinite(prevReplyMs) ? Date.now() - prevReplyMs : 0;
+  const isReturningAfterGap = Number.isFinite(prevReplyMs) && elapsedMs > 3 * 60 * 60 * 1000;
+  const isStaleContextReset = Number.isFinite(prevReplyMs) && elapsedMs > 24 * 60 * 60 * 1000;
   const allowGreeting = !prevState.greeted;
 
-  const reschedule = detectRescheduleContext(clean);
+  const healthPain = detectHealthPainContext(clean);
+  const isBotErrorComplaint = detectBotErrorComplaint(clean);
+  const isOutOfScope = detectOutOfScopeQuery(clean);
+  const isBackgroundClassMention = detectBackgroundClassMention(clean);
+  const isExplicitLinkResend = detectExplicitLinkResendRequest(clean);
+
+  const reschedule = healthPain.level === 'none'
+    ? detectRescheduleContext(clean)
+    : { isReschedule: false, missedDay: null, targetDay: null };
   const relDay = detectRelativeDay(clean);
   const rawMentionedDay = detectDayMention(clean);
-  const mentionedDay = reschedule.isReschedule
-    ? (reschedule.targetDay ?? rawMentionedDay)
-    : rawMentionedDay;
-  const detectedPlan = detectPricingPlan(clean);
-  const isPricingTopic = detectPricingIntent(clean, prevState);
-  const isPlanComparison = detectPlanComparison(clean);
-  const isScheduleTopic = detectScheduleIntent(clean) || Boolean(mentionedDay) || reschedule.isReschedule;
-  const isLocationTopic = detectLocationIntent(clean);
+  const mentionedDay =
+    healthPain.level !== 'none' || isBotErrorComplaint || isBackgroundClassMention
+      ? null
+      : reschedule.isReschedule
+        ? (reschedule.targetDay ?? rawMentionedDay)
+        : rawMentionedDay;
+  const detectedPlan = healthPain.level !== 'none' ? null : detectPricingPlan(clean);
+  const isPricingTopic = healthPain.level === 'none' && !isBotErrorComplaint && detectPricingIntent(clean, prevState);
+  const isPlanComparison = healthPain.level === 'none' && !isBotErrorComplaint && detectPlanComparison(clean);
+  const isScheduleTopic =
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isBackgroundClassMention &&
+    (detectScheduleIntent(clean) || Boolean(mentionedDay) || reschedule.isReschedule);
+  const isLocationTopic = healthPain.level === 'none' && !isBotErrorComplaint && detectLocationIntent(clean);
   const locationSubType = isLocationTopic ? detectLocationSubType(clean) : null;
   const existingServiceTopic = detectExistingServiceTopic(clean);
   const isExistingMemberSignal =
@@ -1146,22 +1392,32 @@ export function resolveTurnContext(
     prevState.customerSegment === 'existing' ||
     prevState.currentTopic === 'existing_member_booking';
   const isTrialPaymentLinkRequest =
-    !isExistingMember && detectTrialPaymentLinkIntent(clean, prevState);
-  const detectedPriceAmount = detectBarePriceMention(clean);
-  const isTrialOrBooking = detectTrialOrBookingIntent(clean) || isTrialPaymentLinkRequest;
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isExistingMember &&
+    (detectTrialPaymentLinkIntent(clean, prevState) || (isExplicitLinkResend && Boolean(prevState.trialLinkSent)));
+  const detectedPriceAmount = healthPain.level === 'none' ? detectBarePriceMention(clean) : null;
+  const isTrialOrBooking =
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isBackgroundClassMention &&
+    (detectTrialOrBookingIntent(clean) || isTrialPaymentLinkRequest);
   const isAffirmative = detectAffirmative(clean);
   const isNegative = detectNegative(clean);
-  const isPositiveMomentum = detectPositiveMomentum(clean);
-  const isDiscountRequest = detectDiscountRequest(clean);
+  const isPositiveMomentum = healthPain.level === 'none' && !isBotErrorComplaint && detectPositiveMomentum(clean);
+  const isDiscountRequest = healthPain.level === 'none' && !isBotErrorComplaint && detectDiscountRequest(clean);
   const isShortMessage = clean.length <= 28;
   const explicitHandoffRequested = detectExplicitHandoffRequest(clean);
-  const detectedObjection = detectObjection(clean);
+  const detectedObjection = healthPain.level === 'none' ? detectObjection(clean) : null;
   const detectedClassTypes = detectInterestedClassTypes(clean);
   const detectedName = detectCustomerName(clean);
   const isPromptInjectionSuspected = detectPromptInjectionAttempt(clean);
   const toneHint = detectToneHint(clean);
   const isUnclearMessage =
     !explicitHandoffRequested &&
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isOutOfScope &&
     !isTrialPaymentLinkRequest &&
     detectedPriceAmount === null &&
     !isPricingTopic &&
@@ -1177,15 +1433,16 @@ export function resolveTurnContext(
     !existingServiceTopic &&
     detectUnclearMessage(clean);
 
-  const prevQuestionType = prevState.lastQuestionType ?? null;
-  const prevTopic = prevState.currentTopic;
-  const prevActivePlan = prevState.activePlan ?? null;
+  const prevQuestionType = isStaleContextReset ? null : (prevState.lastQuestionType ?? null);
+  const prevTopic = isStaleContextReset ? 'general' : prevState.currentTopic;
+  const prevActivePlan =
+    isStaleContextReset && elapsedMs > 72 * 60 * 60 * 1000 ? null : (prevState.activePlan ?? null);
 
-  let nextTopic = prevState.currentTopic;
-  let activeDay = prevState.activeDay;
-  let offeredItems = prevState.offeredItems;
+  let nextTopic = prevTopic;
+  let activeDay = isStaleContextReset ? null : prevState.activeDay;
+  let offeredItems = isStaleContextReset ? [] : prevState.offeredItems;
   let resolvedClassItem: { day: string; time: string; name: string } | null = null;
-  let pendingHandoffItem = prevState.pendingHandoffItem;
+  let pendingHandoffItem = isStaleContextReset ? null : prevState.pendingHandoffItem;
   let awaitingHandoffConfirm = false;
   let handoffConfirmedNow = false;
 
@@ -1228,7 +1485,17 @@ export function resolveTurnContext(
     handoffConfirmedNow = true;
     awaitingHandoffConfirm = false;
   } else if (
+    healthPain.level !== 'none'
+  ) {
+    nextTopic = 'health_pain_concern';
+    pendingHandoffItem = healthPain.mentionedTime
+      ? `התייעצות עקב כאב/פציעה (אימון ${healthPain.mentionedTime})`
+      : 'התייעצות עקב כאב/פציעה';
+  } else if (isBotErrorComplaint) {
+    nextTopic = 'bot_error_apology';
+  } else if (
     prevState.awaitingHandoffConfirm &&
+    !isStaleContextReset &&
     prevQuestionType === 'explicit_handoff' &&
     isAffirmative &&
     !isPricingTopic &&
@@ -1267,7 +1534,14 @@ export function resolveTurnContext(
     nextTopic = `objection_${detectedObjection}`;
   }
 
-  if (classSelectionCandidate && activeDay && !explicitHandoffRequested) {
+  if (
+    classSelectionCandidate &&
+    activeDay &&
+    !explicitHandoffRequested &&
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isBackgroundClassMention
+  ) {
     resolvedClassItem = {
       day: activeDay,
       time: classSelectionCandidate.time,
@@ -1361,12 +1635,43 @@ export function resolveTurnContext(
     answeredTopics: prevState.answeredTopics ?? [],
   };
 
+  const hasExplicitArboxIntent =
+    !isBackgroundClassMention &&
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    /(?:כמה\s+(?:אנשים|מתאמנים|רשומים|נרשמים|נרשמו|פנוי|נשאר|נשארו|מקומות)|יש\s+מקום|נשאר\s+מקום|מלא\??|תפוסה|עמוס\s+ב|רשימת\s+המתנה|הכי\s+פחות\s+עמוס|להירשם\s+לאימון|להרשם\s+לאימון|תרשום\s+אותי|תרשמי\s+אותי)/.test(
+      clean
+    );
+
+  const intentRanking = rankTurnIntent({
+    isPromptInjectionSuspected,
+    handoffConfirmedNow,
+    healthPainLevel: healthPain.level,
+    isBotErrorComplaint,
+    toneHint,
+    isTrialPaymentLinkRequest,
+    isDiscountRequest,
+    existingServiceTopic,
+    isRescheduleRequest: reschedule.isReschedule,
+    detectedObjection,
+    isBackgroundClassMention,
+    isPricingTopic,
+    isPlanComparison,
+    isScheduleTopic,
+    isLocationTopic,
+    isOutOfScope,
+    hasExplicitArboxIntent,
+    isShortMessage,
+    isPositiveMomentum,
+  });
+
   return {
     nextState,
     prevQuestionType,
     prevTopic,
     allowGreeting,
     isReturningAfterGap,
+    isStaleContextReset,
     resolvedClassItem,
     handoffConfirmedNow,
     explicitHandoffRequested,
@@ -1377,6 +1682,7 @@ export function resolveTurnContext(
     locationSubType,
     isTrialOrBooking,
     isTrialPaymentLinkRequest,
+    isExplicitLinkResend,
     detectedPriceAmount,
     topicSwitched,
     isExistingMember,
@@ -1398,6 +1704,14 @@ export function resolveTurnContext(
     isShortMessage,
     isRelativeToday: relDay.isToday,
     isRelativeTomorrow: relDay.isTomorrow,
+    healthPainLevel: healthPain.level,
+    healthMentionedTime: healthPain.mentionedTime,
+    isBotErrorComplaint,
+    isOutOfScope,
+    isBackgroundClassMention,
+    allowArboxLookup: intentRanking.allowArboxLookup,
+    primaryIntent: intentRanking.primaryIntent,
+    rankedIntents: intentRanking.rankedIntents,
   };
 }
 

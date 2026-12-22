@@ -43,6 +43,9 @@ export type FastReplyIntent =
   | 'frustrated_empathy'
   | 'existing_service'
   | 'clarify_intent'
+  | 'health_pain_guidance'
+  | 'bot_error_apology'
+  | 'out_of_scope'
   | 'security_boundary';
 
 export interface FastReplyResult {
@@ -391,13 +394,83 @@ export function tryBuildFastReply(params: {
     };
   }
 
+  // 0a. Health, pain, injury, or red-flag symptoms — empathy first, NEVER diagnose, NEVER push through pain, NEVER dump class occupancy
+  if (resolved.healthPainLevel !== 'none' && !resolved.explicitHandoffRequested) {
+    const namePrefix = getNaturalNamePrefix(resolved);
+    const timeNote = resolved.healthMentionedTime
+      ? ` לגבי האימון ב-${resolved.healthMentionedTime},`
+      : '';
+
+    if (resolved.healthPainLevel === 'red_flag') {
+      return {
+        intent: 'health_pain_guidance',
+        reply: `${namePrefix}קודם כל הבריאות שלך לפני הכל 🙏 אם יש כאב חריף או תסמינים כאלה, כדאי לא להגיע לאימון עכשיו ולפנות בהקדם לבדיקה רפואית (או למוקד/מיון אם זה דחוף או מחמיר).${timeNote} אם נוח לך שאעביר לצוות בקשה לבדוק ביטול או דחייה של השיעור, אפשר לכתוב לי "נציג". רק בריאות!`,
+        questionType: 'explicit_handoff',
+      };
+    }
+
+    if (resolved.healthPainLevel === 'injury_or_medical') {
+      return {
+        intent: 'health_pain_guidance',
+        reply: `${namePrefix}ממש מבין אותך, וחשוב ללכת על בטוח במקרים כאלה 🙏 אין לי אפשרות לתת ייעוץ רפואי או להבטיח שאימון יתאים בלי אישור מתאים, אז הכי נכון להקשיב לגוף ולהתייעץ עם גורם רפואי או פיזיותרפיסט לפני שמחליטים.${timeNote} אם נוח לך שאעביר לצוות בקשה לבדוק ביטול/דחייה או התאמות מול מאמן — אפשר לכתוב לי "נציג".`,
+        questionType: 'explicit_handoff',
+      };
+    }
+
+    // Everyday pain (e.g., back pain + unsure whether to come to 17:30 class)
+    return {
+      intent: 'health_pain_guidance',
+      reply: `${namePrefix}ממש מבאס לשמוע שכואב לך, ותודה ששיתפת 😕 הכי נכון עכשיו להקשיב לגוף ולא להתאמן בכוח על כאב. אם הכאב חזק, חריף, מקרין או מחמיר — כדאי לוותר בינתיים ולבדוק את זה עם רופא או פיזיותרפיסט.${timeNote} אם נוח לך שאעביר לצוות בקשה לבדוק ביטול או דחייה של האימון, אפשר לכתוב לי "נציג". בינתיים — החלמה מהירה ורק בריאות!`,
+      questionType: 'explicit_handoff',
+    };
+  }
+
+  // 0a-2. Bot-error apology — take ownership calmly without arguing
+  if (resolved.isBotErrorComplaint && !resolved.explicitHandoffRequested) {
+    return {
+      intent: 'bot_error_apology',
+      reply: `${getNaturalNamePrefix(resolved)}סליחה, פספסתי את מה שהתכוונת אליו קודם ולא עניתי לעניין. תכתוב לי בקצרה במה הכי חשוב לך שאעזור עכשיו, ואענה לך ישירות ולנקודה.`,
+      questionType: 'general',
+    };
+  }
+
+  // 0a-3. Out-of-scope general questions — friendly redirect back to studio topics
+  if (resolved.isOutOfScope && !resolved.explicitHandoffRequested) {
+    return {
+      intent: 'out_of_scope',
+      reply:
+        'את זה אני פחות יודע לענות, אני כאן בעיקר כדי לעזור בכל מה שקשור ל-No Limits Studio — אימונים, מערכת שעות, מסלולים ואימון ניסיון 🙂 במה אוכל לעזור לך לגבי הסטודיו?',
+      questionType: 'general',
+    };
+  }
+
   // 0b. Existing-member service requests (freeze/cancel/billing/registration issue/update)
   // Handled empathetically WITHOUT pushing trial workouts or new memberships
   if (resolved.existingServiceTopic && !resolved.explicitHandoffRequested) {
     return buildExistingServiceReply(resolved.existingServiceTopic, resolved);
   }
 
-  // 0c. Objections (handled warmly and empathetically even without Gemini!)
+  // 0c. Honest, warm response to discount/promo requests (NEVER invent discounts, even when phrase mentions "חבר"!)
+  if (
+    resolved.isDiscountRequest &&
+    !resolved.isExistingMember &&
+    !resolved.explicitHandoffRequested
+  ) {
+    return {
+      intent: 'discount_honest',
+      reply: pickNonRepeating(
+        [
+          `לגמרי מבין ששואלים 😊 כרגע המחירים שלנו קבועים ואין לי אפשרות לתת הנחה או מבצע מכאן. מה שכן, ככל שהמסלול ארוך יותר המחיר החודשי יורד — המנוי השנתי יוצא 335 ₪ לחודש במקום 410 ₪.`,
+          `כרגע אין לי מבצע או הנחה מאושרת שאוכל להציע כאן, אבל אם בא לך להוזיל משמעותית — המנוי השנתי יורד ל-335 ₪ לחודש (ויש גם חצי-שנתי ב-360 ₪ ותלת-חודשי ב-385 ₪).`,
+        ],
+        resolved,
+        clean
+      ),
+      questionType: 'general',
+    };
+  }
+
+  // 0c-2. Objections (handled warmly and empathetically even without Gemini!)
   if (
     resolved.detectedObjection &&
     !resolved.isLocationTopic &&
@@ -419,7 +492,7 @@ export function tryBuildFastReply(params: {
     resolved.toneHint === 'frustrated' ||
     resolved.toneHint === 'disappointed';
 
-  // 0c-2. Frustrated customer — calm, respectful, zero humor/bouncy emojis, offer real human help
+  // 0c-3. Frustrated customer — calm, respectful, zero humor/bouncy emojis, offer real human help
   if (
     resolved.toneHint === 'frustrated' &&
     !resolved.isLocationTopic &&
@@ -437,26 +510,6 @@ export function tryBuildFastReply(params: {
         clean
       ),
       questionType: 'explicit_handoff',
-    };
-  }
-
-  // 0c-3. Honest, warm response to discount/promo requests (NEVER invent discounts!)
-  if (
-    resolved.isDiscountRequest &&
-    !resolved.isExistingMember &&
-    !resolved.explicitHandoffRequested
-  ) {
-    return {
-      intent: 'discount_honest',
-      reply: pickNonRepeating(
-        [
-          `לגמרי מבין ששואלים 😊 כרגע המחירים שלנו קבועים ואין לי אפשרות לתת הנחה או מבצע מכאן. מה שכן, ככל שהמסלול ארוך יותר המחיר החודשי יורד — המנוי השנתי יוצא 335 ₪ לחודש במקום 410 ₪.`,
-          `כרגע אין לי מבצע או הנחה מאושרת שאוכל להציע כאן, אבל אם בא לך להוזיל משמעותית — המנוי השנתי יורד ל-335 ₪ לחודש (ויש גם חצי-שנתי ב-360 ₪ ותלת-חודשי ב-385 ₪).`,
-        ],
-        resolved,
-        clean
-      ),
-      questionType: 'general',
     };
   }
 
@@ -501,16 +554,24 @@ export function tryBuildFastReply(params: {
   }
 
   // 0d. IMMEDIATE Trial Payment Link — NEVER delay with clarifying questions or plan menus!
+  // Also avoid spamming the exact same payment URL if already sent unless customer explicitly asks to resend.
   if (
     resolved.isTrialPaymentLinkRequest &&
     !resolved.isExistingMember &&
     !resolved.explicitHandoffRequested
   ) {
+    if (resolved.nextState.trialLinkSent && !resolved.isExplicitLinkResend) {
+      return {
+        intent: 'trial_payment_link',
+        reply: `${getNaturalNamePrefix(resolved)}שלחתי לך את הקישור לאימון הניסיון (${TRIAL_PAYMENT_URL ? `${TRIAL_PRICE_NIS} ₪` : '50 ₪'}) ממש כאן למעלה 🙂 אם הוא נאבד לך או שלא הגיע, אפשר לכתוב "תשלח שוב את הקישור" ואשלח מיד. לעזור לך לבחור יום לאימון?`,
+        questionType: 'schedule_day',
+      };
+    }
     return {
       intent: 'trial_payment_link',
       reply: buildTrialPaymentLinkReply(
         resolved.nextState.turnCount ?? 0,
-        Boolean(resolved.nextState.trialLinkSent)
+        Boolean(resolved.isExplicitLinkResend && resolved.nextState.trialLinkSent)
       ),
       questionType: 'general',
     };

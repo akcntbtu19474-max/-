@@ -69,7 +69,11 @@ function maskApiKey(key: string | null): string | null {
 }
 
 function sanitizeErrorText(raw: string, activeKey?: string | null): string {
-  let clean = raw.replace(/\s+/g, ' ').trim();
+  let clean = raw
+    .replace(/\s+/g, ' ')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/(api[_-]?key|token|secret)\s*[:=]\s*[^\s,"'}]+/gi, '$1=[REDACTED]')
+    .trim();
   if (activeKey && activeKey.length >= 4) {
     clean = clean.split(activeKey).join('[REDACTED]');
   }
@@ -956,6 +960,13 @@ export class ArboxService {
             );
             if (!mapped) continue;
             if (mapped.date < fromDate || mapped.date > toDate) continue;
+            if (
+              creds.locationId &&
+              mapped.locationId &&
+              mapped.locationId.trim() !== creds.locationId.trim()
+            ) {
+              continue;
+            }
             if (seenIds.has(mapped.arboxScheduleId)) continue;
             seenIds.add(mapped.arboxScheduleId);
             allSessions.push(mapped);
