@@ -7,6 +7,7 @@ import {
   type ResolvedTurnContext,
 } from './conversationState.ts';
 import {
+  buildStudioInfoAnswer,
   buildTrialPaymentLinkReply,
   STUDIO_LOCATION,
   TRIAL_PAYMENT_URL,
@@ -42,6 +43,8 @@ export type FastReplyIntent =
   | 'discount_honest'
   | 'frustrated_empathy'
   | 'existing_service'
+  | 'studio_info'
+  | 'missing_info_honest'
   | 'clarify_intent'
   | 'health_pain_guidance'
   | 'bot_error_apology'
@@ -190,8 +193,8 @@ function buildTrialLine(resolved: ResolvedTurnContext, contextText: string): str
   if (resolved.nextState.trialLinkSent) {
     return pickNonRepeating(
       [
-        `הקישור לאימון הניסיון (${TRIAL_PRICE_NIS} ₪) כבר מחכה לך למעלה 😊 אם תרצה שאשלח אותו שוב או שנבדוק שעות אימונים, תגיד.`,
-        `אם כבר נרשמת דרך הקישור — איזה כיף! ואם עוד לא, הוא זמין לך למעלה בכל רגע.`,
+        `הקישור לאימון הניסיון (${TRIAL_PRICE_NIS} ₪) כבר למעלה. אם תרצה שאשלח אותו שוב או שנבדוק שעות אימונים, תגיד.`,
+        `אם עוד לא הספקת להירשם, הקישור לאימון הניסיון מחכה לך למעלה בכל רגע.`,
       ],
       resolved,
       contextText
@@ -201,8 +204,8 @@ function buildTrialLine(resolved: ResolvedTurnContext, contextText: string): str
   if (alreadyOffered) {
     return pickNonRepeating(
       [
-        `אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי — לשלוח לך ישר את הקישור להרשמה?`,
-        `אם בא לך להתקדם לניסיון (${TRIAL_PRICE_NIS} ₪), אני שולח לך כאן את הקישור מיד. לשלוח?`,
+        `אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי. לשלוח לך את הקישור להרשמה?`,
+        `אם תרצה להירשם לניסיון (${TRIAL_PRICE_NIS} ₪), אפשר לשלוח כאן קישור ישיר. לשלוח?`,
       ],
       resolved,
       contextText
@@ -210,9 +213,9 @@ function buildTrialLine(resolved: ResolvedTurnContext, contextText: string): str
   }
   return pickNonRepeating(
     [
-      `בשמחה! 😊 אם זו פעם ראשונה אצלנו, אפשר להתחיל מאימון ניסיון ב-${TRIAL_PRICE_NIS} ₪. רוצה שאשלח לך קישור להרשמה?`,
-      `איזה כיף! לפעם ראשונה בסטודיו יש אימון ניסיון ב-${TRIAL_PRICE_NIS} ₪ — אחלה דרך להרגיש את המקום והאווירה. לשלוח קישור?`,
-      `מעולה שפנית 🙂 מתחילים מאימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪. רוצה את הקישור לתשלום והרשמה?`,
+      `בשמחה. אם זו פעם ראשונה אצלנו, אפשר להתחיל מאימון ניסיון ב-${TRIAL_PRICE_NIS} ₪. רוצה שאשלח לך קישור להרשמה?`,
+      `בטח, לפעם ראשונה בסטודיו יש אימון ניסיון ב-${TRIAL_PRICE_NIS} ₪ — דרך טובה להכיר את המקום מקרוב. לשלוח קישור?`,
+      `אפשר להתחיל מאימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪. תרצה שאשלח לך את הקישור להרשמה?`,
     ],
     resolved,
     contextText
@@ -394,7 +397,8 @@ export function tryBuildFastReply(params: {
     };
   }
 
-  // 0a. Health, pain, injury, or red-flag symptoms — empathy first, NEVER diagnose, NEVER push through pain, NEVER dump class occupancy
+  // 0a. Health, pain, injury, or red-flag symptoms — empathy first, NEVER diagnose or determine fitness to train,
+  // clearly state studio is not a medical provider, advise doctor/emergency care when appropriate, and NEVER dump class occupancy.
   if (resolved.healthPainLevel !== 'none' && !resolved.explicitHandoffRequested) {
     const namePrefix = getNaturalNamePrefix(resolved);
     const timeNote = resolved.healthMentionedTime
@@ -404,7 +408,7 @@ export function tryBuildFastReply(params: {
     if (resolved.healthPainLevel === 'red_flag') {
       return {
         intent: 'health_pain_guidance',
-        reply: `${namePrefix}קודם כל הבריאות שלך לפני הכל 🙏 אם יש כאב חריף או תסמינים כאלה, כדאי לא להגיע לאימון עכשיו ולפנות בהקדם לבדיקה רפואית (או למוקד/מיון אם זה דחוף או מחמיר).${timeNote} אם נוח לך שאעביר לצוות בקשה לבדוק ביטול או דחייה של השיעור, אפשר לכתוב לי "נציג". רק בריאות!`,
+        reply: `${namePrefix}קודם כל הבריאות שלך לפני הכל 🙏 רק חשוב לנו להבהיר שאנחנו סטודיו לאימון ולא גורם רפואי — אני לא רופא ולא יכול לאבחן או לקבוע כשירות לאימון. בכאב חריף, מחמיר או תסמינים מדאיגים כאלה, חשוב לא להסתמך על תשובת הסטודיו, לא להגיע לאימון ולפנות בהקדם לבדיקה רפואית אצל רופא או גורם רפואי מוסמך; במקרה חירום יש לפנות מיד לשירותי החירום.${timeNote} אם נוח לך שאעביר לצוות בקשה לבדוק ביטול או דחייה של השיעור, אפשר לכתוב לי "נציג". רק בריאות!`,
         questionType: 'explicit_handoff',
       };
     }
@@ -412,7 +416,7 @@ export function tryBuildFastReply(params: {
     if (resolved.healthPainLevel === 'injury_or_medical') {
       return {
         intent: 'health_pain_guidance',
-        reply: `${namePrefix}ממש מבין אותך, וחשוב ללכת על בטוח במקרים כאלה 🙏 אין לי אפשרות לתת ייעוץ רפואי או להבטיח שאימון יתאים בלי אישור מתאים, אז הכי נכון להקשיב לגוף ולהתייעץ עם גורם רפואי או פיזיותרפיסט לפני שמחליטים.${timeNote} אם נוח לך שאעביר לצוות בקשה לבדוק ביטול/דחייה או התאמות מול מאמן — אפשר לכתוב לי "נציג".`,
+        reply: `${namePrefix}ממש מבין אותך, וחשוב ללכת על בטוח במקרים כאלה 🙏 רק חשוב לנו להבהיר שאנחנו סטודיו לאימון ולא גורם רפואי, ולכן לא יכולים לאבחן, לתת ייעוץ רפואי או לקבוע אם יש כשירות להתאמן. מומלץ להתייעץ עם רופא או גורם רפואי מוסמך לפני שמחליטים — ואם מדובר בכאב חריג, חזק, מחמיר או במשהו מדאיג, חשוב לא להסתמך על תשובת הסטודיו ולפנות לבדיקה רפואית (ובמקרה חירום לשירותי החירום).${timeNote} אם נוח לך שאעביר לצוות בקשה לבדוק ביטול/דחייה או התאמות מול מאמן — אפשר לכתוב לי "נציג".`,
         questionType: 'explicit_handoff',
       };
     }
@@ -420,7 +424,7 @@ export function tryBuildFastReply(params: {
     // Everyday pain (e.g., back pain + unsure whether to come to 17:30 class)
     return {
       intent: 'health_pain_guidance',
-      reply: `${namePrefix}ממש מבאס לשמוע שכואב לך, ותודה ששיתפת 😕 הכי נכון עכשיו להקשיב לגוף ולא להתאמן בכוח על כאב. אם הכאב חזק, חריף, מקרין או מחמיר — כדאי לוותר בינתיים ולבדוק את זה עם רופא או פיזיותרפיסט.${timeNote} אם נוח לך שאעביר לצוות בקשה לבדוק ביטול או דחייה של האימון, אפשר לכתוב לי "נציג". בינתיים — החלמה מהירה ורק בריאות!`,
+      reply: `${namePrefix}ממש מבאס לשמוע שכואב לך, ותודה ששיתפת 😕 הכי נכון עכשיו להקשיב לגוף ולא להתאמן בכוח על כאב. רק חשוב לנו להבהיר שאנחנו סטודיו לאימון ולא גורם רפואי, ולכן לא יכולים לאבחן, לתת ייעוץ רפואי או לקבוע כשירות לאימון. אם מדובר בכאב חריג, חזק, מחמיר או במשהו שמדאיג אותך, חשוב לא להסתמך על התשובה שלנו ומומלץ לפנות לרופא או לגורם רפואי מוסמך (ובמקרה חירום לשירותי החירום).${timeNote} אם נוח לך שאעביר לצוות בקשה לבדוק ביטול או דחייה של האימון, אפשר לכתוב לי "נציג". בינתיים — החלמה מהירה ורק בריאות!`,
       questionType: 'explicit_handoff',
     };
   }
@@ -448,6 +452,22 @@ export function tryBuildFastReply(params: {
   // Handled empathetically WITHOUT pushing trial workouts or new memberships
   if (resolved.existingServiceTopic && !resolved.explicitHandoffRequested) {
     return buildExistingServiceReply(resolved.existingServiceTopic, resolved);
+  }
+
+  // 0b-2. Studio information & honest missing-fact questions — ALWAYS override activePlan & prior sales/trial context!
+  if (
+    resolved.isStudioInfoTopic &&
+    resolved.studioInfoSubType &&
+    !resolved.explicitHandoffRequested &&
+    !resolved.isPricingTopic
+  ) {
+    const sub = resolved.studioInfoSubType;
+    const reply = buildStudioInfoAnswer(sub, resolved.nextState.turnCount ?? 0);
+    return {
+      intent: sub === 'missing_facility' ? 'missing_info_honest' : 'studio_info',
+      reply,
+      questionType: sub === 'missing_facility' ? 'explicit_handoff' : 'general',
+    };
   }
 
   // 0c. Honest, warm response to discount/promo requests (NEVER invent discounts, even when phrase mentions "חבר"!)
@@ -623,17 +643,11 @@ export function tryBuildFastReply(params: {
     if (resolved.nextState.activePlan === 'annual') {
       return {
         intent: 'context_yes',
-        reply: 'מעולה! המנוי השנתי (UNLIMITED) הוא 335 ₪ לחודש בהוראת קבע מתחדשת שלא תופסת מסגרת אשראי. להסדרת ההצטרפות מול הצוות — תרצה שאעביר אותך לנציג אנושי?',
+        reply: 'מעולה. המנוי השנתי (UNLIMITED) הוא 335 ₪ לחודש בהוראת קבע מתחדשת שלא תופסת מסגרת אשראי. להסדרת ההצטרפות מול הצוות — תרצה שאעביר אותך לנציג אנושי?',
         questionType: 'explicit_handoff',
       };
     }
-    if (resolved.nextState.activePlan === 'trial' && !resolved.nextState.trialLinkSent) {
-      return {
-        intent: 'trial_payment_link',
-        reply: buildTrialPaymentLinkReply(resolved.nextState.turnCount ?? 0, false),
-        questionType: 'general',
-      };
-    }
+    // Never treat a bare "כן" as consent to send a trial payment link unless the previous turn explicitly offered it!
   }
 
   if (resolved.isNegative && !resolved.isPricingTopic && !resolved.mentionedDay) {
@@ -788,8 +802,9 @@ export function tryBuildFastReply(params: {
       intent: 'opening_greeting',
       reply: pickNonRepeating(
         [
-          'אני כאן! מה בודקים עכשיו?',
-          'כן, פה איתך 😊 במה אפשר לעזור?',
+          'כן, כאן. במה אפשר לעזור?',
+          'היי, מה תרצה לבדוק?',
+          'כן, פה איתך. במה אפשר לעזור?',
         ],
         resolved,
         clean
@@ -1480,8 +1495,15 @@ export function tryBuildFastReply(params: {
     };
   }
 
-  // 13. Fallback registration / arrival guidance (new-lead default, never auto-handoff)
-  if (resolved.nextState.currentTopic === 'registration_request' && !mentionedDay && !resolved.isExistingMember) {
+  // 13. Fallback registration / arrival guidance — ONLY when this turn actually asked to book/start (NEVER from stale prevTopic!)
+  if (
+    resolved.isTrialOrBooking &&
+    !resolved.isStudioInfoTopic &&
+    !resolved.isLocationTopic &&
+    !resolved.isPricingTopic &&
+    !mentionedDay &&
+    !resolved.isExistingMember
+  ) {
     return {
       intent: 'registration_guidance',
       reply: maybeGreeting(buildTrialLine(resolved, clean), resolved),

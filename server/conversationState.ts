@@ -1,4 +1,4 @@
-import { TRIAL_PAYMENT_URL, WEEKLY_SCHEDULE } from './studioKnowledge.ts';
+import { TRIAL_PAYMENT_URL, WEEKLY_SCHEDULE, type StudioInfoSubType } from './studioKnowledge.ts';
 import type {
   ConversationQuestionType,
   ConversationStateRecord,
@@ -203,6 +203,7 @@ export type RankedIntentCategory =
   | 'pricing_query'
   | 'schedule_query'
   | 'location_query'
+  | 'studio_info'
   | 'small_talk'
   | 'out_of_scope'
   | 'general_ai';
@@ -222,6 +223,8 @@ export interface ResolvedTurnContext {
   isScheduleTopic: boolean;
   isLocationTopic: boolean;
   locationSubType: LocationSubType | null;
+  isStudioInfoTopic: boolean;
+  studioInfoSubType: StudioInfoSubType | null;
   isTrialOrBooking: boolean;
   isTrialPaymentLinkRequest: boolean;
   isExplicitLinkResend: boolean;
@@ -457,6 +460,86 @@ export function detectBackgroundClassMention(text: string): boolean {
   );
 }
 
+/**
+ * Detects genuine informational questions about No Limits Studio itself so they
+ * ALWAYS override activePlan, prior trial offers, and registration_request context.
+ */
+export function detectStudioInfoIntent(text: string): StudioInfoSubType | null {
+  const clean = normalizeForIntentMatching(text);
+
+  // Skip explicit link/payment asks or health/pain questions (handled by higher-priority routes)
+  if (detectHealthPainContext(clean).level !== 'none') return null;
+  if (/(?:קישור|לינק)\s+(?:ל|של\s+)?(?:תשלום|הרשמה|ניסיון)|(?:שלח|תשלח)\s+(?:לי\s+)?(?:את\s+)?(?:ה?קישור|ה?לינק)/i.test(clean)) {
+    return null;
+  }
+
+  // Honest missing-fact facility / logistics questions (parking, showers, lockers, AC, gear, duration, group size, PT)
+  if (
+    /(?:יש\s+(?:לכם|שם|במקום)\s+(?:חניה|חנייה|מקלחות?|מלתחות|לוקרים|מזגן|מאמן\s+אישי|שירותים)|חניה|חנייה|מקלחת|מקלחות|מלתחות|לוקרים|מזגן|מה\s+להביא|להביא\s+מגבת|מגבת|נעליים|איזה\s+ציוד|ציוד\s+(?:שיש|צריך|מיוחד)|כמה\s+זמן\s+(?:נמשך|אורך)|כמה\s+אנשים\s+(?:בקבוצה|בשיעור)|מאמן\s+אישי)/i.test(
+      clean
+    )
+  ) {
+    return 'missing_facility';
+  }
+
+  // Operating / training hours in general ("שעות פעילות", "שעות הפעילות", "מתי אתם פתוחים")
+  if (
+    /(?:שעות\s+ה?(?:פעילות|פתיחה)|מתי\s+(?:אתם\s+)?פתוחים|עד\s+מתי\s+פתוח|מאיזה\s+שעה\s+פתוח|באילו\s+שעות\s+(?:אתם\s+)?פתוחים|מתי\s+המקום\s+פתוח)/i.test(
+      clean
+    )
+  ) {
+    return 'hours';
+  }
+
+  // What makes the studio special / unique
+  if (
+    /(?:מה\s+מיוחד\s+(?:אצלכם|במקום|בסטודיו)|למה\s+דווקא\s+(?:אצלכם|פה|אתכם)|מה\s+מבדיל\s+אתכם|מה\s+האופי\s+של|מה\s+הייחוד|איך\s+האווירה)/i.test(
+      clean
+    )
+  ) {
+    return 'unique';
+  }
+
+  // Who the studio fits
+  if (
+    /(?:למי\s+(?:ה?סטודיו|המקום|אתם|זה)\s+מתאים|מתאים\s+למתחילים|מתאים\s+גם\s+למי\s+ש|האם\s+זה\s+מתאים\s+לי|מתאים\s+לי\?)/i.test(
+      clean
+    )
+  ) {
+    return 'who_fits';
+  }
+
+  // How the first / trial workout looks
+  if (
+    /(?:איך\s+(?:נראה|עובד|מתנהל)\s+(?:אימון\s+(?:ראשון|ניסיון)|השיעור\s+הראשון)|מה\s+עושים\s+באימון\s+(?:הראשון|ניסיון)|מה\s+כולל\s+אימון\s+(?:ראשון|ניסיון)|איך\s+נראים\s+האימונים)/i.test(
+      clean
+    )
+  ) {
+    return 'first_workout';
+  }
+
+  // What classes / workout types exist ("איזה אימונים יש אצלכם?", "אילו שיעורים יש?")
+  if (
+    /(?:איזה\s+(?:אימונים|שיעורים|חוגים|סוגי\s+אימונים)\s+(?:יש|אתם\s+מעבירים|קיימים)|אילו\s+(?:אימונים|שיעורים|סוגי\s+אימונים)|מה\s+סוגי\s+האימונים|מה\s+יש\s+אצלכם(?:\s+באימונים)?\??$)/i.test(
+      clean
+    ) &&
+    !/(?:היום|מחר|ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת|בבוקר|בערב|אחה"צ)/.test(clean)
+  ) {
+    return 'classes';
+  }
+
+  // General overview of the studio ("ספר לי על המקום", "אפשר קצת מידע על המקום?", "איך הסטודיו?")
+  if (
+    /(?:(?:ספר|תספר|תספרי)\s+(?:לי\s+)?(?:קצת\s+)?על\s+(?:ה?מקום|ה?סטודיו|עצמכם|no\s*limits)|(?:אפשר\s+)?(?:קצת\s+)?(?:מידע|פרטים)\s+על\s+(?:ה?מקום|ה?סטודיו|ה?מועדון|no\s*limits)|איך\s+ה?סטודיו|איך\s+ה?מקום|מה\s+(?:זה|הוא)\s+(?:ה?סטודיו|no\s*limits)|מה\s+יש\s+(?:אצלכם|בסטודיו|במקום)|מי\s+אתם|תכירו\s+לי\s+את\s+הסטודיו|איפה\s+מדובר|מה\s+מציעים|ספרו\s+לי\s+על)/i.test(
+      clean
+    )
+  ) {
+    return 'overview';
+  }
+
+  return null;
+}
+
 export function rankTurnIntent(signals: {
   isPromptInjectionSuspected: boolean;
   handoffConfirmedNow: boolean;
@@ -473,6 +556,7 @@ export function rankTurnIntent(signals: {
   isPlanComparison: boolean;
   isScheduleTopic: boolean;
   isLocationTopic: boolean;
+  isStudioInfoTopic: boolean;
   isOutOfScope: boolean;
   hasExplicitArboxIntent: boolean;
   isShortMessage: boolean;
@@ -494,6 +578,7 @@ export function rankTurnIntent(signals: {
   if (signals.isRescheduleRequest) ranked.push('reschedule_empathy');
   if (signals.detectedObjection) ranked.push('objection_hesitation');
   if (signals.isLocationTopic) ranked.push('location_query');
+  if (signals.isStudioInfoTopic) ranked.push('studio_info');
   if (
     signals.hasExplicitArboxIntent &&
     signals.healthPainLevel === 'none' &&
@@ -504,6 +589,7 @@ export function rankTurnIntent(signals: {
     !signals.isDiscountRequest &&
     !signals.existingServiceTopic &&
     !signals.isRescheduleRequest &&
+    !signals.isStudioInfoTopic &&
     signals.toneHint !== 'frustrated'
   ) {
     ranked.push('arbox_live_query');
@@ -533,6 +619,7 @@ export function rankTurnIntent(signals: {
     'reschedule_empathy',
     'objection_hesitation',
     'location_query',
+    'studio_info',
     'out_of_scope',
   ]);
   const allowArboxLookup =
@@ -544,6 +631,7 @@ export function rankTurnIntent(signals: {
     !signals.isTrialPaymentLinkRequest &&
     !signals.existingServiceTopic &&
     !signals.isRescheduleRequest &&
+    !signals.isStudioInfoTopic &&
     signals.toneHint !== 'frustrated';
 
   return { primaryIntent, rankedIntents: ranked, allowArboxLookup };
@@ -761,7 +849,7 @@ export function detectObjection(text: string): ObjectionType | null {
     return 'too_expensive';
   }
   if (
-    /(?:צריך(?:ה)?\s+לחשוב|אחשוב\s+על\s+זה|אני\s+אחשוב|תן\s+לי\s+לחשוב|צריך\s+זמן\s+לחשוב|אחזור\s+אליך|נדבר\s+אחרי\s+שאחשוב|צריך(?:ה)?\s+לישון\s+על\s+זה)/i.test(
+    /(?:צריך(?:ה)?\s+לחשוב|אחשוב\s+על\s+זה|אני\s+אחשוב|תן\s+לי\s+לחשוב|צריך\s+זמן\s+לחשוב|אחזור\s+אליך|נדבר\s+אחרי\s+שאחשוב|צריך(?:ה)?\s+לישון\s+על\s+זה|עדיין\s+מתלבט(?:ת)?|מתלבט(?:ת)?\s+אם\s+(?:להירשם|להרשם|להצטרף|להתחיל|לבוא|להגיע))/i.test(
       clean
     )
   ) {
@@ -1380,6 +1468,11 @@ export function resolveTurnContext(
     (detectScheduleIntent(clean) || Boolean(mentionedDay) || reschedule.isReschedule);
   const isLocationTopic = healthPain.level === 'none' && !isBotErrorComplaint && detectLocationIntent(clean);
   const locationSubType = isLocationTopic ? detectLocationSubType(clean) : null;
+  const studioInfoSubType =
+    healthPain.level === 'none' && !isBotErrorComplaint && !isOutOfScope
+      ? detectStudioInfoIntent(clean)
+      : null;
+  const isStudioInfoTopic = Boolean(studioInfoSubType) && !isLocationTopic;
   const existingServiceTopic = detectExistingServiceTopic(clean);
   const isExistingMemberSignal =
     detectExistingMemberIntent(clean) ||
@@ -1394,6 +1487,7 @@ export function resolveTurnContext(
   const isTrialPaymentLinkRequest =
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
+    !isStudioInfoTopic &&
     !isExistingMember &&
     (detectTrialPaymentLinkIntent(clean, prevState) || (isExplicitLinkResend && Boolean(prevState.trialLinkSent)));
   const detectedPriceAmount = healthPain.level === 'none' ? detectBarePriceMention(clean) : null;
@@ -1401,14 +1495,16 @@ export function resolveTurnContext(
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isBackgroundClassMention &&
+    !isStudioInfoTopic &&
     (detectTrialOrBookingIntent(clean) || isTrialPaymentLinkRequest);
   const isAffirmative = detectAffirmative(clean);
   const isNegative = detectNegative(clean);
-  const isPositiveMomentum = healthPain.level === 'none' && !isBotErrorComplaint && detectPositiveMomentum(clean);
+  const isPositiveMomentum =
+    healthPain.level === 'none' && !isBotErrorComplaint && !isStudioInfoTopic && detectPositiveMomentum(clean);
   const isDiscountRequest = healthPain.level === 'none' && !isBotErrorComplaint && detectDiscountRequest(clean);
   const isShortMessage = clean.length <= 28;
   const explicitHandoffRequested = detectExplicitHandoffRequest(clean);
-  const detectedObjection = healthPain.level === 'none' ? detectObjection(clean) : null;
+  const detectedObjection = healthPain.level === 'none' && !isStudioInfoTopic ? detectObjection(clean) : null;
   const detectedClassTypes = detectInterestedClassTypes(clean);
   const detectedName = detectCustomerName(clean);
   const isPromptInjectionSuspected = detectPromptInjectionAttempt(clean);
@@ -1418,6 +1514,7 @@ export function resolveTurnContext(
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isOutOfScope &&
+    !isStudioInfoTopic &&
     !isTrialPaymentLinkRequest &&
     detectedPriceAmount === null &&
     !isPricingTopic &&
@@ -1512,6 +1609,10 @@ export function resolveTurnContext(
   } else if (isLocationTopic && !isPricingTopic && !isScheduleTopic && !isTrialPaymentLinkRequest) {
     if (prevTopic && prevTopic !== 'location') topicSwitched = true;
     nextTopic = 'location';
+    pendingHandoffItem = null;
+  } else if (isStudioInfoTopic) {
+    if (prevTopic && prevTopic !== 'studio_info') topicSwitched = true;
+    nextTopic = 'studio_info';
     pendingHandoffItem = null;
   } else if (isTrialPaymentLinkRequest) {
     if (prevTopic && prevTopic !== 'trial_payment_link') topicSwitched = true;
@@ -1659,6 +1760,7 @@ export function resolveTurnContext(
     isPlanComparison,
     isScheduleTopic,
     isLocationTopic,
+    isStudioInfoTopic,
     isOutOfScope,
     hasExplicitArboxIntent,
     isShortMessage,
@@ -1680,6 +1782,8 @@ export function resolveTurnContext(
     isScheduleTopic,
     isLocationTopic,
     locationSubType,
+    isStudioInfoTopic,
+    studioInfoSubType,
     isTrialOrBooking,
     isTrialPaymentLinkRequest,
     isExplicitLinkResend,
