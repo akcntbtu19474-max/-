@@ -3,6 +3,7 @@ import type {
   ActivityLogEntry,
   AnalyticsSummary,
   ArboxBookingRequestRecord,
+  ArboxConnectionDiagnostics,
   ArboxErrorLogEntry,
   ArboxSessionRecord,
   ArboxStatusSummary,
@@ -361,6 +362,7 @@ export const api = {
     ok: boolean;
     message: string;
     locationsCount?: number;
+    diagnostics?: ArboxConnectionDiagnostics;
     status: ArboxStatusSummary;
   }> {
     return requestJson('/api/arbox/test', { method: 'POST' });

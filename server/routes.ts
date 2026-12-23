@@ -805,13 +805,7 @@ apiRouter.delete('/arbox/config/key', (_req: Request, res: Response) => {
 
 apiRouter.post('/arbox/test', async (_req: Request, res: Response) => {
   const result = await arboxService.testConnection();
-  const httpCode = result.ok
-    ? 200
-    : result.status.connectionStatus === 'pending_setup'
-      ? 400
-      : result.status.connectionStatus === 'auth_error'
-        ? 401
-        : 502;
+  const httpCode = result.status.connectionStatus === 'pending_setup' ? 400 : 200;
   res.status(httpCode).json(result);
 });
 
@@ -830,13 +824,12 @@ apiRouter.post('/arbox/sync', async (req: Request, res: Response) => {
     toDate,
     reason: 'manual',
   });
+  // Never return HTTP 401 for upstream Arbox auth errors (401 is reserved for admin session auth)
   const httpCode = result.ok
     ? 200
     : result.status.connectionStatus === 'pending_setup'
       ? 400
-      : result.status.connectionStatus === 'auth_error'
-        ? 401
-        : 502;
+      : 502;
   res.status(httpCode).json(result);
 });
 

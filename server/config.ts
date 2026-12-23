@@ -54,6 +54,38 @@ export function isExternalAlertWebhookEnabled(): boolean {
 export const ARBOX_ALLOWED_HOST = 'arboxserver.arboxapp.com';
 export const ARBOX_DEFAULT_BASE_URL = `https://${ARBOX_ALLOWED_HOST}/api/public/v3`;
 
+/**
+ * Normalizes an Arbox API v3 base URL to the official HTTPS host and /api/public/v3 prefix.
+ * Handles common .env mistakes such as bare host or https://arboxserver.arboxapp.com/api/public (missing /v3).
+ * Never throws and falls back to ARBOX_DEFAULT_BASE_URL on invalid/disallowed URLs.
+ */
+export function normalizeArboxBaseUrl(rawUrl: string | undefined): string {
+  const candidate = rawUrl?.trim();
+  if (!candidate) return ARBOX_DEFAULT_BASE_URL;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== ARBOX_ALLOWED_HOST) {
+      return ARBOX_DEFAULT_BASE_URL;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (!cleanPath || cleanPath === '') {
+      return ARBOX_DEFAULT_BASE_URL;
+    }
+    if (cleanPath === '/api/public') {
+      return `https://${ARBOX_ALLOWED_HOST}/api/public/v3`;
+    }
+    if (cleanPath === '/api/public/v3' || cleanPath.endsWith('/v3')) {
+      return `https://${ARBOX_ALLOWED_HOST}${cleanPath}`;
+    }
+    if (cleanPath === '/api') {
+      return `https://${ARBOX_ALLOWED_HOST}/api/public/v3`;
+    }
+    return `https://${ARBOX_ALLOWED_HOST}${cleanPath}`;
+  } catch {
+    return ARBOX_DEFAULT_BASE_URL;
+  }
+}
+
 export function getArboxEnvConfig(): {
   apiKey: string | null;
   baseUrl: string;
@@ -61,16 +93,7 @@ export function getArboxEnvConfig(): {
   syncIntervalMinutes: number;
 } {
   const rawKey = process.env.ARBOX_API_KEY?.trim() || null;
-  const rawUrl = process.env.ARBOX_BASE_URL?.trim() || ARBOX_DEFAULT_BASE_URL;
-  let baseUrl = ARBOX_DEFAULT_BASE_URL;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol === 'https:' && parsed.hostname === ARBOX_ALLOWED_HOST) {
-      baseUrl = parsed.toString().replace(/\/+$/, '');
-    }
-  } catch {
-    baseUrl = ARBOX_DEFAULT_BASE_URL;
-  }
+  const baseUrl = normalizeArboxBaseUrl(process.env.ARBOX_BASE_URL);
   const rawLocation = process.env.ARBOX_LOCATION_ID?.trim() || null;
   const rawInterval = Number(process.env.ARBOX_SYNC_INTERVAL_MINUTES);
   const syncIntervalMinutes =

@@ -3,6 +3,7 @@ import { Bell, Menu, QrCode } from 'lucide-react';
 import type {
   ActivityCategory,
   ActivityLogEntry,
+  ArboxConnectionDiagnostics,
   ArboxErrorLogEntry,
   ArboxPaymentSummary,
   ArboxSessionRecord,
@@ -133,6 +134,7 @@ export default function App() {
   const [arboxSessions, setArboxSessions] = useState<ArboxSessionRecord[]>([]);
   const [arboxErrors, setArboxErrors] = useState<ArboxErrorLogEntry[]>([]);
   const [arboxPayments, setArboxPayments] = useState<ArboxPaymentSummary | null>(null);
+  const [arboxDiagnostics, setArboxDiagnostics] = useState<ArboxConnectionDiagnostics | null>(null);
   const [loadingArbox, setLoadingArbox] = useState(false);
   const [arboxBusy, setArboxBusy] = useState(false);
   const [arboxActionMessage, setArboxActionMessage] = useState<{
@@ -725,6 +727,7 @@ export default function App() {
     try {
       const res = await api.testArboxConnection();
       setArboxStatus(res.status);
+      setArboxDiagnostics(res.diagnostics ?? null);
       setArboxActionMessage({ type: res.ok ? 'success' : 'error', text: res.message });
       await loadArbox();
     } catch (err: unknown) {
@@ -1051,6 +1054,7 @@ export default function App() {
               sessions={arboxSessions}
               errors={arboxErrors}
               payments={arboxPayments}
+              diagnostics={arboxDiagnostics}
               loading={loadingArbox}
               busy={arboxBusy}
               actionMessage={arboxActionMessage}

@@ -295,6 +295,10 @@ export interface ArboxConfigPublic {
   hasApiKey: boolean;
   apiKeySource: ArboxKeySource;
   apiKeyMasked: string | null;
+  hasEnvApiKey?: boolean;
+  hasDbApiKey?: boolean;
+  envOverridesDbKey?: boolean;
+  authHeaderName?: 'apiKey';
   encryptionEnabled: boolean;
   updatedAt: string;
 }
@@ -350,10 +354,43 @@ export interface ArboxBookingRequestRecord {
   updatedAt: string;
 }
 
+export interface ArboxEndpointCheckResult {
+  status: 'ok' | 'auth_error' | 'error' | 'skipped';
+  httpCode: number | null;
+  apiStatusCode?: number | null;
+  endpoint: string;
+  resultsCount?: number | null;
+  message: string;
+}
+
+export interface ArboxLocationValidationResult {
+  status: 'ok' | 'mismatch' | 'not_configured' | 'skipped';
+  configuredLocationId: string | null;
+  availableLocationIds: string[];
+  message: string;
+}
+
+export interface ArboxConnectionDiagnostics {
+  checkedAt: string;
+  baseUrl: string;
+  apiKeySource: ArboxKeySource;
+  hasEnvApiKey: boolean;
+  hasDbApiKey: boolean;
+  envOverridesDbKey: boolean;
+  authHeaderName: 'apiKey';
+  authStandbyActive: boolean;
+  locations: ArboxEndpointCheckResult;
+  usersSearch: ArboxEndpointCheckResult;
+  schedule: ArboxEndpointCheckResult;
+  locationValidation: ArboxLocationValidationResult;
+  diagnosisHebrew: string;
+}
+
 export interface ArboxStatusSummary {
   connectionStatus: ArboxConnectionStatus;
   serviceActive: boolean;
   syncInProgress: boolean;
+  authStandbyActive?: boolean;
   config: ArboxConfigPublic;
   lastSyncAt: string | null;
   lastAttemptAt: string | null;

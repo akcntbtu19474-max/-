@@ -4,6 +4,7 @@ import {
   ARBOX_ALLOWED_HOST,
   ARBOX_DEFAULT_BASE_URL,
   getArboxEnvConfig,
+  normalizeArboxBaseUrl,
 } from './config.ts';
 import {
   countArboxSessions,
@@ -22,9 +23,12 @@ import { eventBus } from './eventBus.ts';
 import type {
   ArboxBookingRequestRecord,
   ArboxConfigPublic,
+  ArboxConnectionDiagnostics,
   ArboxConnectionStatus,
+  ArboxEndpointCheckResult,
   ArboxErrorLogEntry,
   ArboxKeySource,
+  ArboxLocationValidationResult,
   ArboxSessionRecord,
   ArboxStatusSummary,
 } from '../shared/types.ts';
@@ -84,8 +88,12 @@ export function isArboxSessionDeletedOrInactive(status: string | null | undefine
 
 type FetchLike = typeof fetch;
 
+const ARBOX_DIAGNOSTIC_PROBE_EMAIL = 'no-limits-probe@example.invalid';
+
 interface ArboxApiResponse<T = unknown> {
   statusCode?: number;
+  results_count?: number;
+  resultsCount?: number;
   data?: T;
   extra?: Record<string, unknown>;
 }
@@ -106,11 +114,38 @@ export class ArboxApiError extends Error {
   }
 }
 
-function maskApiKey(key: string | null): string | null {
-  if (!key) return null;
-  const trimmed = key.trim();
-  if (trimmed.length <= 4) return '••••';
-  return `••••${trimmed.slice(-4)}`;
+function extractLocationIds(data: unknown): string[] {
+  const arr = Array.isArray(data)
+    ? data
+    : data && typeof data === 'object' && Array.isArray((data as { locations?: unknown[] }).locations)
+      ? (data as { locations: unknown[] }).locations
+      : [];
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawId = rec.id ?? rec.location_id ?? rec.branch_id ?? rec.club_location_id ?? rec.locationId;
+    if (rawId === undefined || rawId === null) continue;
+    const strId = String(rawId).trim();
+    if (!strId || seen.has(strId)) continue;
+    seen.add(strId);
+    ids.push(strId);
+  }
+  return ids;
+}
+
+function extractResultsCount(res: ArboxApiResponse<unknown>): number | null {
+  if (typeof res.results_count === 'number' && Number.isFinite(res.results_count)) {
+    return res.results_count;
+  }
+  if (typeof res.resultsCount === 'number' && Number.isFinite(res.resultsCount)) {
+    return res.resultsCount;
+  }
+  if (Array.isArray(res.data)) {
+    return res.data.length;
+  }
+  return null;
 }
 
 function sanitizeErrorText(raw: string, activeKey?: string | null): string {
@@ -499,15 +534,20 @@ export function mapRawArboxScheduleItem(
 }
 
 function buildValidatedUrl(baseUrl: string, apiPath: string, query?: Record<string, string | number | null | undefined>): string {
-  const safeBase = new URL(baseUrl);
+  const normalizedBase = normalizeArboxBaseUrl(baseUrl);
+  const safeBase = new URL(normalizedBase);
   if (safeBase.protocol !== 'https:' || safeBase.hostname !== ARBOX_ALLOWED_HOST) {
     throw new ArboxApiError(
       'כתובת השרת של Arbox אינה מורשית (מותר רק HTTPS לדומיין הרשמי arboxserver.arboxapp.com).',
       'server_error'
     );
   }
-  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
-  const full = new URL(`${safeBase.toString().replace(/\/+$/, '')}${normalizedPath}`);
+  let normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  const cleanBasePath = safeBase.pathname.replace(/\/+$/, '');
+  if (cleanBasePath.endsWith('/v3') && normalizedPath.startsWith('/v3/')) {
+    normalizedPath = normalizedPath.slice(3);
+  }
+  const full = new URL(`${safeBase.origin}${cleanBasePath}${normalizedPath}`);
   if (full.hostname !== ARBOX_ALLOWED_HOST) {
     throw new ArboxApiError('ניסיון גישה לכתובת שאינה מורשית נחסם.', 'server_error');
   }
@@ -569,23 +609,31 @@ export class ArboxService {
   private resolveCredentials(): {
     apiKey: string | null;
     apiKeySource: ArboxKeySource;
+    hasEnvApiKey: boolean;
+    hasDbApiKey: boolean;
+    envOverridesDbKey: boolean;
     baseUrl: string;
     locationId: string | null;
   } {
     const envCfg = getArboxEnvConfig();
     const dbCfg = getStoredArboxConfig();
 
+    const hasEnvApiKey = Boolean(envCfg.apiKey);
+    const hasDbApiKey = Boolean(dbCfg.apiKeyPlaintext);
     const apiKey = envCfg.apiKey || dbCfg.apiKeyPlaintext || null;
-    const apiKeySource: ArboxKeySource = envCfg.apiKey
+    const apiKeySource: ArboxKeySource = hasEnvApiKey
       ? 'env'
-      : dbCfg.apiKeyPlaintext
+      : hasDbApiKey
         ? 'db'
         : 'none';
 
     return {
       apiKey,
       apiKeySource,
-      baseUrl: envCfg.baseUrl || ARBOX_DEFAULT_BASE_URL,
+      hasEnvApiKey,
+      hasDbApiKey,
+      envOverridesDbKey: hasEnvApiKey && hasDbApiKey,
+      baseUrl: normalizeArboxBaseUrl(envCfg.baseUrl || ARBOX_DEFAULT_BASE_URL),
       locationId: dbCfg.locationId || envCfg.locationId || null,
     };
   }
@@ -602,7 +650,12 @@ export class ArboxService {
       bookingApiEnabled: dbCfg.bookingApiEnabled,
       hasApiKey: Boolean(creds.apiKey),
       apiKeySource: creds.apiKeySource,
-      apiKeyMasked: maskApiKey(creds.apiKey),
+      // Never return API key material (even partial suffixes) to logs, API responses, or UI
+      apiKeyMasked: null,
+      hasEnvApiKey: creds.hasEnvApiKey,
+      hasDbApiKey: creds.hasDbApiKey,
+      envOverridesDbKey: creds.envOverridesDbKey,
+      authHeaderName: 'apiKey',
       encryptionEnabled: Boolean(process.env.WA_CREDENTIALS_KEY?.trim()),
       updatedAt: dbCfg.updatedAt,
     };
@@ -632,6 +685,7 @@ export class ArboxService {
       connectionStatus,
       serviceActive: this.serviceActive,
       syncInProgress: Boolean(this.syncInFlight),
+      authStandbyActive: this.isAuthStandbyActive(),
       config,
       lastSyncAt: dbCfg.lastSyncAt,
       lastAttemptAt: dbCfg.lastAttemptAt,
@@ -974,43 +1028,215 @@ export class ArboxService {
     return this.emitStatus();
   }
 
+  private async runReadOnlyProbe(params: {
+    endpoint: string;
+    path: string;
+    query?: Record<string, string | number | null | undefined>;
+    operation: string;
+  }): Promise<{
+    check: ArboxEndpointCheckResult;
+    rawResponse: ArboxApiResponse<unknown> | null;
+    apiError: ArboxApiError | null;
+  }> {
+    try {
+      const res = await this.requestJson<unknown>({
+        method: 'GET',
+        path: params.path,
+        query: params.query,
+        operation: params.operation,
+        allowDuringAuthStandby: true,
+      });
+      const resultsCount = extractResultsCount(res);
+      const apiStatusCode =
+        typeof res.statusCode === 'number' && Number.isFinite(res.statusCode)
+          ? res.statusCode
+          : null;
+      return {
+        check: {
+          status: 'ok',
+          httpCode: 200,
+          apiStatusCode,
+          endpoint: params.endpoint,
+          resultsCount,
+          message:
+            resultsCount !== null
+              ? `תקין (HTTP 200${apiStatusCode !== null ? `, statusCode: ${apiStatusCode}` : ''}, תוצאות: ${resultsCount}).`
+              : `תקין (HTTP 200${apiStatusCode !== null ? `, statusCode: ${apiStatusCode}` : ''}).`,
+        },
+        rawResponse: res,
+        apiError: null,
+      };
+    } catch (err: unknown) {
+      const apiErr =
+        err instanceof ArboxApiError
+          ? err
+          : new ArboxApiError('שגיאה לא צפויה בבדיקת נקודת הקצה.', 'server_error');
+      const status: ArboxEndpointCheckResult['status'] =
+        apiErr.kind === 'pending_setup'
+          ? 'skipped'
+          : apiErr.kind === 'auth_error'
+            ? 'auth_error'
+            : 'error';
+      return {
+        check: {
+          status,
+          httpCode: apiErr.statusCode,
+          endpoint: params.endpoint,
+          resultsCount: null,
+          message: apiErr.message,
+        },
+        rawResponse: null,
+        apiError: apiErr,
+      };
+    }
+  }
+
   async testConnection(): Promise<{
     ok: boolean;
     message: string;
     locationsCount?: number;
+    diagnostics: ArboxConnectionDiagnostics;
     status: ArboxStatusSummary;
   }> {
     const now = new Date().toISOString();
     updateStoredArboxConfig({ lastAttemptAt: now });
+    const creds = this.resolveCredentials();
 
-    try {
-      const creds = this.resolveCredentials();
-      const res = await this.requestJson<unknown>({
-        method: 'GET',
-        path: '/locations',
-        query: creds.locationId ? { location_id: creds.locationId } : undefined,
-        operation: 'test_connection',
-        allowDuringAuthStandby: true,
+    if (!creds.apiKey) {
+      const missingErr = new ArboxApiError(
+        'חיבור Arbox ממתין להגדרה — לא הוגדר ARBOX_API_KEY בשרת או מפתח שמור ב-DB.',
+        'pending_setup'
+      );
+      const status = this.recordFailure('test_connection', missingErr);
+      const skipped = (endpoint: string): ArboxEndpointCheckResult => ({
+        status: 'skipped',
+        httpCode: null,
+        endpoint,
+        resultsCount: null,
+        message: 'דולג — אין מפתח API מוגדר.',
       });
-
-      // Also verify /schedule read permission so a key allowed only on /locations
-      // never clears auth_error standby and restarts a /schedule 401 loop.
-      const todayYmd = formatIsraelDateYmd(new Date());
-      await this.requestJson<unknown>({
-        method: 'GET',
-        path: '/schedule',
-        query: {
-          location_id: creds.locationId,
-          page: 1,
-          limit: 1,
-          from_date: todayYmd,
-          to_date: todayYmd,
+      const diagnostics: ArboxConnectionDiagnostics = {
+        checkedAt: now,
+        baseUrl: creds.baseUrl,
+        apiKeySource: creds.apiKeySource,
+        hasEnvApiKey: creds.hasEnvApiKey,
+        hasDbApiKey: creds.hasDbApiKey,
+        envOverridesDbKey: creds.envOverridesDbKey,
+        authHeaderName: 'apiKey',
+        authStandbyActive: false,
+        locations: skipped('GET /v3/locations'),
+        usersSearch: skipped('GET /v3/users/searchUser?type=email'),
+        schedule: skipped('GET /v3/schedule'),
+        locationValidation: {
+          status: 'skipped',
+          configuredLocationId: creds.locationId,
+          availableLocationIds: [],
+          message: 'דולג — אין מפתח API מוגדר.',
         },
-        operation: 'test_connection_schedule',
-        allowDuringAuthStandby: true,
-      });
+        diagnosisHebrew: missingErr.message,
+      };
+      return {
+        ok: false,
+        message: missingErr.message,
+        diagnostics,
+        status,
+      };
+    }
 
-      const list = Array.isArray(res.data) ? res.data : [];
+    // 3 independent strictly read-only probes (never short-circuit so manager sees full picture):
+    // 1) GET /locations without location_id filter so we can validate configured location_id against available IDs
+    const locationsProbe = await this.runReadOnlyProbe({
+      endpoint: 'GET /v3/locations',
+      path: '/locations',
+      operation: 'test_connection_locations',
+    });
+
+    // 2) GET /users/searchUser?type=email with reserved RFC .invalid email (zero customer PII returned)
+    const usersSearchProbe = await this.runReadOnlyProbe({
+      endpoint: 'GET /v3/users/searchUser?type=email',
+      path: '/users/searchUser',
+      query: {
+        type: 'email',
+        email: ARBOX_DIAGNOSTIC_PROBE_EMAIL,
+      },
+      operation: 'test_connection_users_search',
+    });
+
+    // 3) GET /schedule (same endpoint sync_schedule depends on)
+    const todayYmd = formatIsraelDateYmd(new Date());
+    const scheduleProbe = await this.runReadOnlyProbe({
+      endpoint: 'GET /v3/schedule',
+      path: '/schedule',
+      query: {
+        location_id: creds.locationId,
+        page: 1,
+        limit: 1,
+        from_date: todayYmd,
+        to_date: todayYmd,
+      },
+      operation: 'test_connection_schedule',
+    });
+
+    // Validate configured location_id against returned /locations IDs
+    const availableLocationIds = locationsProbe.rawResponse
+      ? extractLocationIds(locationsProbe.rawResponse.data)
+      : [];
+    const locationsCount =
+      locationsProbe.rawResponse && Array.isArray(locationsProbe.rawResponse.data)
+        ? locationsProbe.rawResponse.data.length
+        : availableLocationIds.length;
+
+    let locationValidation: ArboxLocationValidationResult;
+    if (locationsProbe.check.status !== 'ok') {
+      locationValidation = {
+        status: 'skipped',
+        configuredLocationId: creds.locationId,
+        availableLocationIds: [],
+        message: 'לא ניתן לאמת location_id מכיוון שקריאת /locations נכשלה.',
+      };
+    } else if (!creds.locationId) {
+      locationValidation = {
+        status: 'not_configured',
+        configuredLocationId: null,
+        availableLocationIds,
+        message:
+          availableLocationIds.length > 0
+            ? `לא הוגדר location_id (סניפים זמינים: ${availableLocationIds.join(', ')}).`
+            : 'לא הוגדר location_id ולא הוחזרו סניפים מזוהים.',
+      };
+    } else if (availableLocationIds.length === 0) {
+      locationValidation = {
+        status: 'skipped',
+        configuredLocationId: creds.locationId,
+        availableLocationIds: [],
+        message: `הוגדר location_id=${creds.locationId}, אך תגובת /locations לא כללה מזהי סניפים לבדיקה.`,
+      };
+    } else if (availableLocationIds.includes(creds.locationId.trim())) {
+      locationValidation = {
+        status: 'ok',
+        configuredLocationId: creds.locationId,
+        availableLocationIds,
+        message: `מזהה הסניף (${creds.locationId}) תקין וקיים ברשימת הסניפים.`,
+      };
+    } else {
+      locationValidation = {
+        status: 'mismatch',
+        configuredLocationId: creds.locationId,
+        availableLocationIds,
+        message: `מזהה הסניף המוגדר (${creds.locationId}) אינו מופיע ברשימת הסניפים הזמינים (${availableLocationIds.join(', ')}).`,
+      };
+    }
+
+    const envShadowNote = creds.envOverridesDbKey
+      ? ' שים לב: משתנה הסביבה ARBOX_API_KEY דורס כעת את המפתח השמור ב-DB.'
+      : '';
+    const locationMismatchNote =
+      locationValidation.status === 'mismatch'
+        ? ` בנוסף, ${locationValidation.message}`
+        : '';
+
+    // Only clear auth_standby and mark connected when /schedule succeeds (sync_schedule depends on it!)
+    if (scheduleProbe.check.status === 'ok') {
       this.authStandbyKeyFingerprint = null;
       this.authStandbyUntilManualReset = false;
       updateStoredArboxConfig({
@@ -1025,42 +1251,124 @@ export class ArboxService {
         resolveSystemFault({
           alertKey: 'arbox_auth_error',
           title: 'חיבור והרשאה ל-Arbox חזרו לפעול',
-          detail: `בדיקת החיבור הצליחה (${list.length} סניפים).`,
+          detail: `בדיקת החיבור הקריאה בלבד הצליחה עבור /schedule (${locationsCount} סניפים).`,
         });
         resolveSystemFault({
           alertKey: 'arbox_repeated_failures',
           title: 'החיבור ל-Arbox חזר לתפקוד תקין',
-          detail: `בדיקת החיבור הצליחה (${list.length} סניפים).`,
+          detail: `בדיקת החיבור הקריאה בלבד הצליחה עבור /schedule (${locationsCount} סניפים).`,
         });
       } catch {
         // Non-fatal
       }
+
+      const diagnosisParts: string[] = [];
+      if (locationsProbe.check.status === 'ok' && usersSearchProbe.check.status === 'ok') {
+        diagnosisParts.push(
+          `כל 3 הבדיקות (locations, users/searchUser, schedule) הצליחו${locationsCount > 0 ? ` (${locationsCount} סניפים)` : ''}. מצב auth_standby שוחרר.`
+        );
+      } else {
+        diagnosisParts.push(
+          'קריאת לוח האימונים (/schedule) הצליחה ומצב auth_standby שוחרר.'
+        );
+        if (usersSearchProbe.check.status === 'auth_error') {
+          diagnosisParts.push('שימו לב: חיפוש משתמשים (users/searchUser) החזיר שגיאת הרשאה (401/403).');
+        }
+        if (locationsProbe.check.status !== 'ok') {
+          diagnosisParts.push(`בדיקת /locations לא הצליחה (${locationsProbe.check.httpCode ?? 'שגיאה'}).`);
+        }
+      }
+      if (locationMismatchNote) diagnosisParts.push(locationMismatchNote.trim());
+      if (envShadowNote) diagnosisParts.push(envShadowNote.trim());
+
+      const diagnosisHebrew = diagnosisParts.join(' ');
       const status = this.emitStatus();
-      this.logLine('info', 'test_connection_ok', `locations=${list.length}`);
+      const diagnostics: ArboxConnectionDiagnostics = {
+        checkedAt: now,
+        baseUrl: creds.baseUrl,
+        apiKeySource: creds.apiKeySource,
+        hasEnvApiKey: creds.hasEnvApiKey,
+        hasDbApiKey: creds.hasDbApiKey,
+        envOverridesDbKey: creds.envOverridesDbKey,
+        authHeaderName: 'apiKey',
+        authStandbyActive: Boolean(status.authStandbyActive),
+        locations: locationsProbe.check,
+        usersSearch: usersSearchProbe.check,
+        schedule: scheduleProbe.check,
+        locationValidation,
+        diagnosisHebrew,
+      };
+      this.logLine(
+        'info',
+        'test_connection_ok',
+        `source=${creds.apiKeySource} locations=${locationsProbe.check.status} usersSearch=${usersSearchProbe.check.status} schedule=${scheduleProbe.check.status}`
+      );
       logActivity({
         category: 'bot_action',
         level: 'info',
         title: 'בדיקת חיבור ל-Arbox הצליחה',
-        details: `סניפים שזוהו: ${list.length}`,
+        details: diagnosisHebrew,
       });
       return {
         ok: true,
-        message: `החיבור ל-Arbox תקין (זוהו ${list.length} סניפים).`,
-        locationsCount: list.length,
-        status,
-      };
-    } catch (err: unknown) {
-      const apiErr =
-        err instanceof ArboxApiError
-          ? err
-          : new ArboxApiError('שגיאה לא צפויה בבדיקת החיבור.', 'server_error');
-      const status = this.recordFailure('test_connection', apiErr);
-      return {
-        ok: false,
-        message: apiErr.message,
+        message: diagnosisHebrew,
+        locationsCount,
+        diagnostics,
         status,
       };
     }
+
+    // /schedule probe failed — preserve or activate auth_standby without repeat-alert flooding
+    const primaryErr =
+      scheduleProbe.apiError ??
+      new ArboxApiError('בדיקת הגישה ל-/schedule נכשלה.', 'server_error');
+
+    let diagnosisHebrew: string;
+    if (
+      usersSearchProbe.check.status === 'ok' &&
+      scheduleProbe.check.status === 'auth_error'
+    ) {
+      diagnosisHebrew =
+        `מפתח ה-API הפעיל (מקור: ${creds.apiKeySource === 'env' ? 'ARBOX_API_KEY' : 'DB'}) תקין עבור חיפוש משתמשים (GET /v3/users/searchUser החזיר HTTP 200), אך נדחה (HTTP ${scheduleProbe.check.httpCode ?? '401/403'}) בקריאת לוח האימונים (GET /v3/schedule). הסיבה הסבירה: חסרה הרשאה/Scope ללוח אימונים (schedule) במפתח זה ב-Arbox, או מזהה סניף שאינו מורשה. מצב auth_standby נשמר כדי למנוע הצפת 401.` +
+        locationMismatchNote +
+        envShadowNote;
+    } else if (
+      usersSearchProbe.check.status === 'auth_error' &&
+      scheduleProbe.check.status === 'auth_error'
+    ) {
+      diagnosisHebrew =
+        `גם חיפוש משתמשים (users/searchUser) וגם לוח האימונים (schedule) החזירו שגיאת הרשאה (HTTP ${scheduleProbe.check.httpCode ?? '401/403'}). המפתח הפעיל (מקור: ${creds.apiKeySource === 'env' ? 'משתנה סביבה ARBOX_API_KEY' : 'DB'}) כנראה שגוי, פג תוקף או הוחלף. מצב auth_standby נשמר.` +
+        envShadowNote;
+    } else {
+      diagnosisHebrew =
+        `בדיקת לוח האימונים (GET /v3/schedule) נכשלה (HTTP ${scheduleProbe.check.httpCode ?? 'רשת'}): ${primaryErr.message}` +
+        locationMismatchNote +
+        envShadowNote;
+    }
+
+    const status = this.recordFailure('test_connection_schedule', primaryErr);
+    const diagnostics: ArboxConnectionDiagnostics = {
+      checkedAt: now,
+      baseUrl: creds.baseUrl,
+      apiKeySource: creds.apiKeySource,
+      hasEnvApiKey: creds.hasEnvApiKey,
+      hasDbApiKey: creds.hasDbApiKey,
+      envOverridesDbKey: creds.envOverridesDbKey,
+      authHeaderName: 'apiKey',
+      authStandbyActive: Boolean(status.authStandbyActive),
+      locations: locationsProbe.check,
+      usersSearch: usersSearchProbe.check,
+      schedule: scheduleProbe.check,
+      locationValidation,
+      diagnosisHebrew,
+    };
+    return {
+      ok: false,
+      message: diagnosisHebrew,
+      locationsCount: locationsProbe.check.status === 'ok' ? locationsCount : undefined,
+      diagnostics,
+      status,
+    };
   }
 
   async syncSchedule(options?: {

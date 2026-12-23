@@ -12,7 +12,9 @@ import {
   Wifi,
 } from 'lucide-react';
 import type {
+  ArboxConnectionDiagnostics,
   ArboxConnectionStatus,
+  ArboxEndpointCheckResult,
   ArboxErrorLogEntry,
   ArboxPaymentSummary,
   ArboxSessionRecord,
@@ -25,6 +27,7 @@ interface ArboxViewProps {
   sessions: ArboxSessionRecord[];
   errors: ArboxErrorLogEntry[];
   payments: ArboxPaymentSummary | null;
+  diagnostics: ArboxConnectionDiagnostics | null;
   loading: boolean;
   busy: boolean;
   actionMessage: { type: 'success' | 'error'; text: string } | null;
@@ -84,6 +87,7 @@ export function ArboxView({
   sessions,
   errors,
   payments,
+  diagnostics,
   loading,
   busy,
   actionMessage,
@@ -263,6 +267,135 @@ export function ArboxView({
           </div>
         </div>
 
+        {status?.config.envOverridesDbKey && (
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <span>
+              שים לב: קיימים שני מקורות מפתח במקביל — משתנה הסביבה{' '}
+              <span className="font-mono font-semibold" dir="ltr">ARBOX_API_KEY</span>{' '}
+              גובר כעת על המפתח השמור ב־DB. עדכון המפתח בטופס למטה לא ייכנס לתוקף כל עוד משתנה הסביבה מוגדר בשרת.
+            </span>
+          </div>
+        )}
+
+        {status?.authStandbyActive && (
+          <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+            <span>
+              מצב <span className="font-mono font-semibold" dir="ltr">auth_standby</span> פעיל: הסנכרון האוטומטי מול Arbox הושהה לאחר שגיאת 401/403 כדי למנוע הצפת בקשות. המצב ישוחרר רק לאחר שבדיקת קריאת <span className="font-mono" dir="ltr">GET /v3/schedule</span> תחזור תקינה.
+            </span>
+          </div>
+        )}
+
+        {diagnostics && (
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold text-slate-900">
+                תוצאות בדיקת חיבור והרשאות (קריאה בלבד)
+              </h3>
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                {formatDateTime(diagnostics.checkedAt)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg p-2.5">
+              <div>
+                <span className="text-slate-400">כתובת בסיס: </span>
+                <span className="font-mono text-slate-800 break-all" dir="ltr">
+                  {diagnostics.baseUrl}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400">כותרת אימות: </span>
+                <span className="font-mono text-slate-800" dir="ltr">
+                  {diagnostics.authHeaderName}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400">מקור מפתח פעיל: </span>
+                <span className="font-semibold text-slate-800">
+                  {diagnostics.apiKeySource === 'env'
+                    ? 'משתנה סביבה (ARBOX_API_KEY)'
+                    : diagnostics.apiKeySource === 'db'
+                      ? 'DB שמור בשרת'
+                      : 'לא מוגדר'}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {[diagnostics.locations, diagnostics.usersSearch, diagnostics.schedule].map(
+                (probe: ArboxEndpointCheckResult) => {
+                  const tone =
+                    probe.status === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : probe.status === 'auth_error'
+                        ? 'bg-red-50 border-red-200 text-red-900'
+                        : probe.status === 'error'
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : 'bg-white border-slate-200 text-slate-600';
+                  const label =
+                    probe.status === 'ok'
+                      ? 'תקין'
+                      : probe.status === 'auth_error'
+                        ? 'שגיאת הרשאה'
+                        : probe.status === 'error'
+                          ? 'שגיאה'
+                          : 'דולג';
+                  return (
+                    <div
+                      key={probe.endpoint}
+                      className={`px-3 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 ${tone}`}
+                    >
+                      <div className="space-y-0.5">
+                        <p className="font-mono font-semibold" dir="ltr">
+                          {probe.endpoint}
+                        </p>
+                        <p className="text-[11px]">{probe.message}</p>
+                      </div>
+                      <span className="font-semibold shrink-0">
+                        {label}
+                        {probe.httpCode ? ` (${probe.httpCode})` : ''}
+                      </span>
+                    </div>
+                  );
+                }
+              )}
+
+              <div
+                className={`px-3 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 ${
+                  diagnostics.locationValidation.status === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : diagnostics.locationValidation.status === 'mismatch'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-white border-slate-200 text-slate-700'
+                }`}
+              >
+                <div className="space-y-0.5">
+                  <p className="font-mono font-semibold" dir="ltr">
+                    location_id
+                  </p>
+                  <p className="text-[11px]">{diagnostics.locationValidation.message}</p>
+                </div>
+                <span className="font-semibold shrink-0">
+                  {diagnostics.locationValidation.status === 'ok'
+                    ? 'תואם'
+                    : diagnostics.locationValidation.status === 'mismatch'
+                      ? 'אי-התאמה'
+                      : diagnostics.locationValidation.status === 'not_configured'
+                        ? 'לא הוגדר'
+                        : 'לא נבדק'}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-3 bg-white border border-slate-200 rounded-lg text-slate-800">
+              <span className="font-semibold">אבחנה: </span>
+              {diagnostics.diagnosisHebrew}
+            </div>
+          </div>
+        )}
+
         {status?.lastErrorMessage && (
           <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
             <span className="font-semibold">שגיאה אחרונה: </span>
@@ -314,8 +447,8 @@ export function ArboxView({
             <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 font-medium">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>
-                מפתח שמור בשרת ({status.config.apiKeyMasked ?? '••••'} · מקור:{' '}
-                {status.config.apiKeySource === 'env' ? 'משתנה סביבה' : 'DB מוצפן/שרת'})
+                מפתח מוגדר בשרת (מקור:{' '}
+                {status.config.apiKeySource === 'env' ? 'משתנה סביבה ARBOX_API_KEY' : 'DB מוצפן/שרת'})
               </span>
             </span>
           )}
