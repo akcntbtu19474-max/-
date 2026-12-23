@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { reportSystemFault, resolveSystemFault } from './alertService.ts';
 import {
   ARBOX_ALLOWED_HOST,
@@ -36,6 +37,50 @@ const ISRAEL_TZ = 'Asia/Jerusalem';
 
 export const ARBOX_WEBHOOK_NOTE =
   'בתיעוד הרשמי של Arbox API v3 לא מפורסם API עצמאי לרישום Webhooks ישירים (אירועי Webhooks מועברים לרוב דרך Zapier/Make). לכן המערכת משתמשת במנגנון Polling מבוקר מהשרת (ברירת מחדל: כל 5 דקות) + סנכרון ידני. הנתונים אינם מוצגים כ"זמן אמת" אם עברו את סף העדכניות.';
+
+export interface ArboxApiCapabilities {
+  scheduleRead: boolean;
+  directBooking: boolean;
+  customerLookupByPhone: boolean;
+  membershipRead: boolean;
+  membershipFreezeExecution: boolean;
+  note: string;
+}
+
+/**
+ * Factual capability matrix of the currently verified Arbox endpoints in this codebase
+ * (GET /locations, GET /schedule, POST /schedule/bookSession).
+ * Never claim or simulate customer/membership/freeze API calls that are not verified.
+ */
+export function getArboxApiCapabilities(): ArboxApiCapabilities {
+  return {
+    scheduleRead: true,
+    directBooking: true,
+    customerLookupByPhone: false,
+    membershipRead: false,
+    membershipFreezeExecution: false,
+    note: 'אינטגרציית Arbox הקיימת תומכת בקריאת סניפים ולוח אימונים (GET /locations, GET /schedule) ובתשתית הרשמה ישירה (POST /schedule/bookSession, מאחורי דגל bookingApiEnabled). חיפוש מתאמנים לפי טלפון, קריאת מנויים/כרטיסיות וביצוע הקפאת מנוי דרך API אינם זמינים/מאומתים בגרסה זו ונדרשים לטיפול ידני ב-Arbox.',
+  };
+}
+
+function keyFingerprint(key: string | null | undefined): string | null {
+  const trimmed = key?.trim();
+  if (!trimmed) return null;
+  return crypto.createHash('sha256').update(trimmed).digest('hex').slice(0, 16);
+}
+
+const DELETED_OR_INACTIVE_STATUS_RE = /^(?:deleted|removed|inactive|archived|disabled|hidden|draft|void)$/i;
+const CANCELLED_STATUS_RE = /^(?:cancelled|canceled)$/i;
+
+export function isArboxSessionCancelled(status: string | null | undefined): boolean {
+  if (!status) return false;
+  return CANCELLED_STATUS_RE.test(status.trim());
+}
+
+export function isArboxSessionDeletedOrInactive(status: string | null | undefined): boolean {
+  if (!status) return false;
+  return DELETED_OR_INACTIVE_STATUS_RE.test(status.trim());
+}
 
 type FetchLike = typeof fetch;
 
@@ -239,6 +284,22 @@ export function mapRawArboxScheduleItem(
       : '';
   if (!arboxScheduleId) return null;
 
+  // Reject explicitly deleted, archived, or inactive sessions so they never leak into schedule queries
+  const rawStatusCheck = asCleanString(raw.status, 40);
+  if (
+    raw.is_deleted === true ||
+    raw.deleted === true ||
+    raw.is_active === false ||
+    raw.active === false ||
+    raw.is_active === 0 ||
+    raw.active === 0 ||
+    raw.is_deleted === 1 ||
+    raw.deleted === 1 ||
+    isArboxSessionDeletedOrInactive(rawStatusCheck)
+  ) {
+    return null;
+  }
+
   const classObj = asObject(raw.class);
   const occupancyObj = asObject(raw.occupancy);
   const capacityObj = asObject(raw.capacity);
@@ -396,9 +457,21 @@ export function mapRawArboxScheduleItem(
     countActiveArrayItems(raw.waiting_list) ??
     null;
 
-  const sessionStatus =
-    asCleanString(raw.status, 40) ??
-    (raw.is_cancelled === true || raw.cancelled === true ? 'cancelled' : null);
+  const isCancelledFlag =
+    raw.is_cancelled === true ||
+    raw.cancelled === true ||
+    raw.is_canceled === true ||
+    raw.canceled === true ||
+    raw.is_cancelled === 1 ||
+    raw.cancelled === 1 ||
+    isArboxSessionCancelled(rawStatusCheck);
+  const isClosedUnbookable =
+    raw.is_bookable === false || raw.bookable === false
+      ? 'closed'
+      : null;
+  const sessionStatus = isCancelledFlag
+    ? 'cancelled'
+    : (rawStatusCheck?.toLowerCase() ?? isClosedUnbookable);
 
   const locRaw = raw.location_id ?? raw.locationId ?? raw.branch_id ?? fallbackLocationId;
   const locationId =
@@ -456,10 +529,41 @@ export class ArboxService {
   private lastRequestAtMs = 0;
   private fetchImpl: FetchLike = fetch;
   private serviceActive = false;
+  private authStandbyKeyFingerprint: string | null = null;
+  private authStandbyUntilManualReset = false;
 
   /** Strictly for automated tests with mock fetch — never used in production */
   setFetchForTesting(customFetch: FetchLike | null): void {
     this.fetchImpl = customFetch ?? fetch;
+  }
+
+  /** Reset in-memory circuit-breaker state strictly for automated tests */
+  resetCircuitBreakerForTesting(): void {
+    this.authStandbyKeyFingerprint = null;
+    this.authStandbyUntilManualReset = false;
+  }
+
+  isAuthStandbyActive(): boolean {
+    const creds = this.resolveCredentials();
+    if (!creds.apiKey) return false;
+    const fp = keyFingerprint(creds.apiKey);
+    if (this.authStandbyUntilManualReset && this.authStandbyKeyFingerprint === fp) {
+      return true;
+    }
+    const dbCfg = getStoredArboxConfig();
+    if (dbCfg.authStandbyKeyFingerprint && dbCfg.authStandbyKeyFingerprint === fp) {
+      // Honor persisted standby across server restarts for the exact same failed key
+      this.authStandbyKeyFingerprint = fp;
+      this.authStandbyUntilManualReset = true;
+      return true;
+    }
+    if (dbCfg.connectionStatus === 'auth_error' && !dbCfg.authStandbyKeyFingerprint) {
+      // Legacy auth_error row without fingerprint: fail closed until manual verification succeeds
+      this.authStandbyKeyFingerprint = fp;
+      this.authStandbyUntilManualReset = true;
+      return true;
+    }
+    return false;
   }
 
   private resolveCredentials(): {
@@ -570,12 +674,20 @@ export class ArboxService {
     query?: Record<string, string | number | null | undefined>;
     body?: Record<string, unknown>;
     operation: string;
+    allowDuringAuthStandby?: boolean;
   }): Promise<ArboxApiResponse<T>> {
     const creds = this.resolveCredentials();
     if (!creds.apiKey) {
       throw new ArboxApiError(
         'חיבור Arbox ממתין להגדרה — לא הוגדר ARBOX_API_KEY בשרת.',
         'pending_setup'
+      );
+    }
+    if (!params.allowDuringAuthStandby && this.isAuthStandbyActive()) {
+      throw new ArboxApiError(
+        'הפניות האוטומטיות ל-Arbox מושהות עקב שגיאת הרשאה (401/403). יש לעדכן ARBOX_API_KEY או להריץ בדיקת חיבור ידנית.',
+        'auth_error',
+        401
       );
     }
 
@@ -666,7 +778,8 @@ export class ArboxService {
               res.status
             );
             if (attempt < MAX_RETRIES) {
-              await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+              const jitter = 0.8 + Math.random() * 0.4;
+              await new Promise((r) => setTimeout(r, Math.round(500 * Math.pow(2, attempt) * jitter)));
               continue;
             }
             throw lastError;
@@ -756,13 +869,31 @@ export class ArboxService {
 
       const currentCfg = getStoredArboxConfig();
       if (err.kind === 'auth_error') {
+        const creds = this.resolveCredentials();
+        const fp = keyFingerprint(creds.apiKey);
+        this.authStandbyKeyFingerprint = fp;
+        this.authStandbyUntilManualReset = true;
+        updateStoredArboxConfig({
+          authStandbyKeyFingerprint: fp,
+        });
+        // Stop automatic polling immediately so an invalid/expired key NEVER creates a 401 request storm!
+        if (this.pollTimer) {
+          clearInterval(this.pollTimer);
+          this.pollTimer = null;
+        }
+        this.logLine(
+          'error',
+          'polling_paused_auth_error',
+          `Automatic polling paused (persisted) after HTTP ${err.statusCode ?? '401/403'} until ARBOX_API_KEY/config changes or a manual test succeeds.`
+        );
         try {
           reportSystemFault({
             alertKey: 'arbox_auth_error',
-            title: 'שגיאת הרשאה מול Arbox API',
-            detail: `הבקשה ל-Arbox (${operation}) נכשלה בקוד ${err.statusCode ?? '401/403'}. יש לבדוק את ARBOX_API_KEY והרשאות הסניף. ${err.message}`,
+            title: 'שגיאת הרשאה מול Arbox API (סנכרון אוטומטי הושהה)',
+            detail: `הבקשה ל-Arbox (${operation}) נכשלה בקוד ${err.statusCode ?? '401/403'}. כדי למנוע הצפת בקשות, הסנכרון האוטומטי הושהה באופן קבוע (גם לאחר הפעלה מחדש) עד לעדכון ARBOX_API_KEY ובדיקת חיבור ידנית. ${err.message}`,
             severity: 'critical',
             cooldownMs: 30 * 60_000,
+            suppressUnchangedRepeats: true,
           });
         } catch {
           // Non-fatal alert error
@@ -803,12 +934,21 @@ export class ArboxService {
 
     if (input.apiKey !== undefined) {
       patch.apiKey = input.apiKey;
-      // Reset connection status when API key changes
+      // Reset connection status & auth standby when API key changes
+      this.authStandbyKeyFingerprint = null;
+      this.authStandbyUntilManualReset = false;
       const envKey = getArboxEnvConfig().apiKey;
       const hasNewKey = Boolean(envKey || (input.apiKey && input.apiKey.trim()));
       patch.connectionStatus = hasNewKey ? 'disconnected' : 'pending_setup';
       patch.lastErrorMessage = null;
       patch.lastErrorCode = null;
+      patch.resetErrorCount = true;
+      patch.authStandbyKeyFingerprint = null;
+    } else if (input.locationId !== undefined) {
+      // Allow a fresh check when branch/location ID is updated
+      this.authStandbyKeyFingerprint = null;
+      this.authStandbyUntilManualReset = false;
+      patch.authStandbyKeyFingerprint = null;
     }
 
     updateStoredArboxConfig(patch);
@@ -817,12 +957,16 @@ export class ArboxService {
   }
 
   clearStoredApiKey(): ArboxStatusSummary {
+    this.authStandbyKeyFingerprint = null;
+    this.authStandbyUntilManualReset = false;
     const envKey = getArboxEnvConfig().apiKey;
     updateStoredArboxConfig({
       apiKey: null,
       connectionStatus: envKey ? 'disconnected' : 'pending_setup',
       lastErrorMessage: null,
       lastErrorCode: null,
+      resetErrorCount: true,
+      authStandbyKeyFingerprint: null,
     });
     if (!envKey) {
       this.stopPolling();
@@ -846,15 +990,37 @@ export class ArboxService {
         path: '/locations',
         query: creds.locationId ? { location_id: creds.locationId } : undefined,
         operation: 'test_connection',
+        allowDuringAuthStandby: true,
+      });
+
+      // Also verify /schedule read permission so a key allowed only on /locations
+      // never clears auth_error standby and restarts a /schedule 401 loop.
+      const todayYmd = formatIsraelDateYmd(new Date());
+      await this.requestJson<unknown>({
+        method: 'GET',
+        path: '/schedule',
+        query: {
+          location_id: creds.locationId,
+          page: 1,
+          limit: 1,
+          from_date: todayYmd,
+          to_date: todayYmd,
+        },
+        operation: 'test_connection_schedule',
+        allowDuringAuthStandby: true,
       });
 
       const list = Array.isArray(res.data) ? res.data : [];
+      this.authStandbyKeyFingerprint = null;
+      this.authStandbyUntilManualReset = false;
       updateStoredArboxConfig({
         connectionStatus: 'connected',
         lastErrorMessage: null,
         lastErrorCode: null,
         resetErrorCount: true,
+        authStandbyKeyFingerprint: null,
       });
+      this.restartPollingIfActive();
       try {
         resolveSystemFault({
           alertKey: 'arbox_auth_error',
@@ -920,6 +1086,17 @@ export class ArboxService {
       return { ok: false, syncedCount: 0, error: 'ממתין להגדרת מפתח API.', status };
     }
 
+    // Circuit breaker: NEVER hammer Arbox on polling / on-demand while in 401/403 auth standby
+    const reason = options?.reason ?? 'manual';
+    if (reason !== 'manual' && this.isAuthStandbyActive()) {
+      return {
+        ok: false,
+        syncedCount: 0,
+        error: 'הסנכרון האוטומטי מול Arbox מושהה עקב שגיאת הרשאה (401/403). יש לבדוק את ARBOX_API_KEY ולהריץ בדיקת חיבור ידנית.',
+        status: this.getStatusSummary(),
+      };
+    }
+
     const todayYmd = formatIsraelDateYmd(new Date());
     const fromDate = options?.fromDate ?? todayYmd;
     const toDate = options?.toDate ?? addDaysToYmd(todayYmd, DEFAULT_SYNC_WINDOW_DAYS);
@@ -932,6 +1109,7 @@ export class ArboxService {
       try {
         const allSessions: ArboxSessionRecord[] = [];
         const seenIds = new Set<string>();
+        const seenSlotKeys = new Set<string>();
         const limit = 200;
         const maxPages = 5;
 
@@ -947,6 +1125,7 @@ export class ArboxService {
               to_date: toDate,
             },
             operation: 'sync_schedule',
+            allowDuringAuthStandby: reason === 'manual',
           });
 
           const rawItems = extractRawScheduleItems(res);
@@ -968,7 +1147,10 @@ export class ArboxService {
               continue;
             }
             if (seenIds.has(mapped.arboxScheduleId)) continue;
+            const slotKey = `${mapped.date}|${mapped.startTime}|${mapped.name.trim().toLowerCase()}|${mapped.locationId ?? ''}`;
+            if (seenSlotKeys.has(slotKey)) continue;
             seenIds.add(mapped.arboxScheduleId);
+            seenSlotKeys.add(slotKey);
             allSessions.push(mapped);
             addedThisPage++;
           }
@@ -979,13 +1161,17 @@ export class ArboxService {
         }
 
         replaceArboxSessionsForRange(fromDate, toDate, allSessions);
+        this.authStandbyKeyFingerprint = null;
+        this.authStandbyUntilManualReset = false;
         updateStoredArboxConfig({
           connectionStatus: 'connected',
           lastSyncAt: attemptAt,
           lastErrorMessage: null,
           lastErrorCode: null,
           resetErrorCount: true,
+          authStandbyKeyFingerprint: null,
         });
+        this.restartPollingIfActive();
         try {
           resolveSystemFault({
             alertKey: 'arbox_auth_error',
@@ -1068,6 +1254,16 @@ export class ArboxService {
       };
     }
 
+    if (status.connectionStatus === 'auth_error' || this.isAuthStandbyActive()) {
+      return {
+        sessions: [],
+        status,
+        freshness: 'unavailable',
+        isLiveFetch: false,
+        lastLiveError: status.lastErrorMessage ?? 'שגיאת הרשאה מול Arbox (401/403)',
+      };
+    }
+
     let isLiveFetch = false;
     let lastLiveError: string | null = null;
 
@@ -1103,6 +1299,17 @@ export class ArboxService {
         if (!synced.ok) {
           lastLiveError = synced.error ?? synced.status.lastErrorMessage ?? null;
         }
+      }
+
+      // Never fall through and serve old cached sessions if the refresh just tripped auth_error!
+      if (status.connectionStatus === 'auth_error' || this.isAuthStandbyActive()) {
+        return {
+          sessions: [],
+          status,
+          freshness: 'unavailable',
+          isLiveFetch: false,
+          lastLiveError: lastLiveError ?? status.lastErrorMessage ?? 'שגיאת הרשאה מול Arbox (401/403)',
+        };
       }
     }
 
@@ -1365,9 +1572,20 @@ export class ArboxService {
       this.logLine('info', 'polling_standby', 'pending_setup (no ARBOX_API_KEY configured)');
       return;
     }
+    if (this.isAuthStandbyActive()) {
+      this.logLine('error', 'polling_standby', 'auth_error standby (paused until API key changes or manual test succeeds)');
+      return;
+    }
 
     const intervalMs = Math.max(config.syncIntervalMinutes, 1) * 60_000;
     this.pollTimer = setInterval(() => {
+      if (this.isAuthStandbyActive()) {
+        if (this.pollTimer) {
+          clearInterval(this.pollTimer);
+          this.pollTimer = null;
+        }
+        return;
+      }
       void this.syncSchedule({ reason: 'polling' });
     }, intervalMs);
     this.pollTimer.unref?.();

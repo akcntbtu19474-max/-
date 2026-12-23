@@ -25,6 +25,7 @@ import {
   setManagerAlertTransportProvider,
 } from './alertService.ts';
 import { tryHandleArboxQuery } from './arboxQuery.ts';
+import { tryHandleFreezeConversationTurn } from './freezeService.ts';
 import { setArboxPaymentTransportProvider } from './arboxPaymentService.ts';
 import { arboxService } from './arboxService.ts';
 import { runtimeCache } from './cache.ts';
@@ -344,7 +345,7 @@ export function classifyDisconnectError(
       stopAutoReconnect: false,
       immediateEligible: false,
       delayFloorMs: BASE_RECONNECT_DELAY_MS,
-      reportImmediateFault: true,
+      reportImmediateFault: false,
       reasonHebrew: 'אבד קשר רשת / חריגת זמן מול שרתי WhatsApp (408 Connection Lost/Timed Out)',
     };
   }
@@ -359,7 +360,7 @@ export function classifyDisconnectError(
       stopAutoReconnect: false,
       immediateEligible: false,
       delayFloorMs: DNS_MIN_RECONNECT_DELAY_MS,
-      reportImmediateFault: true,
+      reportImmediateFault: false,
       reasonHebrew: `שגיאת DNS / זמינות רשת זמנית (${sanitizeLogText(msg || 'ENOTFOUND')})`,
     };
   }
@@ -374,7 +375,7 @@ export function classifyDisconnectError(
       stopAutoReconnect: false,
       immediateEligible: false,
       delayFloorMs: BASE_RECONNECT_DELAY_MS,
-      reportImmediateFault: true,
+      reportImmediateFault: false,
       reasonHebrew: `תקלת זרם זמנית ב-WhatsApp (${sanitizeLogText(msg || 'stream errored out')})`,
     };
   }
@@ -389,7 +390,7 @@ export function classifyDisconnectError(
       stopAutoReconnect: false,
       immediateEligible: false,
       delayFloorMs: BASE_RECONNECT_DELAY_MS,
-      reportImmediateFault: true,
+      reportImmediateFault: false,
       reasonHebrew: `שגיאת רשת זמנית (${sanitizeLogText(msg)})`,
     };
   }
@@ -402,7 +403,7 @@ export function classifyDisconnectError(
       stopAutoReconnect: false,
       immediateEligible: false,
       delayFloorMs: BASE_RECONNECT_DELAY_MS,
-      reportImmediateFault: true,
+      reportImmediateFault: false,
       reasonHebrew: 'החיבור נסגר על ידי השרת (428 Connection Closed)',
     };
   }
@@ -415,7 +416,7 @@ export function classifyDisconnectError(
       stopAutoReconnect: false,
       immediateEligible: false,
       delayFloorMs: DNS_MIN_RECONNECT_DELAY_MS,
-      reportImmediateFault: true,
+      reportImmediateFault: false,
       reasonHebrew: 'שירות WhatsApp אינו זמין זמנית (503 Unavailable)',
     };
   }
@@ -428,7 +429,7 @@ export function classifyDisconnectError(
     stopAutoReconnect: false,
     immediateEligible: false,
     delayFloorMs: BASE_RECONNECT_DELAY_MS,
-    reportImmediateFault: true,
+    reportImmediateFault: false,
     reasonHebrew: sanitizeLogText(msg || 'החיבור לשרתי WhatsApp נסגר'),
   };
 }
@@ -1547,6 +1548,20 @@ export class WhatsAppManager {
       details: `[${category}] ${reason} · ממתין ${(delayMs / 1000).toFixed(1)} שנ׳ (הסשן השמור נשמר).`,
     });
 
+    // Alert managers on persistent outage (downtime >= 90s or >= 3 consecutive retries)
+    // instead of spamming on every brief self-healing transient Stream/network drop.
+    const downtimeSecNow = this.disconnectedSinceMs
+      ? Math.max(0, Math.round((Date.now() - this.disconnectedSinceMs) / 1000))
+      : 0;
+    if (this.reconnectAttempts >= 3 || downtimeSecNow >= 90) {
+      reportSystemFault({
+        alertKey: 'wa_disconnected',
+        title: 'ניתוק מתמשך מחיבור WhatsApp',
+        detail: `${reason} (ניסיון ${this.reconnectAttempts}, משך ניתוק: ${downtimeSecNow} שנ׳). המערכת ממשיכה לנסות להתחבר אוטומטית עם הסשן השמור.`,
+        severity: downtimeSecNow >= 300 || this.reconnectAttempts >= this.highReconnectAlertThreshold ? 'critical' : 'warning',
+      });
+    }
+
     // Escalate to managers after threshold failures while continuing controlled retries
     if (
       this.reconnectAttempts === this.highReconnectAlertThreshold ||
@@ -1566,7 +1581,15 @@ export class WhatsAppManager {
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.manualDisconnect || this.shuttingDown || this.nonRecoverableStop) return;
+      if (
+        this.manualDisconnect ||
+        this.shuttingDown ||
+        this.nonRecoverableStop ||
+        this.connectInFlight ||
+        this.reconnectInFlight
+      ) {
+        return;
+      }
       void this.connect();
     }, delayMs);
     this.reconnectTimer.unref?.();
@@ -2219,12 +2242,14 @@ export class WhatsAppManager {
         if (!this.disconnectedSinceMs) {
           this.disconnectedSinceMs = Date.now();
         }
-        reportSystemFault({
-          alertKey: 'wa_disconnected',
-          title: 'כשל באתחול חיבור WhatsApp',
-          detail: classified.reasonHebrew,
-          severity: 'warning',
-        });
+        if (classified.reportImmediateFault) {
+          reportSystemFault({
+            alertKey: 'wa_disconnected',
+            title: 'כשל באתחול חיבור WhatsApp',
+            detail: classified.reasonHebrew,
+            severity: 'warning',
+          });
+        }
         this.scheduleReconnect(
           classified.reasonHebrew,
           classified.code,
@@ -2490,6 +2515,17 @@ export class WhatsAppManager {
             if (refreshed) {
               eventBus.publish({ type: 'conversation_updated', payload: refreshed });
             }
+          },
+          onFreezeCustomerNotify: async (phoneE164, notifyText) => {
+            if (!transport) {
+              return { ok: false, error: 'WhatsApp אינו מחובר' };
+            }
+            const jid = phoneToWhatsAppJid(phoneE164);
+            if (!jid) return { ok: false, error: 'מספר לקוח לא תקין' };
+            const sent = await transport.sendText(jid, sanitizeCustomerFacingReply(notifyText));
+            const sentId = sent?.key?.id?.trim();
+            if (sentId) markWaMessageProcessed(sentId);
+            return { ok: true };
           },
           sendReply: async (toE164, replyText) => {
             if (!transport) {
@@ -3291,6 +3327,90 @@ export class WhatsAppManager {
         withinTarget3s: endToEndMs <= 3000,
         responseSource: 'fast_reply',
         modelUsed: `arbox:${arboxMatch.intent}`,
+        retryCount: 0,
+      };
+    }
+
+    // 1.75. Multi-turn membership freeze request collection (one question at a time, manager approval required)
+    const freezeMatch = tryHandleFreezeConversationTurn({
+      conversationId: batch.conversationId,
+      customerPhone: batch.phone,
+      customerName: batch.contactName && batch.contactName !== batch.phone ? batch.contactName : null,
+      userText: combinedText,
+      resolved,
+    });
+
+    if (freezeMatch) {
+      const currentEpoch = this.conversationEpochs.get(batch.conversationId) ?? 0;
+      if (
+        currentEpoch !== epochAtStart ||
+        isPhoneBlocked(batch.phone) ||
+        isConversationManualTakeover(batch.conversationId) ||
+        !getBotSettings().isActive
+      ) {
+        return makeSkipped('cancelled_before_freeze_reply');
+      }
+
+      const reply = sanitizeCustomerFacingReply(freezeMatch.reply);
+      this.setBatchMessagesStatus(batch.items, 'send_pending');
+      const sendStartMs = Date.now();
+      const sent = await transport.sendText(batch.conversationId, reply);
+      whatsappSendMs = Date.now() - sendStartMs;
+
+      const sentWaId = sent?.key?.id || null;
+      if (sentWaId) markWaMessageProcessed(sentWaId);
+
+      const wT1 = Date.now();
+      saveConversationState(
+        updateStateFromBotReply(resolved.nextState, reply, 'general', freezeMatch.intent)
+      );
+      insertMessage({
+        waMessageId: sentWaId,
+        conversationId: batch.conversationId,
+        direction: 'outbound',
+        senderType: 'bot',
+        content: reply,
+        processingStatus: 'sent',
+      });
+      this.setBatchMessagesStatus(batch.items, 'sent');
+      dbWriteMs += Date.now() - wT1;
+
+      const endMs = Date.now();
+      const endToEndMs = endMs - earliestReceivedMs;
+      this.logLine('info', 'reply_sent', `source=freeze_workflow code=${freezeMatch.requestCode} ms=${endToEndMs}`);
+      logActivity({
+        category: 'bot_action',
+        level: 'info',
+        title: `הבוט טיפל בבקשת הקפאה ${freezeMatch.requestCode} עבור ${batch.contactName}`,
+        details: `${reply.slice(0, 85)} · כולל: ${endToEndMs}ms`,
+        conversationId: batch.conversationId,
+      });
+
+      recordBotResponseMetric({
+        conversationId: batch.conversationId,
+        responseSource: 'fast_reply',
+        intent: freezeMatch.intent,
+        modelUsed: 'freeze_workflow',
+        endToEndMs,
+        geminiMs: 0,
+        fallbackUsed: false,
+        unansweredFlag: false,
+      });
+
+      return {
+        receivedAtMs: earliestReceivedMs,
+        batchWaitMs,
+        queueWaitMs,
+        dbReadMs,
+        contextBuildMs,
+        geminiMs: 0,
+        dbWriteMs,
+        whatsappSendMs,
+        totalProcessMs: endMs - processingStartMs,
+        endToEndMs,
+        withinTarget3s: endToEndMs <= 3000,
+        responseSource: 'fast_reply',
+        modelUsed: 'freeze_workflow',
         retryCount: 0,
       };
     }

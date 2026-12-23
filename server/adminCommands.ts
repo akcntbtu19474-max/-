@@ -28,6 +28,14 @@ import {
   setConversationManualTakeover,
   updateBotSettings,
 } from './db.ts';
+import { getArboxApiCapabilities } from './arboxService.ts';
+import {
+  executeManagerFreezeDecision,
+  formatFreezeDetailsForManager,
+  formatFreezeListForManager,
+  getFreezeRequestByCode,
+  normalizeFreezeCode,
+} from './freezeService.ts';
 import { getGeminiHealthState, pingGeminiHealth } from './geminiService.ts';
 import { formatInternationalPhoneE164, normalizePhoneNumber } from './phone.ts';
 import {
@@ -79,14 +87,20 @@ const COMMAND_ALIASES: Record<string, string> = {
   '!ארבקס': '!ארבוקס',
   '!ארבקוס': '!ארבוקס',
   '!arbox': '!ארבוקס',
+  '!הקפאה': '!הקפאה',
+  '!הקפאות': '!הקפאות',
+  '!אשר': '!אשר',
+  '!דחה': '!דחה',
 };
 
 const recentCommandTimestamps = new Map<string, number>();
 
 interface PendingConfirmation {
-  command: '!השהה' | '!סגירה' | '!חזרהלבוט';
+  command: '!השהה' | '!סגירה' | '!חזרהלבוט' | '!אשר_הקפאה' | '!דחה_הקפאה';
   targetPhone?: string;
   targetConvId?: string;
+  freezeRequestCode?: string;
+  decisionNote?: string | null;
   description: string;
   initiatedByPhone: string;
   expiresAtMs: number;
@@ -109,6 +123,7 @@ export interface AdminCommandDeps {
   getQueueCount?: () => number;
   onSettingsChanged?: () => void;
   onConversationChanged?: (convId: string) => void;
+  onFreezeCustomerNotify?: (phoneE164: string, text: string) => Promise<{ ok: boolean; error?: string }>;
   sendReply: (toE164: string, text: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -167,7 +182,7 @@ function formatUptimeHe(ms: number): string {
 
 function formatCommandsCatalog(): string {
   return [
-    '📋 פקודות ניהול — No Limits Bot (31 פקודות)',
+    '📋 פקודות ניהול — No Limits Bot',
     '',
     '1️⃣ מערכת ובריאות:',
     '• !פקודות — רשימת כל הפקודות',
@@ -212,6 +227,12 @@ function formatCommandsCatalog(): string {
     '• !מחירים — מחירון No Limits הרשמי',
     '• !מיקום — כתובת וניווט Google Maps',
     '• !שעות — לוח האימונים השבועי',
+    '',
+    '7️⃣ בקשות הקפאת מנוי (מנהלים מורשים בלבד):',
+    '• !הקפאות — רשימת בקשות הקפאה',
+    '• !הקפאה פרטים FREEZE-XXXX — פרטי בקשה והיסטוריה',
+    '• !אשר הקפאה FREEZE-XXXX — אישור בקשה (דורש !אישור)',
+    '• !דחה הקפאה FREEZE-XXXX [סיבה] — דחיית בקשה (דורש !אישור)',
     '',
     '💡 טיפ: הפקודות תומכות גם בשגיאות הקלדה נפוצות (למשל !סטוטס, !פקדות, !ארבקס).',
   ].join('\n');
@@ -274,10 +295,10 @@ function findConversationByPhone(phoneNorm: string) {
   );
 }
 
-function executeConfirmedAction(
+async function executeConfirmedAction(
   pending: PendingConfirmation,
   deps: AdminCommandDeps
-): string {
+): Promise<string> {
   if (pending.command === '!השהה') {
     const current = getBotSettings();
     updateBotSettings({ ...current, isActive: false });
@@ -293,6 +314,26 @@ function executeConfirmedAction(
     setConversationManualTakeover(pending.targetConvId, false);
     deps.onConversationChanged?.(pending.targetConvId);
     return `🤖 השיחה עם ${formatInternationalPhoneE164(pending.targetPhone || '') ?? pending.targetPhone} הוחזרה לטיפול הבוט האוטומטי.`;
+  }
+  if ((pending.command === '!אשר_הקפאה' || pending.command === '!דחה_הקפאה') && pending.freezeRequestCode) {
+    const decision = pending.command === '!אשר_הקפאה' ? 'approve' : 'reject';
+    const result = executeManagerFreezeDecision({
+      requestCode: pending.freezeRequestCode,
+      decision,
+      managerPhoneE164: formatInternationalPhoneE164(pending.initiatedByPhone) ?? pending.initiatedByPhone,
+      note: pending.decisionNote ?? null,
+    });
+    if (result.ok && result.customerNotification && deps.onFreezeCustomerNotify) {
+      try {
+        await deps.onFreezeCustomerNotify(
+          result.customerNotification.phoneE164,
+          result.customerNotification.text
+        );
+      } catch {
+        // Non-fatal: decision is already persisted and managers notified
+      }
+    }
+    return result.managerReply;
   }
   return '⚠️ הפעולה לא הושלמה — נתונים חסרים.';
 }
@@ -393,7 +434,7 @@ export async function tryHandleAdminCommand(
         pendingConfirmations.delete(senderNorm);
         confirmed = true;
         requiresConfirm = true;
-        replyText = executeConfirmedAction(pending, deps);
+        replyText = await executeConfirmedAction(pending, deps);
       }
     } else if (cmd === '!פקודות') {
       replyText = formatCommandsCatalog();
@@ -452,6 +493,7 @@ export async function tryHandleAdminCommand(
           typeof arbox.errorCount === 'number' && arbox.errorCount > 0
             ? `• רצף שגיאות: ${arbox.errorCount}`
             : '',
+          `• יכולת הקפאה/קריאת מנויים ב-API: ${getArboxApiCapabilities().membershipFreezeExecution ? 'נתמך' : 'לא זמין בגרסה זו (נדרש טיפול ידני)'}`,
           arbox.error ? `• שגיאה אחרונה: ${sanitizeSecretText(arbox.error).slice(0, 180)}` : '',
         ]
           .filter(Boolean)
@@ -808,6 +850,57 @@ export async function tryHandleAdminCommand(
           ? `• גיבוי אחרון: ${backups[0].fileName} (${Math.round(backups[0].sizeBytes / 1024)} KB)\n• תאריך: ${backups[0].createdAt.slice(0, 16).replace('T', ' ')}\n• תקינות: ${latestIntegrity}`
           : '• עדיין לא נוצרו קבצי גיבוי.',
       ].join('\n');
+    } else if (cmd === '!הקפאות') {
+      replyText = formatFreezeListForManager();
+    } else if (cmd === '!הקפאה') {
+      const cleanedArgs = args.replace(/^פרטים\s+/i, '').trim();
+      const code = normalizeFreezeCode(cleanedArgs);
+      if (!code) {
+        ok = false;
+        replyText = '⚠️ שימוש תקין: !הקפאה פרטים FREEZE-0001';
+      } else {
+        const details = formatFreezeDetailsForManager(code);
+        if (!details) {
+          ok = false;
+          replyText = `ℹ️ לא נמצאה בקשת הקפאה עם הקוד ${code}.`;
+        } else {
+          replyText = details;
+        }
+      }
+    } else if (cmd === '!אשר' || cmd === '!דחה') {
+      const match = args.match(/^הקפאה\s+(\S+)(?:\s+(.+))?$/i);
+      if (!match) {
+        ok = false;
+        replyText =
+          cmd === '!אשר'
+            ? '⚠️ שימוש תקין: !אשר הקפאה FREEZE-0001'
+            : '⚠️ שימוש תקין: !דחה הקפאה FREEZE-0001 [סיבה אופציונלית]';
+      } else {
+        const code = normalizeFreezeCode(match[1]!);
+        const note = match[2]?.trim() || null;
+        const req = code ? getFreezeRequestByCode(code) : null;
+        if (!code || !req) {
+          ok = false;
+          replyText = `ℹ️ לא נמצאה בקשת הקפאה עם הקוד ${match[1]}.`;
+        } else if (req.status !== 'pending_approval') {
+          ok = false;
+          replyText = `⚠️ הבקשה ${code} אינה ממתינה לאישור (סטטוס נוכחי: ${req.status}).`;
+        } else {
+          requiresConfirm = true;
+          const isApprove = cmd === '!אשר';
+          pendingConfirmations.set(senderNorm, {
+            command: isApprove ? '!אשר_הקפאה' : '!דחה_הקפאה',
+            freezeRequestCode: code,
+            decisionNote: note,
+            description: `${isApprove ? 'אישור' : 'דחיית'} בקשת הקפאה ${code} (${req.customerName || req.customerPhone})`,
+            initiatedByPhone: senderNorm,
+            expiresAtMs: Date.now() + CONFIRM_TTL_MS,
+          });
+          replyText = isApprove
+            ? `⚠️ אישור מנהל נדרש: לאשר את בקשת ההקפאה ${code} עבור ${req.customerName || req.customerPhone} (${req.startDate ?? '?'} → ${req.endDate ?? '?'})?\nשימו לב: ביצוע הקפאה ב-Arbox אינו נתמך ב-API הנוכחי, ולכן הבקשה תסומן כממתינה לביצוע ידני.\nלאישור שלח: !אישור\nלביטול שלח: !ביטול\n(תוקף: 2 דקות)`
+            : `⚠️ אישור מנהל נדרש: לדחות את בקשת ההקפאה ${code} עבור ${req.customerName || req.customerPhone}?${note ? `\nסיבה: ${note}` : ''}\nלאישור שלח: !אישור\nלביטול שלח: !ביטול\n(תוקף: 2 דקות)`;
+        }
+      }
     } else if (cmd === '!התראות') {
       const counts = countManagerAlertQueueByStatus();
       const recent = listManagerAlertQueue({ limit: 5 });
@@ -820,7 +913,7 @@ export async function tryHandleAdminCommand(
     } else {
       // Unknown !command from authorized manager — helpful safe hint
       ok = false;
-      replyText = `ℹ️ פקודה לא מוכרת: ${cmd.slice(0, 40)}. שלח !פקודות כדי לראות את כל 31 הפקודות הזמינות.`;
+      replyText = `ℹ️ פקודה לא מוכרת: ${cmd.slice(0, 40)}. שלח !פקודות כדי לראות את כל הפקודות הזמינות.`;
     }
   } catch (err) {
     ok = false;

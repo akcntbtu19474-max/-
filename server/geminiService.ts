@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { runtimeCache } from './cache.ts';
 import { isGeminiConfigured } from './config.ts';
-import type { ResolvedTurnContext } from './conversationState.ts';
+import { isTrialLinkRecentlySent, type ResolvedTurnContext } from './conversationState.ts';
 import {
   getBotSettings,
   getRecentMessagesForContext,
@@ -683,19 +683,26 @@ export function buildSafeContextualFallback(
     return {
       reply: buildTrialPaymentLinkReply(
         resolved.nextState.turnCount ?? 0,
-        Boolean(resolved.nextState.trialLinkSent)
+        isTrialLinkRecentlySent(resolved.nextState)
       ),
       questionType: 'general',
     };
   }
 
   if (resolved.isTrialOrBooking && !resolved.isExistingMember && !resolved.isPricingTopic) {
-    const msg = resolved.nextState.trialLinkSent
-      ? 'הקישור להרשמה לאימון הניסיון כבר מחכה לך למעלה 😊 איזה יום ושעה הכי נוחים לך לבדוק בלוח?'
-      : `בשמחה! 😊 אם זו הפעם הראשונה שלך אצלנו, אפשר להתחיל באימון ניסיון בעלות של ${TRIAL_PRICE_NIS} ₪. רוצה שאשלח לך קישור ישיר להרשמה ולתשלום?`;
+    if (resolved.nextState.customerSegment === 'unknown' && !resolved.isExplicitNewCustomer) {
+      return {
+        reply: `${greetPrefix}בשמחה! רק כדי לא להפנות אותך למקום הלא נכון — אתה כבר מתאמן אצלנו או שזו הפעם הראשונה שלך בסטודיו?`,
+        questionType: 'general',
+      };
+    }
+    const recentlySent = isTrialLinkRecentlySent(resolved.nextState);
+    const msg = recentlySent
+      ? 'שלחתי לך לאחרונה את הקישור לאימון הניסיון. רוצה שאשלח אותו שוב או שנבדוק שעות מתאימות בלוח?'
+      : `בשמחה! 😊 אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪. רוצה שאשלח לך קישור ישיר להרשמה ולתשלום?`;
     return {
       reply: `${greetPrefix}${msg}`,
-      questionType: resolved.nextState.trialLinkSent ? 'schedule_day' : 'trial_payment_link_offer',
+      questionType: recentlySent ? 'schedule_day' : 'trial_payment_link_offer',
     };
   }
 
@@ -733,7 +740,12 @@ export function buildSafeContextualFallback(
 
   if (resolved.isPositiveMomentum) {
     const plan = resolved.nextState.activePlan;
-    if (plan === 'trial' && !resolved.nextState.trialLinkSent && !resolved.isExistingMember) {
+    if (
+      plan === 'trial' &&
+      !isTrialLinkRecentlySent(resolved.nextState) &&
+      !resolved.isExistingMember &&
+      resolved.prevQuestionType === 'trial_payment_link_offer'
+    ) {
       return {
         reply: `לגמרי! 😁 הנה הקישור הישיר להרשמה ותשלום לאימון הניסיון (${TRIAL_PRICE_NIS} ₪):\n${TRIAL_PAYMENT_URL}`,
         questionType: 'general',

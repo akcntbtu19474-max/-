@@ -1,6 +1,7 @@
 import type { BotSettings, ConversationQuestionType, ObjectionType } from '../shared/types.ts';
 import { runtimeCache } from './cache.ts';
 import {
+  isTrialLinkRecentlySent,
   normalizeForIntentMatching,
   normalizeHebrewText,
   type ExistingServiceTopic,
@@ -190,11 +191,12 @@ function shouldMentionStandingOrder(resolved: ResolvedTurnContext): boolean {
 }
 
 function buildTrialLine(resolved: ResolvedTurnContext, contextText: string): string {
-  if (resolved.nextState.trialLinkSent) {
+  const linkSentRecently = isTrialLinkRecentlySent(resolved.nextState);
+  if (linkSentRecently) {
     return pickNonRepeating(
       [
-        `הקישור לאימון הניסיון (${TRIAL_PRICE_NIS} ₪) כבר למעלה. אם תרצה שאשלח אותו שוב או שנבדוק שעות אימונים, תגיד.`,
-        `אם עוד לא הספקת להירשם, הקישור לאימון הניסיון מחכה לך למעלה בכל רגע.`,
+        `בשמחה! אם תרצה שאשלח שוב את הקישור לאימון הניסיון (${TRIAL_PRICE_NIS} ₪) או שנבדוק יחד איזה יום ושעה מתאימים לך — רק תגיד.`,
+        `בכיף! לאימון ניסיון (${TRIAL_PRICE_NIS} ₪) שלחתי קישור מוקדם יותר בשיחה. תרצה שאשלח אותו שוב, או לבדוק קודם שעות אימון?`,
       ],
       resolved,
       contextText
@@ -204,8 +206,8 @@ function buildTrialLine(resolved: ResolvedTurnContext, contextText: string): str
   if (alreadyOffered) {
     return pickNonRepeating(
       [
-        `אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי. לשלוח לך את הקישור להרשמה?`,
-        `אם תרצה להירשם לניסיון (${TRIAL_PRICE_NIS} ₪), אפשר לשלוח כאן קישור ישיר. לשלוח?`,
+        `אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי. רוצה שאשלח לך את הקישור להרשמה?`,
+        `אם תרצה לקבוע אימון ניסיון (${TRIAL_PRICE_NIS} ₪), אשלח לך כאן קישור ישיר להרשמה. לשלוח?`,
       ],
       resolved,
       contextText
@@ -213,8 +215,8 @@ function buildTrialLine(resolved: ResolvedTurnContext, contextText: string): str
   }
   return pickNonRepeating(
     [
-      `בשמחה. אם זו פעם ראשונה אצלנו, אפשר להתחיל מאימון ניסיון ב-${TRIAL_PRICE_NIS} ₪. רוצה שאשלח לך קישור להרשמה?`,
-      `בטח, לפעם ראשונה בסטודיו יש אימון ניסיון ב-${TRIAL_PRICE_NIS} ₪ — דרך טובה להכיר את המקום מקרוב. לשלוח קישור?`,
+      `בשמחה! לפעם ראשונה בסטודיו יש אימון ניסיון ב-${TRIAL_PRICE_NIS} ₪. רוצה שאשלח לך קישור להרשמה?`,
+      `בטח! אימון ניסיון חד-פעמי עולה ${TRIAL_PRICE_NIS} ₪ — דרך קלה להכיר את המקום מקרוב. לשלוח לך קישור להרשמה?`,
       `אפשר להתחיל מאימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪. תרצה שאשלח לך את הקישור להרשמה?`,
     ],
     resolved,
@@ -343,8 +345,8 @@ function buildExistingServiceReply(
     case 'freeze':
       return {
         intent: 'existing_service',
-        reply: `${nameNote}לגבי הקפאה — אין לי כאן את פרטי המנוי ותנאי ההקפאה המדויקים, אז עדיף שנציג אנושי יסדר לך את זה בצורה מסודרת. להעביר אותך?`,
-        questionType: 'explicit_handoff',
+        reply: `${nameNote}בשמחה אעזור לך לפתוח בקשת הקפאת מנוי לאישור המנהל (אני לא מקפיא אוטומטית במערכת). מאיזה תאריך תרצה להתחיל את ההקפאה?`,
+        questionType: null,
       };
     case 'cancel':
       return {
@@ -580,10 +582,11 @@ export function tryBuildFastReply(params: {
     !resolved.isExistingMember &&
     !resolved.explicitHandoffRequested
   ) {
-    if (resolved.nextState.trialLinkSent && !resolved.isExplicitLinkResend) {
+    const linkSentRecently = isTrialLinkRecentlySent(resolved.nextState);
+    if (linkSentRecently && !resolved.isExplicitLinkResend) {
       return {
         intent: 'trial_payment_link',
-        reply: `${getNaturalNamePrefix(resolved)}שלחתי לך את הקישור לאימון הניסיון (${TRIAL_PAYMENT_URL ? `${TRIAL_PRICE_NIS} ₪` : '50 ₪'}) ממש כאן למעלה 🙂 אם הוא נאבד לך או שלא הגיע, אפשר לכתוב "תשלח שוב את הקישור" ואשלח מיד. לעזור לך לבחור יום לאימון?`,
+        reply: `${getNaturalNamePrefix(resolved)}שלחתי לך את הקישור לאימון הניסיון (${TRIAL_PRICE_NIS} ₪) מוקדם יותר בשיחה 🙂 אם הוא נאבד לך או שלא נפתח, כתוב "תשלח שוב" ואשלח מיד. רוצה לבדוק גם שעות אימון?`,
         questionType: 'schedule_day',
       };
     }
@@ -591,7 +594,7 @@ export function tryBuildFastReply(params: {
       intent: 'trial_payment_link',
       reply: buildTrialPaymentLinkReply(
         resolved.nextState.turnCount ?? 0,
-        Boolean(resolved.isExplicitLinkResend && resolved.nextState.trialLinkSent)
+        Boolean(resolved.isExplicitLinkResend && linkSentRecently)
       ),
       questionType: 'general',
     };
@@ -983,20 +986,51 @@ export function tryBuildFastReply(params: {
           })()
         : '';
 
+    const walkInPrefix = resolved.isWalkInQuestion
+      ? 'צריך להירשם מראש לאימון כדי לשריין מקום. '
+      : '';
+
     return {
       intent: 'registration_guidance',
-      reply: `איזה כיף שאתה ממשיך איתנו! 💪${dayHint} את השריון עצמו אני לא עושה מכאן — אם תרצה לתאם מול הצוות, תגיד ואעביר לנציג אנושי.`,
+      reply: `${walkInPrefix}כיף לראות אותך ממשיך איתנו! 💪${dayHint} מתאמנים קיימים נרשמים לאימונים מראש דרך אפליקציית Arbox. אם יש בעיה בהרשמה או שתרצה בדיקה מול הצוות — כתוב לי ואעביר לנציג אנושי.`,
       questionType: 'schedule_day',
     };
   }
 
-  // 4d. New customer booking / starting / trial / "אפשר להגיע היום?" flow
+  // 4d. Booking / starting / walk-in / trial flow — strictly differentiated by customer segment!
   if (
     resolved.isTrialOrBooking &&
     !resolved.isExistingMember &&
     !resolved.isPricingTopic &&
     !resolved.isLocationTopic
   ) {
+    const segment = resolved.nextState.customerSegment ?? 'unknown';
+
+    // Walk-in question ("אפשר לבוא בלי להירשם?")
+    if (resolved.isWalkInQuestion) {
+      if (segment === 'new' || resolved.isExplicitNewCustomer) {
+        const trialNote = isTrialLinkRecentlySent(resolved.nextState)
+          ? `אם תרצה שאשלח שוב את הקישור לאימון הניסיון (${TRIAL_PRICE_NIS} ₪), רק תגיד.`
+          : `לפעם ראשונה בסטודיו נרשמים מראש לאימון ניסיון (${TRIAL_PRICE_NIS} ₪). רוצה שאשלח לך את הקישור להרשמה?`;
+        return {
+          intent: 'registration_guidance',
+          reply: maybeGreeting(
+            `צריך להירשם מראש כדי לשריין מקום באימון — לא כדאי להגיע בלי תיאום. ${trialNote}`,
+            resolved
+          ),
+          questionType: isTrialLinkRecentlySent(resolved.nextState) ? 'schedule_day' : 'trial_payment_link_offer',
+        };
+      }
+      return {
+        intent: 'registration_guidance',
+        reply: maybeGreeting(
+          'כדאי להירשם מראש כדי לשריין מקום באימון ולא להסתמך על הגעה ספונטנית. אתה כבר מתאמן אצלנו או שזו פעם ראשונה שלך בסטודיו?',
+          resolved
+        ),
+        questionType: 'general',
+      };
+    }
+
     // If customer wants to join a concrete membership (like annual), stay focused on that membership!
     if (
       resolved.nextState.activePlan &&
@@ -1021,6 +1055,31 @@ export function tryBuildFastReply(params: {
       };
     }
 
+    // UNKNOWN customer asking a neutral booking question ("אפשר לקבוע אימון?", "רוצה לקבוע שיעור")
+    // NEVER guess they are new or claim a link is waiting above!
+    if (
+      segment === 'unknown' &&
+      !resolved.isExplicitNewCustomer &&
+      !resolved.mentionedDay
+    ) {
+      return {
+        intent: 'registration_guidance',
+        reply: maybeGreeting(
+          pickNonRepeating(
+            [
+              'בטח, בשמחה! כדי שאכוון אותך הכי נכון — אתה כבר מתאמן אצלנו או שזו פעם ראשונה שלך בסטודיו?',
+              'בשמחה! רק כדי לא להפנות אותך למקום הלא נכון — אתה מנוי קיים אצלנו או מגיע בפעם הראשונה?',
+            ],
+            resolved,
+            clean
+          ),
+          resolved
+        ),
+        questionType: 'general',
+      };
+    }
+
+    // Specific day mentioned (e.g. "אפשר להגיע היום?") — show schedule & ASK before sending payment link!
     if (resolved.mentionedDay && studioIndex.usesCanonicalSchedule) {
       const items = WEEKLY_SCHEDULE[resolved.mentionedDay] ?? [];
       const dayLabel = resolved.isRelativeToday
@@ -1030,14 +1089,14 @@ export function tryBuildFastReply(params: {
           : `ב${resolved.mentionedDay}`;
 
       if (items.length === 0) {
+        const segmentTail =
+          segment === 'unknown' && !resolved.isExplicitNewCustomer
+            ? ' אתה כבר מתאמן אצלנו או שזו פעם ראשונה?'
+            : ' רוצה שאבדוק לך יום אחר?';
         return {
           intent: 'registration_guidance',
           reply: maybeGreeting(
-            `${
-              resolved.nextState.trialOffered
-                ? ''
-                : `אם זו הפעם הראשונה שלך אצלנו, מתחילים באימון ניסיון בעלות של ${TRIAL_PRICE_NIS} ₪. `
-            }${dayLabel} אין אימונים בלוח השבועי — רוצה שאבדוק לך יום אחר?`,
+            `${dayLabel} אין אימונים בלוח השבועי.${segmentTail}`,
             resolved
           ),
           questionType: 'schedule_day',
@@ -1045,23 +1104,33 @@ export function tryBuildFastReply(params: {
       }
 
       const lines = items.map((item) => `• ${item.time} – ${item.name}`).join('\n');
-      const intro = resolved.nextState.trialLinkSent
-        ? `הנה האימונים ב${dayLabel} שתוכל לבחור ביניהם:`
-        : `בשמחה! 😊 לפעם ראשונה בסטודיו מתחילים באימון ניסיון ב-${TRIAL_PRICE_NIS} ₪.`;
-      const tail = resolved.nextState.trialLinkSent
-        ? 'איזה אימון ושעה הכי מתאימים לך?'
-        : `אפשר להירשם ולשלם ישירות כאן:\n${TRIAL_PAYMENT_URL}`;
+      if (segment === 'unknown' && !resolved.isExplicitNewCustomer) {
+        return {
+          intent: 'registration_guidance',
+          reply: maybeGreeting(
+            `${dayLabel} יש לנו בלוח השבועי:\n${lines}\n\nכדי שאסביר איך נרשמים — אתה כבר מתאמן אצלנו או שזו פעם ראשונה שלך בסטודיו?`,
+            resolved
+          ),
+          questionType: 'general',
+        };
+      }
+
+      const linkSentRecently = isTrialLinkRecentlySent(resolved.nextState);
+      const tail = linkSentRecently
+        ? 'איזה אימון ושעה הכי מתאימים לך? אם תרצה שאשלח שוב את הקישור לניסיון, רק תגיד.'
+        : `לפעם ראשונה בסטודיו אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪. רוצה שאשלח לך קישור להרשמה?`;
       return {
         intent: 'registration_guidance',
-        reply: maybeGreeting(`${intro}\n\n${dayLabel} יש לנו:\n${lines}\n\n${tail}`, resolved),
-        questionType: 'schedule_day',
+        reply: maybeGreeting(`${dayLabel} יש לנו:\n${lines}\n\n${tail}`, resolved),
+        questionType: linkSentRecently ? 'schedule_day' : 'trial_payment_link_offer',
       };
     }
 
+    const linkSentRecently = isTrialLinkRecentlySent(resolved.nextState);
     return {
       intent: 'registration_guidance',
       reply: maybeGreeting(buildTrialLine(resolved, clean), resolved),
-      questionType: resolved.nextState.trialLinkSent ? 'schedule_day' : 'trial_payment_link_offer',
+      questionType: linkSentRecently ? 'schedule_day' : 'trial_payment_link_offer',
     };
   }
 
@@ -1255,46 +1324,47 @@ export function tryBuildFastReply(params: {
       const isShortTrialEcho = /^(?:אימון\s+)?ניסיון[!.?\s]*$/i.test(matchText);
 
       // Bare "50₪" / "50 שקל" right after trial/link context: acknowledge clearly, DO NOT re-ask which plan!
+      const linkSentRecently = isTrialLinkRecentlySent(resolved.nextState);
       if (isBare50) {
-        if (resolved.nextState.trialLinkSent) {
+        if (linkSentRecently) {
           return {
             intent: 'pricing_trial',
-            reply: `נכון, אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי 😊 הקישור להרשמה ולתשלום ששלחתי למעלה מוביל אליו ישירות. צריך עזרה לבחור אימון או שעה?`,
+            reply: `נכון, אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי 😊 אם תרצה שאשלח שוב את הקישור להרשמה או לבחור אימון ושעה — רק תגיד.`,
             questionType: 'schedule_day',
           };
         }
         return {
-          intent: 'trial_payment_link',
-          reply: `כן! ${TRIAL_PRICE_NIS} ₪ זה המחיר של אימון הניסיון החד-פעמי בסטודיו 😁 הנה הקישור הישיר להרשמה ולתשלום:\n${TRIAL_PAYMENT_URL}`,
-          questionType: 'general',
+          intent: 'pricing_trial',
+          reply: `כן! אימון הניסיון החד-פעמי בסטודיו עולה ${TRIAL_PRICE_NIS} ₪. רוצה שאשלח לך את הקישור להרשמה ולתשלום?`,
+          questionType: 'trial_payment_link_offer',
         };
       }
 
       // Short "אימון ניסיון." when intent is already clear — move forward cleanly instead of repeating questions!
       if (isShortTrialEcho || resolved.prevTopic === 'trial_payment_link') {
-        if (resolved.nextState.trialLinkSent) {
+        if (linkSentRecently) {
           return {
             intent: 'pricing_trial',
-            reply: `סגור, אימון ניסיון (${TRIAL_PRICE_NIS} ₪) — הקישור להרשמה כבר מחכה לך למעלה. רוצה שאבדוק לך אילו שעות אימון יש בימים הקרובים?`,
+            reply: `סגור, אימון ניסיון (${TRIAL_PRICE_NIS} ₪). רוצה שאבדוק לך אילו שעות אימון יש בימים הקרובים או שאשלח שוב את הקישור?`,
             questionType: 'schedule_day',
           };
         }
         return {
-          intent: 'trial_payment_link',
-          reply: buildTrialPaymentLinkReply(resolved.nextState.turnCount ?? 0, false),
-          questionType: 'general',
+          intent: 'pricing_trial',
+          reply: `בשמחה! אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי. לשלוח לך כאן את הקישור להרשמה ולתשלום?`,
+          questionType: 'trial_payment_link_offer',
         };
       }
 
       const replyText = asksIfCostsMoney
         ? `אימון ניסיון חד-פעמי בסטודיו עולה ${TRIAL_PRICE_NIS} ₪ (לא חינמי). רוצה שאשלח לך את הקישור להרשמה ולתשלום?`
-        : resolved.nextState.trialLinkSent
-          ? `אימון הניסיון הוא חד-פעמי ב-${TRIAL_PRICE_NIS} ₪ (הקישור להרשמה כבר נשלח למעלה). איזה יום או סוג אימון מעניין אותך לבדוק?`
+        : linkSentRecently
+          ? `אימון הניסיון הוא חד-פעמי ב-${TRIAL_PRICE_NIS} ₪. איזה יום או סוג אימון מעניין אותך לבדוק?`
           : `אימון ניסיון חד-פעמי בסטודיו עולה ${TRIAL_PRICE_NIS} ₪ — דרך קלילה להכיר את המקום והאווירה. רוצה שאשלח לך קישור ישיר להרשמה ולתשלום?`;
       return {
         intent: 'pricing_trial',
         reply: maybeGreeting(replyText, resolved),
-        questionType: resolved.nextState.trialLinkSent ? 'schedule_day' : 'trial_payment_link_offer',
+        questionType: linkSentRecently ? 'schedule_day' : 'trial_payment_link_offer',
       };
     }
 
@@ -1430,12 +1500,13 @@ export function tryBuildFastReply(params: {
         resolved.prevTopic === 'registration_request' ||
         resolved.prevTopic === 'trial_payment_link'
       ) {
+        const linkSentRecently = isTrialLinkRecentlySent(resolved.nextState);
         return {
           intent: 'pricing_trial',
-          reply: resolved.nextState.trialLinkSent
-            ? `אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי (הקישור כבר למעלה 😊).`
+          reply: linkSentRecently
+            ? `אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי. רוצה שאשלח שוב את הקישור להרשמה או שנבדוק שעות?`
             : `אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי! רוצה שאשלח לך את הקישור להרשמה ולתשלום?`,
-          questionType: resolved.nextState.trialLinkSent ? 'general' : 'trial_payment_link_offer',
+          questionType: linkSentRecently ? 'general' : 'trial_payment_link_offer',
         };
       }
       if (

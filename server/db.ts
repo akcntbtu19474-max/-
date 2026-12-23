@@ -1951,6 +1951,16 @@ if (!existingArboxConfig) {
   );
 }
 
+// Safe additive migration: persist Arbox auth-standby key fingerprint across restarts
+try {
+  const arboxCols = db.prepare('PRAGMA table_info(arbox_config)').all() as Array<{ name: string }>;
+  if (!arboxCols.some((c) => c.name === 'auth_standby_key_fingerprint')) {
+    db.exec('ALTER TABLE arbox_config ADD COLUMN auth_standby_key_fingerprint TEXT');
+  }
+} catch {
+  // Ignore if already migrated concurrently
+}
+
 export interface StoredArboxConfigRow {
   apiKeyEncrypted: string | null;
   apiKeyPlaintext: string | null;
@@ -1965,6 +1975,7 @@ export interface StoredArboxConfigRow {
   lastErrorMessage: string | null;
   lastErrorCode: number | null;
   errorCount: number;
+  authStandbyKeyFingerprint: string | null;
   updatedAt: string;
 }
 
@@ -1974,7 +1985,7 @@ export function getStoredArboxConfig(): StoredArboxConfigRow {
       `SELECT api_key_encrypted, location_id, sync_interval_minutes,
               freshness_ttl_minutes, bot_live_schedule_enabled, booking_api_enabled,
               connection_status, last_sync_at, last_attempt_at, last_error_message,
-              last_error_code, error_count, updated_at
+              last_error_code, error_count, auth_standby_key_fingerprint, updated_at
        FROM arbox_config WHERE id = 1`
     )
     .get() as {
@@ -1990,6 +2001,7 @@ export function getStoredArboxConfig(): StoredArboxConfigRow {
     last_error_message: string | null;
     last_error_code: number | null;
     error_count: number;
+    auth_standby_key_fingerprint: string | null;
     updated_at: string;
   };
 
@@ -2016,6 +2028,7 @@ export function getStoredArboxConfig(): StoredArboxConfigRow {
     lastErrorMessage: row.last_error_message,
     lastErrorCode: row.last_error_code,
     errorCount: row.error_count,
+    authStandbyKeyFingerprint: row.auth_standby_key_fingerprint ?? null,
     updatedAt: row.updated_at,
   };
 }
@@ -2034,6 +2047,7 @@ export function updateStoredArboxConfig(patch: {
   lastErrorCode?: number | null;
   incrementErrorCount?: boolean;
   resetErrorCount?: boolean;
+  authStandbyKeyFingerprint?: string | null;
 }): StoredArboxConfigRow {
   const current = getStoredArboxConfig();
   const now = new Date().toISOString();
@@ -2083,6 +2097,10 @@ export function updateStoredArboxConfig(patch: {
     : patch.incrementErrorCount
       ? current.errorCount + 1
       : current.errorCount;
+  const nextStandbyFp =
+    patch.authStandbyKeyFingerprint !== undefined
+      ? patch.authStandbyKeyFingerprint
+      : current.authStandbyKeyFingerprint;
 
   db.prepare(
     `UPDATE arbox_config
@@ -2098,6 +2116,7 @@ export function updateStoredArboxConfig(patch: {
          last_error_message = ?,
          last_error_code = ?,
          error_count = ?,
+         auth_standby_key_fingerprint = ?,
          updated_at = ?
      WHERE id = 1`
   ).run(
@@ -2113,6 +2132,7 @@ export function updateStoredArboxConfig(patch: {
     nextLastErrMsg ? nextLastErrMsg.slice(0, 500) : null,
     nextLastErrCode,
     nextErrCount,
+    nextStandbyFp,
     now
   );
 

@@ -577,7 +577,15 @@ export function formatDailyReportMessage(stats: IsraelDailyStats): string {
   ].join('\n');
 }
 
-// --- Fault & Recovery Alerts with Persistent Cooldowns ---
+// --- Fault & Recovery Alerts with Persistent Anti-Flood, Escalation & Recovery ---
+
+const SEVERITY_RANK: Record<ManagerAlertSeverity, number> = {
+  info: 0,
+  warning: 1,
+  critical: 2,
+};
+
+const ONGOING_FAULT_REMINDER_MS = 6 * 60 * 60 * 1000; // 6 hours for unchanged ongoing faults
 
 export function reportSystemFault(params: {
   alertKey: string;
@@ -585,57 +593,99 @@ export function reportSystemFault(params: {
   detail: string;
   severity?: ManagerAlertSeverity;
   cooldownMs?: number;
+  escalationReminderMs?: number;
+  suppressUnchangedRepeats?: boolean;
   targetPhone?: string;
-}): { queued: boolean; suppressedByCooldown: boolean; record?: ManagerAlertQueueRecord } {
+}): {
+  queued: boolean;
+  suppressedByCooldown: boolean;
+  escalated?: boolean;
+  occurrences: number;
+  record?: ManagerAlertQueueRecord;
+} {
   const severity: ManagerAlertSeverity = params.severity ?? 'warning';
   const defaultCooldown =
     severity === 'critical' ? CRITICAL_FAULT_COOLDOWN_MS : FAULT_COOLDOWN_MS;
   const cooldownMs = params.cooldownMs ?? defaultCooldown;
+  const reminderMs = Math.max(params.escalationReminderMs ?? ONGOING_FAULT_REMINDER_MS, cooldownMs);
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
   const existing = getAlertCooldown(params.alertKey);
+  const wasActive = Boolean(existing?.active);
+  const prevRank = existing ? (SEVERITY_RANK[existing.severity] ?? 0) : -1;
+  const nextRank = SEVERITY_RANK[severity] ?? 0;
+  const escalated = wasActive && nextRank > prevRank;
+
   const lastSentMs = existing?.lastAlertSentAt ? Date.parse(existing.lastAlertSentAt) : 0;
-  const inCooldown = lastSentMs > 0 && nowMs - lastSentMs < cooldownMs;
+  const elapsedSinceLastAlertMs = lastSentMs > 0 ? nowMs - lastSentMs : Infinity;
+
+  // Anti-flood rules:
+  // - If fault is NEW (!wasActive): alert immediately unless still inside short post-recovery flap cooldown
+  // - If fault is ALREADY ACTIVE (wasActive):
+  //   - When suppressUnchangedRepeats is true: NEVER re-alert unless severity escalated (even across 6h/restarts)
+  //   - Otherwise: suppress repeats until severity escalates OR long reminder threshold elapsed
+  const suppressed = wasActive
+    ? !escalated && (Boolean(params.suppressUnchangedRepeats) || elapsedSinceLastAlertMs < reminderMs)
+    : elapsedSinceLastAlertMs < cooldownMs;
+
+  const effectiveSeverity: ManagerAlertSeverity =
+    wasActive && prevRank > nextRank ? existing!.severity : severity;
 
   const updated = upsertAlertCooldown({
     alertKey: params.alertKey,
-    severity,
+    severity: effectiveSeverity,
     active: true,
     lastDetail: params.detail,
     incrementOccurrence: true,
   });
 
-  if (inCooldown) {
-    return { queued: false, suppressedByCooldown: true };
+  if (suppressed) {
+    return { queued: false, suppressedByCooldown: true, escalated: false, occurrences: updated.occurrences };
   }
 
-  // Bucket event_key by cooldown window (+ recipient via centralized helper) so restarts never duplicate
-  const windowBucket = Math.floor(nowMs / Math.max(cooldownMs, 60_000));
+  // Bind event_key to the active incident timestamp when suppressUnchangedRepeats is enabled
+  // so server restarts never queue duplicate fault alerts for the same ongoing incident.
+  const bucketSize = wasActive && !escalated ? Math.max(reminderMs, 60_000) : Math.max(cooldownMs, 60_000);
+  const windowBucket = Math.floor(nowMs / bucketSize);
+  const incidentKey = params.suppressUnchangedRepeats
+    ? `incident:${updated.firstTriggeredAt ?? nowIso}`
+    : String(windowBucket);
+  const titlePrefix = escalated
+    ? 'הסלמת תקלת מערכת'
+    : wasActive
+      ? 'עדכון תקלת מערכת מתמשכת'
+      : 'תקלת מערכת';
+
   const messageText = formatSystemFaultAlertMessage({
     alertKey: params.alertKey,
     title: params.title,
     detail: params.detail,
-    severity,
+    severity: effectiveSeverity,
     occurrences: updated.occurrences,
     atIso: nowIso,
   });
 
   const { anyCreated, primaryRecord } = enqueueAlertForAllManagers({
-    eventKeyBase: `fault:${params.alertKey}:${windowBucket}`,
+    eventKeyBase: `fault:${params.alertKey}:${escalated ? `esc:${effectiveSeverity}:` : ''}${incidentKey}`,
     alertType: 'system_fault',
-    severity,
+    severity: effectiveSeverity,
     targetPhone: params.targetPhone,
-    title: `תקלת מערכת: ${params.title}`,
+    title: `${titlePrefix}: ${params.title}`,
     messageText,
-    metadata: { alertKey: params.alertKey, occurrences: updated.occurrences },
+    metadata: {
+      alertKey: params.alertKey,
+      occurrences: updated.occurrences,
+      firstTriggeredAt: updated.firstTriggeredAt,
+      escalated,
+    },
     expiresInMs: EXPIRY_FAULT_MS,
   });
 
   if (anyCreated) {
     upsertAlertCooldown({
       alertKey: params.alertKey,
-      severity,
+      severity: effectiveSeverity,
       active: true,
       lastAlertSentAt: nowIso,
       lastDetail: params.detail,
@@ -643,7 +693,13 @@ export function reportSystemFault(params: {
     void flushPendingManagerAlerts();
   }
 
-  return { queued: anyCreated, suppressedByCooldown: false, record: primaryRecord };
+  return {
+    queued: anyCreated,
+    suppressedByCooldown: false,
+    escalated,
+    occurrences: updated.occurrences,
+    record: primaryRecord,
+  };
 }
 
 export function resolveSystemFault(params: {
@@ -658,6 +714,11 @@ export function resolveSystemFault(params: {
   }
 
   const nowIso = new Date().toISOString();
+  const firstMs = existing.firstTriggeredAt ? Date.parse(existing.firstTriggeredAt) : 0;
+  const lastSentMs = existing.lastAlertSentAt ? Date.parse(existing.lastAlertSentAt) : 0;
+  const hadAlertForThisIncident = lastSentMs > 0 && (firstMs === 0 || lastSentMs >= firstMs - 1000);
+  const previousOccurrences = existing.occurrences;
+
   upsertAlertCooldown({
     alertKey: params.alertKey,
     severity: existing.severity,
@@ -667,10 +728,15 @@ export function resolveSystemFault(params: {
     resetOccurrences: true,
   });
 
+  // Never send a recovery alert if the incident healed quietly before alerting managers
+  if (!hadAlertForThisIncident) {
+    return { resolved: true, recoveryQueued: false };
+  }
+
   const messageText = formatSystemRecoveryAlertMessage({
     alertKey: params.alertKey,
     title: params.title,
-    detail: params.detail,
+    detail: previousOccurrences > 1 ? `${params.detail} (סה״כ ${previousOccurrences} אירועים)` : params.detail,
     atIso: nowIso,
   });
 
@@ -681,7 +747,7 @@ export function resolveSystemFault(params: {
     targetPhone: params.targetPhone,
     title: `שחזור מערכת: ${params.title}`,
     messageText,
-    metadata: { alertKey: params.alertKey },
+    metadata: { alertKey: params.alertKey, previousOccurrences },
     expiresInMs: EXPIRY_FAULT_MS,
   });
 

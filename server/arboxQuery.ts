@@ -1,4 +1,10 @@
-import { addDaysToYmd, arboxService, formatIsraelDateYmd } from './arboxService.ts';
+import {
+  addDaysToYmd,
+  arboxService,
+  formatIsraelDateYmd,
+  isArboxSessionCancelled,
+  isArboxSessionDeletedOrInactive,
+} from './arboxService.ts';
 import {
   detectBackgroundClassMention,
   detectBotErrorComplaint,
@@ -367,14 +373,70 @@ export function parseArboxQuery(text: string, nowDate: Date = new Date()): Parse
   return { intent: 'none', dateRange, timeHm, timeOfDay, classKeyword };
 }
 
+function getIsraelCurrentHm(nowDate: Date): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: ISRAEL_TZ,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+    .format(nowDate)
+    .replace(/^24:/, '00:');
+}
+
+export function isSessionActiveAndUpcoming(
+  session: ArboxSessionRecord,
+  nowDate: Date = new Date()
+): boolean {
+  if (
+    isArboxSessionCancelled(session.sessionStatus) ||
+    isArboxSessionDeletedOrInactive(session.sessionStatus) ||
+    session.sessionStatus === 'closed'
+  ) {
+    return false;
+  }
+  const todayYmd = formatIsraelDateYmd(nowDate);
+  if (session.date < todayYmd) {
+    return false;
+  }
+  if (session.date === todayYmd) {
+    const nowHm = getIsraelCurrentHm(nowDate);
+    // Use endTime if available so an in-progress session isn't prematurely dropped,
+    // otherwise compare against startTime.
+    const cutoffHm = session.endTime || session.startTime;
+    if (cutoffHm && cutoffHm < nowHm) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function filterSessionsByTime(
   sessions: ArboxSessionRecord[],
   timeHm: string | null,
   timeOfDay: 'morning' | 'afternoon' | 'evening' | null,
   classKeyword: string | null = null,
-  configuredLocationId: string | null = null
+  configuredLocationId: string | null = null,
+  nowDate: Date = new Date(),
+  excludePast = true
 ): { items: ArboxSessionRecord[]; classKeywordUnmatched: boolean } {
-  let result = sessions.filter((s) => s.sessionStatus !== 'cancelled');
+  const seenKeys = new Set<string>();
+  let result = sessions.filter((s) => {
+    if (
+      isArboxSessionCancelled(s.sessionStatus) ||
+      isArboxSessionDeletedOrInactive(s.sessionStatus) ||
+      s.sessionStatus === 'closed'
+    ) {
+      return false;
+    }
+    if (excludePast && !isSessionActiveAndUpcoming(s, nowDate)) {
+      return false;
+    }
+    const key = s.arboxScheduleId || `${s.date}|${s.startTime}|${s.name}`;
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    return true;
+  });
   if (configuredLocationId) {
     const locNorm = configuredLocationId.trim();
     result = result.filter((s) => !s.locationId || s.locationId.trim() === locNorm);
@@ -435,6 +497,9 @@ function formatSessionCard(session: ArboxSessionRecord, includeHeader = true): s
     lines.push(`${session.name} — ${dayLabel}`);
   }
   lines.push(`🕕 ${timeRange}`);
+  if (session.coachName) {
+    lines.push(`👤 מאמן/ת: ${session.coachName}`);
+  }
 
   const hasRegistered = session.registeredCount !== null;
   const hasCapacity = session.maxCapacity !== null;
@@ -479,6 +544,7 @@ function formatOccupancySentence(
     isLiveFetch: boolean;
     updatedTimeLabel: string | null;
     sameDayAlternatives?: ArboxSessionRecord[];
+    nowDate?: Date;
   }
 ): string {
   const parts: string[] = [formatSessionCard(session, true)];
@@ -495,7 +561,7 @@ function formatOccupancySentence(
       .filter(
         (s) =>
           s.arboxScheduleId !== session.arboxScheduleId &&
-          s.sessionStatus !== 'cancelled' &&
+          isSessionActiveAndUpcoming(s, options.nowDate) &&
           (s.availableSpots === null || s.availableSpots > 0)
       )
       .slice(0, 3);
@@ -678,7 +744,9 @@ export async function tryHandleArboxQuery(params: {
     parsed.timeHm,
     parsed.timeOfDay,
     parsed.classKeyword,
-    status.config.locationId
+    status.config.locationId,
+    nowDate,
+    true
   );
 
   // Least busy session of the week/range
@@ -746,6 +814,7 @@ export async function tryHandleArboxQuery(params: {
           isLiveFetch,
           updatedTimeLabel,
           sameDayAlternatives: fetched.sessions.filter((s) => s.date === target.date),
+          nowDate,
         }),
         intent: 'arbox_booking_full',
         source: 'arbox',
@@ -790,6 +859,7 @@ export async function tryHandleArboxQuery(params: {
         isLiveFetch,
         updatedTimeLabel,
         sameDayAlternatives: fetched.sessions.filter((s) => s.date === target.date),
+        nowDate,
       }),
       intent: 'arbox_occupancy',
       source: 'arbox',

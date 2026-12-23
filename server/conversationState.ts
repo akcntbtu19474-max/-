@@ -226,6 +226,8 @@ export interface ResolvedTurnContext {
   isStudioInfoTopic: boolean;
   studioInfoSubType: StudioInfoSubType | null;
   isTrialOrBooking: boolean;
+  isWalkInQuestion: boolean;
+  isExplicitNewCustomer: boolean;
   isTrialPaymentLinkRequest: boolean;
   isExplicitLinkResend: boolean;
   detectedPriceAmount: number | null;
@@ -1185,9 +1187,35 @@ export function detectExistingMemberIntent(text: string): boolean {
   );
 }
 
+export function detectNewCustomerSignal(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  return /(?:ניסיון|נסיון|לנסות|להתנסות|פעם\s+ראשונה|עוד\s+לא\s+הייתי|לא\s+הייתי\s+אצלכם|חדש(?:ה)?\s+(?:אצלכם|בסטודיו)|מתחיל(?:ה)?\s+(?:חדש|מאפס)|איך\s+מצטרפים|רוצה\s+להצטרף|מעוניין(?:ת)?\s+להצטרף|אימון\s+ראשון|שיעור\s+ראשון)/i.test(
+    clean
+  );
+}
+
+export function detectWalkInQuestion(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  return /(?:בלי\s+להירשם|בלי\s+להרשם|ללא\s+הרשמה|חייבים?\s+להירשם|חייב\s+להירשם\s+מראש|צריך\s+להירשם\s+מראש|צריך\s+להזמין\s+מראש|פשוט\s+להגיע|פשוט\s+לבוא|ספונטני|להגיע\s+בלי\s+לתאם|לבוא\s+בלי\s+לתאם)/i.test(
+    clean
+  );
+}
+
+export function isTrialLinkRecentlySent(
+  state: Pick<ConversationStateRecord, 'trialLinkSent' | 'trialLinkSentAt'>,
+  nowMs = Date.now(),
+  maxAgeMs = 6 * 60 * 60 * 1000
+): boolean {
+  if (!state.trialLinkSent) return false;
+  if (!state.trialLinkSentAt) return false;
+  const sentMs = Date.parse(state.trialLinkSentAt);
+  if (Number.isNaN(sentMs)) return false;
+  return nowMs - sentMs >= 0 && nowMs - sentMs <= maxAgeMs;
+}
+
 export function detectTrialOrBookingIntent(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
-  return /(?:בוא\s+נקבע|נקבע\s+אימון|(?<![א-ת])נקבע(?![א-ת])|אפשר\s+לקבוע|רוצה\s+לקבוע|לקבוע\s+אימון|לקבוע\s+ניסיון|תרשום\s+אותי|רוצה\s+להירשם|רוצה\s+להרשם|איך\s+נרשמים|איך\s+מצטרפים|להתחיל\s+להתאמן|רוצה\s+להתחיל|בא\s+לי\s+להתחיל|אפשר\s+להתחיל|להתחיל\s+(?:היום|מחר)|איך\s+מתחילים|אפשר\s+להגיע\s+(?:היום|מחר|לאימון|אליכם)?|אני\s+רוצה\s+להגיע|לבוא\s+להתנסות|רוצה\s+להתנסות|לבוא\s+לאימון|אפשר\s+לבוא\s+לאימון|אפשר\s+לבוא\s+להתאמן|רוצה\s+לבוא\s+להתאמן|מתי\s+אפשר\s+להגיע|מתי\s+אפשר\s+לבוא|רוצה\s+לשריין|מעוניין(?:ת)?\s+באימון|מעוניין(?:ת)?\s+להצטרף|רוצה\s+להצטרף|בא\s+לי\s+לנסות)/i.test(
+  return /(?:בוא\s+נקבע|נקבע\s+(?:אימון|שיעור)|(?<![א-ת])נקבע(?![א-ת])|אפשר\s+לקבוע|רוצה\s+לקבוע|לקבוע\s+(?:אימון|שיעור|ניסיון|מקום)|תרשום\s+אותי|תרשמי\s+אותי|רוצה\s+להירשם|רוצה\s+להרשם|איך\s+נרשמים|איך\s+מצטרפים|להתחיל\s+להתאמן|רוצה\s+להתחיל|בא\s+לי\s+להתחיל|אפשר\s+להתחיל|להתחיל\s+(?:היום|מחר)|איך\s+מתחילים|אפשר\s+להגיע(?:\s+(?:היום|מחר|לאימון|לשיעור|אליכם))?|אני\s+רוצה\s+להגיע|לבוא\s+להתנסות|רוצה\s+להתנסות|לבוא\s+לאימון|לבוא\s+לשיעור|אפשר\s+לבוא(?:\s+(?:לאימון|לשיעור|להתאמן|בלי\s+להירשם|בלי\s+להרשם|היום|מחר))?|רוצה\s+לבוא\s+(?:להתאמן|לאימון|לשיעור)|מתי\s+אפשר\s+להגיע|מתי\s+אפשר\s+לבוא|יש\s+מקום\s+(?:באימון|בשיעור|היום|מחר)|רוצה\s+לשריין|מעוניין(?:ת)?\s+באימון|מעוניין(?:ת)?\s+להצטרף|רוצה\s+להצטרף|בא\s+לי\s+לנסות|בלי\s+להירשם|בלי\s+להרשם|חייבים?\s+להירשם|צריך\s+להירשם\s+מראש)/i.test(
     clean
   );
 }
@@ -1681,9 +1709,15 @@ export function resolveTurnContext(
     awaitingHandoffConfirm = false;
   }
 
+  const isExplicitNewCustomer = detectNewCustomerSignal(clean);
+  const isWalkInQuestion = detectWalkInQuestion(clean);
+
   const nextSegment: CustomerSegment = isExistingMember
     ? 'existing'
-    : prevState.customerSegment === 'new' || isTrialOrBooking || isTrialPaymentLinkRequest || detectedObjection === 'beginner_new'
+    : prevState.customerSegment === 'new' ||
+        isExplicitNewCustomer ||
+        isTrialPaymentLinkRequest ||
+        detectedObjection === 'beginner_new'
       ? 'new'
       : prevState.customerSegment ?? 'unknown';
 
@@ -1785,6 +1819,8 @@ export function resolveTurnContext(
     isStudioInfoTopic,
     studioInfoSubType,
     isTrialOrBooking,
+    isWalkInQuestion,
+    isExplicitNewCustomer,
     isTrialPaymentLinkRequest,
     isExplicitLinkResend,
     detectedPriceAmount,
