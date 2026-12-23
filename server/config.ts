@@ -52,7 +52,32 @@ export function isExternalAlertWebhookEnabled(): boolean {
 }
 
 export const ARBOX_ALLOWED_HOST = 'arboxserver.arboxapp.com';
-export const ARBOX_DEFAULT_BASE_URL = `https://${ARBOX_ALLOWED_HOST}/api/public/v3`;
+export const ARBOX_DEFAULT_API_ROOT_URL = `https://${ARBOX_ALLOWED_HOST}/api/public`;
+export const ARBOX_DEFAULT_BASE_URL = `${ARBOX_DEFAULT_API_ROOT_URL}/v3`;
+
+/**
+ * Normalizes an Arbox API root URL to the official HTTPS host and /api/public prefix
+ * (without a trailing /v3 or /v1) so both /v1/... and /v3/... paths resolve safely.
+ */
+export function normalizeArboxApiRootUrl(rawUrl: string | undefined): string {
+  const candidate = rawUrl?.trim();
+  if (!candidate) return ARBOX_DEFAULT_API_ROOT_URL;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== ARBOX_ALLOWED_HOST) {
+      return ARBOX_DEFAULT_API_ROOT_URL;
+    }
+    const cleanPath = parsed.pathname
+      .replace(/\/+$/, '')
+      .replace(/\/v\d+$/i, '');
+    if (!cleanPath || cleanPath === '/api') {
+      return ARBOX_DEFAULT_API_ROOT_URL;
+    }
+    return `https://${ARBOX_ALLOWED_HOST}${cleanPath}`;
+  } catch {
+    return ARBOX_DEFAULT_API_ROOT_URL;
+  }
+}
 
 /**
  * Normalizes an Arbox API v3 base URL to the official HTTPS host and /api/public/v3 prefix.
@@ -106,6 +131,69 @@ export function getArboxEnvConfig(): {
     baseUrl,
     locationId: rawLocation,
     syncIntervalMinutes,
+  };
+}
+
+export interface ArboxMembershipEndpointsConfig {
+  searchUserPath: string;
+  membershipsPath: string;
+  holdsListPath: string | null;
+  holdsListMethod: 'GET' | 'POST';
+  holdsCreatePath: string | null;
+  holdsCreateMethod: 'POST' | 'PATCH';
+  holdsCancelPath: string | null;
+  holdsCancelMethod: 'POST' | 'DELETE' | 'PATCH';
+  holdReasonsPath: string | null;
+}
+
+function normalizeOptionalApiPath(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  // Reject absolute URLs or traversal attempts — only relative paths under /api/public
+  if (/^https?:/i.test(trimmed) || trimmed.includes('..') || /\s/.test(trimmed)) {
+    return null;
+  }
+  const stripped = trimmed.startsWith('/api/public/')
+    ? trimmed.slice('/api/public'.length)
+    : trimmed;
+  return stripped.startsWith('/') ? stripped : `/${stripped}`;
+}
+
+function normalizeHttpMethod<T extends string>(
+  raw: string | undefined,
+  allowed: readonly T[],
+  fallback: T
+): T {
+  const upper = raw?.trim().toUpperCase();
+  if (upper && (allowed as readonly string[]).includes(upper)) {
+    return upper as T;
+  }
+  return fallback;
+}
+
+/**
+ * Resolves Arbox membership & hold endpoints.
+ * Verified defaults:
+ * - /v3/users/searchUser (verified HTTP 200 in production docs check)
+ * - /v1/users/memberships (provided directly from Arbox internal API documentation)
+ * Unverified endpoints MUST be explicitly supplied via environment variables;
+ * when unset they remain null so the server fails closed instead of guessing URLs.
+ */
+export function getArboxMembershipEndpointsConfig(): ArboxMembershipEndpointsConfig {
+  return {
+    searchUserPath: normalizeOptionalApiPath(process.env.ARBOX_SEARCH_USER_PATH) ?? '/v3/users/searchUser',
+    membershipsPath: normalizeOptionalApiPath(process.env.ARBOX_MEMBERSHIPS_PATH) ?? '/v1/users/memberships',
+    holdsListPath: normalizeOptionalApiPath(process.env.ARBOX_HOLDS_LIST_PATH),
+    holdsListMethod: normalizeHttpMethod(process.env.ARBOX_HOLDS_LIST_METHOD, ['GET', 'POST'] as const, 'GET'),
+    holdsCreatePath: normalizeOptionalApiPath(process.env.ARBOX_HOLDS_CREATE_PATH),
+    holdsCreateMethod: normalizeHttpMethod(process.env.ARBOX_HOLDS_CREATE_METHOD, ['POST', 'PATCH'] as const, 'POST'),
+    holdsCancelPath: normalizeOptionalApiPath(process.env.ARBOX_HOLDS_CANCEL_PATH),
+    holdsCancelMethod: normalizeHttpMethod(
+      process.env.ARBOX_HOLDS_CANCEL_METHOD,
+      ['POST', 'DELETE', 'PATCH'] as const,
+      'POST'
+    ),
+    holdReasonsPath: normalizeOptionalApiPath(process.env.ARBOX_HOLD_REASONS_PATH),
   };
 }
 

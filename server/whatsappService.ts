@@ -3331,8 +3331,8 @@ export class WhatsAppManager {
       };
     }
 
-    // 1.75. Multi-turn membership freeze request collection (one question at a time, manager approval required)
-    const freezeMatch = tryHandleFreezeConversationTurn({
+    // 1.75. Multi-turn membership freeze & unfreeze request workflow (Arbox lookup, confirmation, manager approval)
+    const freezeMatch = await tryHandleFreezeConversationTurn({
       conversationId: batch.conversationId,
       customerPhone: batch.phone,
       customerName: batch.contactName && batch.contactName !== batch.phone ? batch.contactName : null,
@@ -3377,11 +3377,12 @@ export class WhatsAppManager {
 
       const endMs = Date.now();
       const endToEndMs = endMs - earliestReceivedMs;
-      this.logLine('info', 'reply_sent', `source=freeze_workflow code=${freezeMatch.requestCode} ms=${endToEndMs}`);
+      const isUnfreezeTurn = freezeMatch.intent === 'unfreeze_workflow';
+      this.logLine('info', 'reply_sent', `source=${freezeMatch.intent} code=${freezeMatch.requestCode} ms=${endToEndMs}`);
       logActivity({
         category: 'bot_action',
         level: 'info',
-        title: `הבוט טיפל בבקשת הקפאה ${freezeMatch.requestCode} עבור ${batch.contactName}`,
+        title: `הבוט טיפל בבקשת ${isUnfreezeTurn ? 'החזרה מהקפאה' : 'הקפאה'} ${freezeMatch.requestCode} עבור ${batch.contactName}`,
         details: `${reply.slice(0, 85)} · כולל: ${endToEndMs}ms`,
         conversationId: batch.conversationId,
       });
@@ -3390,7 +3391,7 @@ export class WhatsAppManager {
         conversationId: batch.conversationId,
         responseSource: 'fast_reply',
         intent: freezeMatch.intent,
-        modelUsed: 'freeze_workflow',
+        modelUsed: freezeMatch.intent,
         endToEndMs,
         geminiMs: 0,
         fallbackUsed: false,

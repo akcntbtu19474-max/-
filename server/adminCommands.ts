@@ -89,6 +89,8 @@ const COMMAND_ALIASES: Record<string, string> = {
   '!arbox': '!ארבוקס',
   '!הקפאה': '!הקפאה',
   '!הקפאות': '!הקפאות',
+  '!החזרה': '!החזרה',
+  '!החזרות': '!החזרות',
   '!אשר': '!אשר',
   '!דחה': '!דחה',
 };
@@ -228,11 +230,11 @@ function formatCommandsCatalog(): string {
     '• !מיקום — כתובת וניווט Google Maps',
     '• !שעות — לוח האימונים השבועי',
     '',
-    '7️⃣ בקשות הקפאת מנוי (מנהלים מורשים בלבד):',
-    '• !הקפאות — רשימת בקשות הקפאה',
-    '• !הקפאה פרטים FREEZE-XXXX — פרטי בקשה והיסטוריה',
-    '• !אשר הקפאה FREEZE-XXXX — אישור בקשה (דורש !אישור)',
-    '• !דחה הקפאה FREEZE-XXXX [סיבה] — דחיית בקשה (דורש !אישור)',
+    '7️⃣ בקשות הקפאה והחזרת מנוי (מנהלים מורשים בלבד):',
+    '• !הקפאות — רשימת בקשות הקפאה | !החזרות — רשימת בקשות החזרה מהקפאה',
+    '• !הקפאה פרטים FREEZE-XXXX | !החזרה פרטים UNFREEZE-XXXX',
+    '• !אשר הקפאה FREEZE-XXXX | !דחה הקפאה FREEZE-XXXX [סיבה] (דורש !אישור)',
+    '• !אשר החזרה UNFREEZE-XXXX | !דחה החזרה UNFREEZE-XXXX [סיבה] (דורש !אישור)',
     '',
     '💡 טיפ: הפקודות תומכות גם בשגיאות הקלדה נפוצות (למשל !סטוטס, !פקדות, !ארבקס).',
   ].join('\n');
@@ -317,13 +319,13 @@ async function executeConfirmedAction(
   }
   if ((pending.command === '!אשר_הקפאה' || pending.command === '!דחה_הקפאה') && pending.freezeRequestCode) {
     const decision = pending.command === '!אשר_הקפאה' ? 'approve' : 'reject';
-    const result = executeManagerFreezeDecision({
+    const result = await executeManagerFreezeDecision({
       requestCode: pending.freezeRequestCode,
       decision,
       managerPhoneE164: formatInternationalPhoneE164(pending.initiatedByPhone) ?? pending.initiatedByPhone,
       note: pending.decisionNote ?? null,
     });
-    if (result.ok && result.customerNotification && deps.onFreezeCustomerNotify) {
+    if (result.customerNotification && deps.onFreezeCustomerNotify) {
       try {
         await deps.onFreezeCustomerNotify(
           result.customerNotification.phoneE164,
@@ -493,7 +495,7 @@ export async function tryHandleAdminCommand(
           typeof arbox.errorCount === 'number' && arbox.errorCount > 0
             ? `• רצף שגיאות: ${arbox.errorCount}`
             : '',
-          `• יכולת הקפאה/קריאת מנויים ב-API: ${getArboxApiCapabilities().membershipFreezeExecution ? 'נתמך' : 'לא זמין בגרסה זו (נדרש טיפול ידני)'}`,
+          `• יכולת הקפאה/החזרה ב-API: הקפאה=${getArboxApiCapabilities().membershipFreezeExecution ? 'מוגדר' : 'ידני'} | החזרה=${getArboxApiCapabilities().membershipUnfreezeExecution ? 'מוגדר' : 'ידני'}`,
           arbox.error ? `• שגיאה אחרונה: ${sanitizeSecretText(arbox.error).slice(0, 180)}` : '',
         ]
           .filter(Boolean)
@@ -851,54 +853,70 @@ export async function tryHandleAdminCommand(
           : '• עדיין לא נוצרו קבצי גיבוי.',
       ].join('\n');
     } else if (cmd === '!הקפאות') {
-      replyText = formatFreezeListForManager();
-    } else if (cmd === '!הקפאה') {
+      replyText = formatFreezeListForManager('freeze');
+    } else if (cmd === '!החזרות') {
+      replyText = formatFreezeListForManager('unfreeze');
+    } else if (cmd === '!הקפאה' || cmd === '!החזרה') {
+      const preferredAction = cmd === '!החזרה' ? 'unfreeze' : 'freeze';
       const cleanedArgs = args.replace(/^פרטים\s+/i, '').trim();
-      const code = normalizeFreezeCode(cleanedArgs);
+      const code = normalizeFreezeCode(cleanedArgs, preferredAction);
       if (!code) {
         ok = false;
-        replyText = '⚠️ שימוש תקין: !הקפאה פרטים FREEZE-0001';
+        replyText =
+          cmd === '!החזרה'
+            ? '⚠️ שימוש תקין: !החזרה פרטים UNFREEZE-0001'
+            : '⚠️ שימוש תקין: !הקפאה פרטים FREEZE-0001';
       } else {
         const details = formatFreezeDetailsForManager(code);
         if (!details) {
           ok = false;
-          replyText = `ℹ️ לא נמצאה בקשת הקפאה עם הקוד ${code}.`;
+          replyText = `ℹ️ לא נמצאה בקשה עם הקוד ${code}.`;
         } else {
           replyText = details;
         }
       }
     } else if (cmd === '!אשר' || cmd === '!דחה') {
-      const match = args.match(/^הקפאה\s+(\S+)(?:\s+(.+))?$/i);
+      const match = args.match(/^(הקפאה|החזרה)\s+(\S+)(?:\s+(.+))?$/i);
       if (!match) {
         ok = false;
         replyText =
           cmd === '!אשר'
-            ? '⚠️ שימוש תקין: !אשר הקפאה FREEZE-0001'
-            : '⚠️ שימוש תקין: !דחה הקפאה FREEZE-0001 [סיבה אופציונלית]';
+            ? '⚠️ שימוש תקין: !אשר הקפאה FREEZE-0001 | !אשר החזרה UNFREEZE-0001'
+            : '⚠️ שימוש תקין: !דחה הקפאה FREEZE-0001 [סיבה] | !דחה החזרה UNFREEZE-0001 [סיבה]';
       } else {
-        const code = normalizeFreezeCode(match[1]!);
-        const note = match[2]?.trim() || null;
-        const req = code ? getFreezeRequestByCode(code) : null;
+        const kindHe = match[1]!;
+        const preferredAction = kindHe === 'החזרה' ? 'unfreeze' : 'freeze';
+        const code = normalizeFreezeCode(match[2]!, preferredAction);
+        const note = match[3]?.trim() || null;
+        const req = code ? getFreezeRequestByCode(code, preferredAction) : null;
         if (!code || !req) {
           ok = false;
-          replyText = `ℹ️ לא נמצאה בקשת הקפאה עם הקוד ${match[1]}.`;
+          replyText = `ℹ️ לא נמצאה בקשת ${kindHe} עם הקוד ${match[2]}.`;
         } else if (req.status !== 'pending_approval') {
           ok = false;
-          replyText = `⚠️ הבקשה ${code} אינה ממתינה לאישור (סטטוס נוכחי: ${req.status}).`;
+          replyText = `⚠️ הבקשה ${req.requestCode} אינה ממתינה לאישור (סטטוס נוכחי: ${req.status}).`;
         } else {
           requiresConfirm = true;
           const isApprove = cmd === '!אשר';
+          const isUnfreeze = req.actionType === 'unfreeze';
+          const caps = getArboxApiCapabilities();
+          const canAuto = isUnfreeze
+            ? caps.membershipUnfreezeExecution
+            : caps.membershipFreezeExecution;
           pendingConfirmations.set(senderNorm, {
             command: isApprove ? '!אשר_הקפאה' : '!דחה_הקפאה',
-            freezeRequestCode: code,
+            freezeRequestCode: req.requestCode,
             decisionNote: note,
-            description: `${isApprove ? 'אישור' : 'דחיית'} בקשת הקפאה ${code} (${req.customerName || req.customerPhone})`,
+            description: `${isApprove ? 'אישור' : 'דחיית'} בקשת ${isUnfreeze ? 'החזרת מנוי' : 'הקפאה'} ${req.requestCode} (${req.customerName || req.customerPhone})`,
             initiatedByPhone: senderNorm,
             expiresAtMs: Date.now() + CONFIRM_TTL_MS,
           });
+          const modeNote = canAuto
+            ? 'לאחר !אישור המערכת תבצע ותאמת את הפעולה ישירות מול Arbox.'
+            : 'שימו לב: נתיב ה-API אינו מוגדר עדיין, ולכן הבקשה תסומן כממתינה לביצוע ידני.';
           replyText = isApprove
-            ? `⚠️ אישור מנהל נדרש: לאשר את בקשת ההקפאה ${code} עבור ${req.customerName || req.customerPhone} (${req.startDate ?? '?'} → ${req.endDate ?? '?'})?\nשימו לב: ביצוע הקפאה ב-Arbox אינו נתמך ב-API הנוכחי, ולכן הבקשה תסומן כממתינה לביצוע ידני.\nלאישור שלח: !אישור\nלביטול שלח: !ביטול\n(תוקף: 2 דקות)`
-            : `⚠️ אישור מנהל נדרש: לדחות את בקשת ההקפאה ${code} עבור ${req.customerName || req.customerPhone}?${note ? `\nסיבה: ${note}` : ''}\nלאישור שלח: !אישור\nלביטול שלח: !ביטול\n(תוקף: 2 דקות)`;
+            ? `⚠️ אישור מנהל נדרש: לאשר את בקשת ${isUnfreeze ? 'ההחזרה מהקפאה' : 'ההקפאה'} ${req.requestCode} עבור ${req.customerName || req.customerPhone}${!isUnfreeze ? ` (${req.startDate ?? '?'} → ${req.endDate ?? '?'})` : ''}?\n${modeNote}\nלאישור שלח: !אישור\nלביטול שלח: !ביטול\n(תוקף: 2 דקות)`
+            : `⚠️ אישור מנהל נדרש: לדחות את בקשת ${isUnfreeze ? 'ההחזרה מהקפאה' : 'ההקפאה'} ${req.requestCode} עבור ${req.customerName || req.customerPhone}?${note ? `\nסיבה: ${note}` : ''}\nלאישור שלח: !אישור\nלביטול שלח: !ביטול\n(תוקף: 2 דקות)`;
         }
       }
     } else if (cmd === '!התראות') {

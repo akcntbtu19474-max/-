@@ -33,6 +33,7 @@ export type ToneHint =
 
 export type ExistingServiceTopic =
   | 'freeze'
+  | 'unfreeze'
   | 'cancel'
   | 'billing'
   | 'registration_issue'
@@ -810,7 +811,15 @@ export function detectInterestedClassTypes(text: string): string[] {
 
 export function detectExistingServiceTopic(text: string): ExistingServiceTopic | null {
   const clean = normalizeForIntentMatching(text);
-  if (/(?:הקפאה|להקפיא|מקפיאים|להקפיא\s+מנוי)/i.test(clean)) return 'freeze';
+  // Check unfreeze BEFORE freeze/cancel so "לבטל את ההקפאה" / "לחזור מההקפאה" never misroute
+  if (
+    /(?:להחזיר\s+(?:את\s+)?המנוי|החזרת\s+מנוי|להחזיר\s+מנוי|לחזור\s+מההקפאה|חזרה\s+מההקפאה|להסיר\s+(?:את\s+)?ההקפאה|לבטל\s+(?:לי\s+)?(?:את\s+)?ההקפאה|ביטול\s+הקפאה|להפשיר\s+(?:את\s+)?המנוי|להפסיק\s+(?:את\s+)?ההקפאה|לסיים\s+(?:את\s+)?ההקפאה|מתי\s+המנוי\s+חוזר\s+לפעילות|מתי\s+נגמרת\s+ההקפאה|מתי\s+ההקפאה\s+מסתיימת)/i.test(
+      clean
+    )
+  ) {
+    return 'unfreeze';
+  }
+  if (/(?:הקפאה|להקפיא|מקפיאים|להקפיא\s+מנוי|רוצה\s+להקפיא|אפשר\s+להקפיא)/i.test(clean)) return 'freeze';
   if (/(?:ביטול|לבטל|מבטלים|הפסקת\s+מנוי|להפסיק\s+מנוי|סיים\s+מנוי)/i.test(clean)) return 'cancel';
   if (
     /(?:תשלום\s+לא\s+עבר|חיוב\s+כפול|כפל\s+חיוב|חויבתי\s+(?:פעמיים|בטעות|יותר\s+מדי|עוד\s+פעם)|חייבו\s+אותי\s+(?:פעמיים|בטעות)|גבו\s+ממני\s+(?:פעמיים|בטעות)|בעיה\s+בתשלום|החזר|זיכוי|חשבונית|קבלה|להחליף\s+אשראי|לעדכן\s+אשראי|הוראת\s+קבע\s+נכשלה)/i.test(
@@ -1505,6 +1514,7 @@ export function resolveTurnContext(
   const isExistingMemberSignal =
     detectExistingMemberIntent(clean) ||
     existingServiceTopic === 'freeze' ||
+    existingServiceTopic === 'unfreeze' ||
     existingServiceTopic === 'cancel' ||
     existingServiceTopic === 'billing' ||
     existingServiceTopic === 'update_details';

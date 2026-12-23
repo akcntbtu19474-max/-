@@ -4,8 +4,11 @@ import {
   ARBOX_ALLOWED_HOST,
   ARBOX_DEFAULT_BASE_URL,
   getArboxEnvConfig,
+  getArboxMembershipEndpointsConfig,
+  normalizeArboxApiRootUrl,
   normalizeArboxBaseUrl,
 } from './config.ts';
+import { normalizePhoneNumber } from './phone.ts';
 import {
   countArboxSessions,
   findActiveArboxBooking,
@@ -47,24 +50,129 @@ export interface ArboxApiCapabilities {
   directBooking: boolean;
   customerLookupByPhone: boolean;
   membershipRead: boolean;
+  holdsRead: boolean;
+  holdReasonsRead: boolean;
   membershipFreezeExecution: boolean;
+  membershipUnfreezeExecution: boolean;
+  missingEndpoints: string[];
   note: string;
 }
 
 /**
- * Factual capability matrix of the currently verified Arbox endpoints in this codebase
- * (GET /locations, GET /schedule, POST /schedule/bookSession).
- * Never claim or simulate customer/membership/freeze API calls that are not verified.
+ * Factual capability matrix reflecting both verified built-in paths and explicitly
+ * configured Arbox hold endpoints from environment variables.
+ * Never claims or calls unverified endpoints unless explicitly configured.
  */
 export function getArboxApiCapabilities(): ArboxApiCapabilities {
+  const ep = getArboxMembershipEndpointsConfig();
+  const missingEndpoints: string[] = [];
+  if (!ep.holdsListPath) missingEndpoints.push('ARBOX_HOLDS_LIST_PATH');
+  if (!ep.holdsCreatePath) missingEndpoints.push('ARBOX_HOLDS_CREATE_PATH');
+  if (!ep.holdsCancelPath) missingEndpoints.push('ARBOX_HOLDS_CANCEL_PATH');
+  if (!ep.holdReasonsPath) missingEndpoints.push('ARBOX_HOLD_REASONS_PATH');
+
+  const holdsRead = Boolean(ep.holdsListPath);
+  const holdReasonsRead = Boolean(ep.holdReasonsPath);
+  const membershipFreezeExecution = Boolean(ep.holdsCreatePath);
+  const membershipUnfreezeExecution = Boolean(ep.holdsCancelPath);
+
+  const note =
+    membershipFreezeExecution && membershipUnfreezeExecution && holdsRead
+      ? 'אינטגרציית Arbox מוגדרת לקריאת מנויים (/v1/users/memberships), חיפוש לקוחות (/v3/users/searchUser) ולביצוע ואימות הקפאה והחזרת מנויים.'
+      : 'חיפוש מתאמנים לפי טלפון (/v3/users/searchUser) וקריאת מנויים (/v1/users/memberships) זמינים. נתיבי הקפאות (רשימה/יצירה/ביטול/סיבות הקפאה) ממתינים להגדרה מפורשת במשתני הסביבה מתוך תיעוד ה-Swagger של Arbox — עד אז אישורי מנהל יישמרו לביצוע ידני בטוח ללא ניחוש כתובות.';
+
   return {
     scheduleRead: true,
     directBooking: true,
-    customerLookupByPhone: false,
-    membershipRead: false,
-    membershipFreezeExecution: false,
-    note: 'אינטגרציית Arbox הקיימת תומכת בקריאת סניפים ולוח אימונים (GET /locations, GET /schedule) ובתשתית הרשמה ישירה (POST /schedule/bookSession, מאחורי דגל bookingApiEnabled). חיפוש מתאמנים לפי טלפון, קריאת מנויים/כרטיסיות וביצוע הקפאת מנוי דרך API אינם זמינים/מאומתים בגרסה זו ונדרשים לטיפול ידני ב-Arbox.',
+    customerLookupByPhone: Boolean(ep.searchUserPath),
+    membershipRead: Boolean(ep.membershipsPath),
+    holdsRead,
+    holdReasonsRead,
+    membershipFreezeExecution,
+    membershipUnfreezeExecution,
+    missingEndpoints,
+    note,
   };
+}
+
+export interface ArboxCustomerRecord {
+  userId: string;
+  firstName: string | null;
+  lastName: string | null;
+  fullName: string | null;
+  phone: string | null;
+  email: string | null;
+  rawStatus: string | null;
+}
+
+export type ArboxOperationErrorKind =
+  | 'pending_setup'
+  | 'auth_error'
+  | 'rate_limit'
+  | 'validation'
+  | 'not_found'
+  | 'server_error'
+  | 'timeout'
+  | 'network'
+  | 'empty_body'
+  | 'invalid_response'
+  | 'endpoint_not_configured';
+
+export interface ArboxCustomerLookupResult {
+  status: 'found' | 'not_found' | 'ambiguous_multiple' | 'error';
+  customers: ArboxCustomerRecord[];
+  errorKind?: ArboxOperationErrorKind;
+  httpStatus?: number | null;
+  errorMessage?: string;
+}
+
+export type ArboxMembershipStatus =
+  | 'active'
+  | 'frozen'
+  | 'cancelled'
+  | 'expired'
+  | 'pending'
+  | 'unknown';
+
+export interface ArboxMembershipRecord {
+  membershipUserId: string;
+  userId: string;
+  label: string;
+  status: ArboxMembershipStatus;
+  rawStatus: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  locationId: string | null;
+  isFrozen: boolean;
+}
+
+export type ArboxHoldStatus = 'active' | 'scheduled' | 'cancelled' | 'completed' | 'unknown';
+
+export interface ArboxMembershipHoldRecord {
+  membershipHoldId: string;
+  membershipUserId: string;
+  holdStartDate: string | null;
+  holdEndDate: string | null;
+  holdReasonId: string | null;
+  comment: string | null;
+  status: ArboxHoldStatus;
+  rawStatus: string | null;
+}
+
+export interface ArboxHoldReasonRecord {
+  id: string;
+  label: string;
+  active: boolean;
+}
+
+export interface ArboxMembershipOperationResult<T> {
+  ok: boolean;
+  data?: T;
+  httpStatus?: number | null;
+  errorKind?: ArboxOperationErrorKind;
+  errorMessage?: string;
+  sanitizedResponse?: string | null;
+  ambiguousTimeout?: boolean;
 }
 
 function keyFingerprint(key: string | null | undefined): string | null {
@@ -100,7 +208,7 @@ interface ArboxApiResponse<T = unknown> {
 
 export class ArboxApiError extends Error {
   readonly statusCode: number | null;
-  readonly kind: 'pending_setup' | 'auth_error' | 'rate_limit' | 'validation' | 'server_error' | 'timeout' | 'network';
+  readonly kind: ArboxOperationErrorKind;
 
   constructor(
     message: string,
@@ -572,6 +680,190 @@ function buildValidatedUrl(baseUrl: string, apiPath: string, query?: Record<stri
     }
   }
   return full.toString();
+}
+
+function buildValidatedRootUrl(
+  baseUrl: string,
+  apiPath: string,
+  query?: Record<string, string | number | null | undefined>
+): string {
+  const rootUrl = normalizeArboxApiRootUrl(baseUrl);
+  const safeRoot = new URL(rootUrl);
+  if (safeRoot.protocol !== 'https:' || safeRoot.hostname !== ARBOX_ALLOWED_HOST) {
+    throw new ArboxApiError(
+      'כתובת השרת של Arbox אינה מורשית (מותר רק HTTPS לדומיין הרשמי arboxserver.arboxapp.com).',
+      'server_error'
+    );
+  }
+  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  const cleanRootPath = safeRoot.pathname.replace(/\/+$/, '');
+  const full = new URL(`${safeRoot.origin}${cleanRootPath}${normalizedPath}`);
+  if (full.hostname !== ARBOX_ALLOWED_HOST) {
+    throw new ArboxApiError('ניסיון גישה לכתובת שאינה מורשית נחסם.', 'server_error');
+  }
+  if (query) {
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== null && value !== undefined && String(value).trim() !== '') {
+        full.searchParams.set(key, String(value).trim());
+      }
+    }
+  }
+  return full.toString();
+}
+
+function sanitizeArboxResponseForStorage(raw: unknown, activeKey?: string | null): string | null {
+  if (raw === undefined || raw === null) return null;
+  let serialized: string;
+  try {
+    serialized = typeof raw === 'string' ? raw : JSON.stringify(raw);
+  } catch {
+    return null;
+  }
+  if (!serialized) return null;
+  let clean = sanitizeErrorText(serialized, activeKey);
+  clean = clean
+    .replace(/"(?:email|phone|mobile|cellphone|password|token|apiKey|api_key|secret|card|cc)"\s*:\s*"[^"]*"/gi, (m) => {
+      const keyName = m.split(':')[0];
+      return `${keyName}:"[REDACTED]"`;
+    });
+  return clean.slice(0, 1800);
+}
+
+function extractArrayPayload(payload: unknown): unknown[] {
+  if (Array.isArray(payload)) return payload;
+  const obj = asObject(payload);
+  if (!obj) return [];
+  const data = obj.data;
+  if (Array.isArray(data)) return data;
+  const dataObj = asObject(data);
+  if (dataObj) {
+    for (const k of ['items', 'results', 'users', 'memberships', 'holds', 'reasons', 'rows', 'list']) {
+      if (Array.isArray(dataObj[k])) return dataObj[k] as unknown[];
+    }
+  }
+  for (const k of ['items', 'results', 'users', 'memberships', 'holds', 'reasons', 'rows', 'list']) {
+    if (Array.isArray(obj[k])) return obj[k] as unknown[];
+  }
+  return [];
+}
+
+function buildIsraeliPhoneSearchCandidates(rawPhone: string): string[] {
+  const digits = normalizePhoneNumber(rawPhone);
+  if (!digits) return [];
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  const push = (val: string) => {
+    const clean = val.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      candidates.push(clean);
+    }
+  };
+  if (digits.startsWith('972') && digits.length >= 11) {
+    const local = `0${digits.slice(3)}`;
+    push(local);
+    push(`+${digits}`);
+  } else {
+    push(digits);
+    push(`+${digits}`);
+  }
+  return candidates;
+}
+
+function classifyMembershipStatus(raw: Record<string, unknown>, todayYmd: string): {
+  status: ArboxMembershipStatus;
+  rawStatus: string | null;
+  isFrozen: boolean;
+} {
+  const rawStatusStr =
+    asCleanString(raw.status) ??
+    asCleanString(raw.membership_status) ??
+    asCleanString(raw.state) ??
+    null;
+  const lower = (rawStatusStr ?? '').toLowerCase();
+  const frozenFlag =
+    raw.is_frozen === true ||
+    raw.is_frozen === 1 ||
+    raw.is_hold === true ||
+    raw.is_hold === 1 ||
+    raw.on_hold === true ||
+    raw.frozen === true;
+  if (
+    frozenFlag ||
+    /(?:hold|frozen|freeze|suspend|paused|מוקפא|הקפאה)/i.test(lower)
+  ) {
+    return { status: 'frozen', rawStatus: rawStatusStr, isFrozen: true };
+  }
+  if (/(?:cancel|terminated|deleted|revoked|מבוטל|בוטל)/i.test(lower)) {
+    return { status: 'cancelled', rawStatus: rawStatusStr, isFrozen: false };
+  }
+  if (/(?:expir|ended|finished|past|פג|הסתיים)/i.test(lower)) {
+    return { status: 'expired', rawStatus: rawStatusStr, isFrozen: false };
+  }
+  if (/(?:pending|future|upcoming|scheduled|עתידי|ממתין)/i.test(lower)) {
+    return { status: 'pending', rawStatus: rawStatusStr, isFrozen: false };
+  }
+  const endDate =
+    extractDateYmd(raw.end_date) ??
+    extractDateYmd(raw.expiration_date) ??
+    extractDateYmd(raw.expire_date) ??
+    null;
+  if (endDate && endDate < todayYmd && !/(?:active|פעיל)/i.test(lower)) {
+    return { status: 'expired', rawStatus: rawStatusStr, isFrozen: false };
+  }
+  if (
+    raw.active === true ||
+    raw.active === 1 ||
+    raw.is_active === true ||
+    raw.is_active === 1 ||
+    /(?:active|valid|current|פעיל)/i.test(lower)
+  ) {
+    return { status: 'active', rawStatus: rawStatusStr, isFrozen: false };
+  }
+  return { status: 'unknown', rawStatus: rawStatusStr, isFrozen: false };
+}
+
+function classifyHoldStatus(raw: Record<string, unknown>, todayYmd: string): {
+  status: ArboxHoldStatus;
+  rawStatus: string | null;
+} {
+  const rawStatusStr =
+    asCleanString(raw.status) ??
+    asCleanString(raw.hold_status) ??
+    asCleanString(raw.state) ??
+    null;
+  const lower = (rawStatusStr ?? '').toLowerCase();
+  if (
+    raw.is_cancelled === true ||
+    raw.cancelled === true ||
+    raw.canceled === true ||
+    raw.active === false ||
+    raw.active === 0 ||
+    /(?:cancel|deleted|removed|void|revoked|מבוטל|בוטל)/i.test(lower)
+  ) {
+    return { status: 'cancelled', rawStatus: rawStatusStr };
+  }
+  const start = extractDateYmd(raw.hold_start_date) ?? extractDateYmd(raw.start_date);
+  const end = extractDateYmd(raw.hold_end_date) ?? extractDateYmd(raw.end_date);
+  if (end && end < todayYmd) {
+    return { status: 'completed', rawStatus: rawStatusStr };
+  }
+  if (start && start > todayYmd) {
+    return { status: 'scheduled', rawStatus: rawStatusStr };
+  }
+  if (/(?:active|open|current|hold|frozen|פעיל)/i.test(lower) || (!rawStatusStr && end && end >= todayYmd)) {
+    return { status: 'active', rawStatus: rawStatusStr };
+  }
+  return { status: 'unknown', rawStatus: rawStatusStr };
+}
+
+function extractEntityId(raw: unknown): string | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return String(Math.trunc(raw));
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    return t ? t.slice(0, 80) : null;
+  }
+  return null;
 }
 
 export class ArboxService {
@@ -1987,6 +2279,777 @@ export class ArboxService {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+  }
+
+  private async requestApiPathJson(params: {
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    apiPath: string;
+    query?: Record<string, string | number | null | undefined>;
+    body?: Record<string, unknown>;
+    operation: string;
+    timeoutMs?: number;
+  }): Promise<{
+    ok: boolean;
+    httpStatus: number | null;
+    payload: unknown;
+    errorKind?: ArboxOperationErrorKind;
+    errorMessage?: string;
+    sanitizedResponse: string | null;
+    ambiguousTimeout?: boolean;
+  }> {
+    const creds = this.resolveCredentials();
+    if (!creds.apiKey) {
+      return {
+        ok: false,
+        httpStatus: null,
+        payload: null,
+        errorKind: 'pending_setup',
+        errorMessage: 'חיבור Arbox ממתין להגדרה — לא הוגדר ARBOX_API_KEY בשרת.',
+        sanitizedResponse: null,
+      };
+    }
+    if (this.isAuthStandbyActive()) {
+      return {
+        ok: false,
+        httpStatus: 401,
+        payload: null,
+        errorKind: 'auth_error',
+        errorMessage: 'הפניות ל-Arbox מושהות (auth_standby) עקב שגיאת הרשאה קודמת (401/403).',
+        sanitizedResponse: null,
+      };
+    }
+
+    let url: string;
+    try {
+      url = buildValidatedRootUrl(creds.baseUrl, params.apiPath, params.query);
+    } catch (err) {
+      return {
+        ok: false,
+        httpStatus: null,
+        payload: null,
+        errorKind: 'server_error',
+        errorMessage: err instanceof Error ? sanitizeErrorText(err.message, creds.apiKey) : 'כתובת API אינה תקינה.',
+        sanitizedResponse: null,
+      };
+    }
+
+    const isWrite = params.method !== 'GET';
+    const maxAttempts = isWrite ? 1 : 2;
+    const timeoutMs = params.timeoutMs ?? REQUEST_TIMEOUT_MS;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      await this.throttleRequest();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        const headers: Record<string, string> = {
+          apiKey: creds.apiKey,
+          Accept: 'application/json',
+        };
+        if (params.body !== undefined) {
+          headers['Content-Type'] = 'application/json';
+        }
+        const res = await this.fetchImpl(url, {
+          method: params.method,
+          headers,
+          body: params.body !== undefined ? JSON.stringify(params.body) : undefined,
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        const rawText = await res.text();
+        let parsed: unknown = null;
+        let parseFailed = false;
+        if (rawText && rawText.trim().length > 0) {
+          try {
+            parsed = JSON.parse(rawText);
+          } catch {
+            parseFailed = true;
+          }
+        }
+        const sanitizedResponse = sanitizeArboxResponseForStorage(parsed ?? rawText, creds.apiKey);
+
+        if (res.ok) {
+          if (parseFailed) {
+            return {
+              ok: false,
+              httpStatus: res.status,
+              payload: null,
+              errorKind: 'invalid_response',
+              errorMessage: `תגובה לא תקינה (JSON לא תקף) מ-Arbox עבור ${params.operation}.`,
+              sanitizedResponse,
+            };
+          }
+          // Arbox v3/v1 sometimes returns HTTP 200 with { statusCode: 204, results_count: 0 } for empty results
+          if (res.status === 204 || !rawText || !rawText.trim()) {
+            return {
+              ok: true,
+              httpStatus: res.status,
+              payload: null,
+              errorKind: res.status === 204 ? undefined : 'empty_body',
+              sanitizedResponse,
+            };
+          }
+          return {
+            ok: true,
+            httpStatus: res.status,
+            payload: parsed,
+            sanitizedResponse,
+          };
+        }
+
+        if (res.status === 400 || res.status === 422) {
+          return {
+            ok: false,
+            httpStatus: res.status,
+            payload: parsed,
+            errorKind: 'validation',
+            errorMessage: `שגיאת פרמטרים מ-Arbox (HTTP ${res.status}).`,
+            sanitizedResponse,
+          };
+        }
+        if (res.status === 401 || res.status === 403) {
+          this.logLine('error', params.operation, `HTTP ${res.status} auth error`);
+          return {
+            ok: false,
+            httpStatus: res.status,
+            payload: parsed,
+            errorKind: 'auth_error',
+            errorMessage: `שגיאת הרשאה מול Arbox (HTTP ${res.status}).`,
+            sanitizedResponse,
+          };
+        }
+        if (res.status === 404) {
+          return {
+            ok: false,
+            httpStatus: 404,
+            payload: parsed,
+            errorKind: 'not_found',
+            errorMessage: `המשאב לא נמצא ב-Arbox (HTTP 404).`,
+            sanitizedResponse,
+          };
+        }
+        if (res.status === 429) {
+          if (!isWrite && attempt < maxAttempts - 1) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+          return {
+            ok: false,
+            httpStatus: 429,
+            payload: parsed,
+            errorKind: 'rate_limit',
+            errorMessage: 'חריגה ממגבלת קצב הבקשות של Arbox (HTTP 429).',
+            sanitizedResponse,
+          };
+        }
+        if (res.status >= 500) {
+          if (!isWrite && attempt < maxAttempts - 1) {
+            await new Promise((r) => setTimeout(r, 400));
+            continue;
+          }
+          return {
+            ok: false,
+            httpStatus: res.status,
+            payload: parsed,
+            errorKind: 'server_error',
+            errorMessage: `שגיאת שרת ב-Arbox (HTTP ${res.status}).`,
+            sanitizedResponse,
+          };
+        }
+
+        return {
+          ok: false,
+          httpStatus: res.status,
+          payload: parsed,
+          errorKind: 'server_error',
+          errorMessage: `בקשה ל-Arbox נכשלה (HTTP ${res.status}).`,
+          sanitizedResponse,
+        };
+      } catch (err: unknown) {
+        clearTimeout(timer);
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        const safeMsg = sanitizeErrorText(
+          err instanceof Error ? err.message : 'שגיאת רשת',
+          creds.apiKey
+        );
+        if (isAbort || isWrite) {
+          // NEVER blind-retry a write request or timed-out call — caller must reconcile first!
+          return {
+            ok: false,
+            httpStatus: null,
+            payload: null,
+            errorKind: isAbort ? 'timeout' : 'network',
+            errorMessage: isAbort
+              ? `פג הזמן המוקצב לבקשה מול Arbox (${Math.round(timeoutMs / 1000)} שניות).`
+              : `כשל תקשורת מול Arbox: ${safeMsg}`,
+            sanitizedResponse: null,
+            ambiguousTimeout: isWrite,
+          };
+        }
+        if (attempt < maxAttempts - 1) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        return {
+          ok: false,
+          httpStatus: null,
+          payload: null,
+          errorKind: 'network',
+          errorMessage: `כשל תקשורת מול Arbox: ${safeMsg}`,
+          sanitizedResponse: null,
+        };
+      }
+    }
+
+    return {
+      ok: false,
+      httpStatus: null,
+      payload: null,
+      errorKind: 'server_error',
+      errorMessage: 'כשל לא צפוי בתקשורת עם Arbox.',
+      sanitizedResponse: null,
+    };
+  }
+
+  /** Operation 1: Lookup customer(s) in Arbox by normalized phone number */
+  async findUsersByPhone(rawPhone: string): Promise<ArboxCustomerLookupResult> {
+    const candidates = buildIsraeliPhoneSearchCandidates(rawPhone);
+    if (candidates.length === 0) {
+      return {
+        status: 'error',
+        customers: [],
+        errorKind: 'validation',
+        errorMessage: 'מספר טלפון אינו תקין.',
+      };
+    }
+
+    const ep = getArboxMembershipEndpointsConfig();
+    const byUserId = new Map<string, ArboxCustomerRecord>();
+    let lastError: ArboxCustomerLookupResult | null = null;
+
+    for (const phoneCandidate of candidates) {
+      const res = await this.requestApiPathJson({
+        method: 'GET',
+        apiPath: ep.searchUserPath,
+        query: { type: 'phone', phone: phoneCandidate },
+        operation: 'lookup_user_by_phone',
+      });
+
+      if (!res.ok) {
+        if (res.errorKind === 'not_found') {
+          continue;
+        }
+        lastError = {
+          status: 'error',
+          customers: [],
+          errorKind: res.errorKind,
+          httpStatus: res.httpStatus,
+          errorMessage: res.errorMessage,
+        };
+        // Stop immediately on auth/pending_setup/rate_limit to avoid redundant requests
+        if (
+          res.errorKind === 'pending_setup' ||
+          res.errorKind === 'auth_error' ||
+          res.errorKind === 'rate_limit'
+        ) {
+          return lastError;
+        }
+        continue;
+      }
+
+      const items = extractArrayPayload(res.payload);
+      for (const item of items) {
+        const obj = asObject(item);
+        if (!obj) continue;
+        const userId = extractEntityId(obj.user_id ?? obj.id ?? obj.userId);
+        if (!userId) continue;
+        const firstName = asCleanString(obj.first_name ?? obj.firstName, 60);
+        const lastName = asCleanString(obj.last_name ?? obj.lastName, 60);
+        const fullName =
+          asCleanString(obj.full_name ?? obj.fullName ?? obj.name, 100) ??
+          ([firstName, lastName].filter(Boolean).join(' ') || null);
+        byUserId.set(userId, {
+          userId,
+          firstName,
+          lastName,
+          fullName,
+          phone: asCleanString(obj.phone ?? obj.mobile ?? obj.cellphone, 32),
+          email: asCleanString(obj.email, 120),
+          rawStatus: asCleanString(obj.status, 40),
+        });
+      }
+
+      if (byUserId.size > 0) {
+        break;
+      }
+    }
+
+    const customers = Array.from(byUserId.values());
+    if (customers.length === 1) {
+      return { status: 'found', customers };
+    }
+    if (customers.length > 1) {
+      return { status: 'ambiguous_multiple', customers };
+    }
+    if (lastError) {
+      return lastError;
+    }
+    return { status: 'not_found', customers: [] };
+  }
+
+  /** Operations 2–4: Fetch memberships for a matched Arbox user and classify status */
+  async getUserMemberships(
+    userId: string,
+    locationId?: string | null
+  ): Promise<ArboxMembershipOperationResult<ArboxMembershipRecord[]>> {
+    const cleanUserId = userId.trim();
+    if (!cleanUserId) {
+      return {
+        ok: false,
+        errorKind: 'validation',
+        errorMessage: 'מזהה משתמש Arbox חסר.',
+      };
+    }
+
+    const ep = getArboxMembershipEndpointsConfig();
+    const creds = this.resolveCredentials();
+    const effectiveLocation = locationId?.trim() || creds.locationId || undefined;
+
+    const res = await this.requestApiPathJson({
+      method: 'GET',
+      apiPath: ep.membershipsPath,
+      query: {
+        user_id: cleanUserId,
+        location_id: effectiveLocation,
+      },
+      operation: 'get_user_memberships',
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        httpStatus: res.httpStatus,
+        errorKind: res.errorKind,
+        errorMessage: res.errorMessage,
+        sanitizedResponse: res.sanitizedResponse,
+      };
+    }
+
+    const todayYmd = formatIsraelDateYmd(new Date());
+    const rawItems = extractArrayPayload(res.payload);
+    const memberships: ArboxMembershipRecord[] = [];
+    const seenIds = new Set<string>();
+
+    for (const item of rawItems) {
+      const obj = asObject(item);
+      if (!obj) continue;
+      // Strict ownership verification: reject memberships belonging to another user_id
+      const recordUserId = extractEntityId(obj.user_id ?? obj.userId);
+      if (recordUserId && recordUserId !== cleanUserId) {
+        continue;
+      }
+      const membershipUserId = extractEntityId(
+        obj.membership_user_id ?? obj.membershipUserId ?? obj.id
+      );
+      if (!membershipUserId || seenIds.has(membershipUserId)) continue;
+      seenIds.add(membershipUserId);
+
+      const statusInfo = classifyMembershipStatus(obj, todayYmd);
+      const label =
+        asCleanString(
+          obj.membership_type_name ??
+            obj.membership_name ??
+            obj.name ??
+            obj.title ??
+            obj.plan_name,
+          120
+        ) ?? `מנוי #${membershipUserId}`;
+
+      memberships.push({
+        membershipUserId,
+        userId: recordUserId ?? cleanUserId,
+        label,
+        status: statusInfo.status,
+        rawStatus: statusInfo.rawStatus,
+        startDate: extractDateYmd(obj.start_date ?? obj.startDate),
+        endDate: extractDateYmd(obj.end_date ?? obj.expiration_date ?? obj.endDate),
+        locationId: extractEntityId(obj.location_id ?? obj.locationId),
+        isFrozen: statusInfo.isFrozen,
+      });
+    }
+
+    return {
+      ok: true,
+      data: memberships,
+      httpStatus: res.httpStatus,
+      sanitizedResponse: res.sanitizedResponse,
+    };
+  }
+
+  /** Operations 5–6: Fetch existing holds for a membership_user_id (fails closed if unconfigured) */
+  async getMembershipHolds(
+    membershipUserId: string,
+    locationId?: string | null
+  ): Promise<ArboxMembershipOperationResult<ArboxMembershipHoldRecord[]>> {
+    const ep = getArboxMembershipEndpointsConfig();
+    if (!ep.holdsListPath) {
+      return {
+        ok: false,
+        errorKind: 'endpoint_not_configured',
+        errorMessage: 'נתיב שליפת ההקפאות (ARBOX_HOLDS_LIST_PATH) לא הוגדר בשרת.',
+      };
+    }
+
+    const cleanMuid = membershipUserId.trim();
+    if (!cleanMuid) {
+      return {
+        ok: false,
+        errorKind: 'validation',
+        errorMessage: 'מזהה מנוי (membership_user_id) חסר.',
+      };
+    }
+
+    const creds = this.resolveCredentials();
+    const effectiveLocation = locationId?.trim() || creds.locationId || undefined;
+    const paramsObj: Record<string, string | number> = {
+      membership_user_id: cleanMuid,
+      limit: 50,
+      page: 1,
+    };
+    if (effectiveLocation) {
+      paramsObj.location_id = effectiveLocation;
+    }
+
+    const res = await this.requestApiPathJson({
+      method: ep.holdsListMethod,
+      apiPath: ep.holdsListPath,
+      query: ep.holdsListMethod === 'GET' ? paramsObj : undefined,
+      body: ep.holdsListMethod === 'POST' ? paramsObj : undefined,
+      operation: 'get_membership_holds',
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        httpStatus: res.httpStatus,
+        errorKind: res.errorKind,
+        errorMessage: res.errorMessage,
+        sanitizedResponse: res.sanitizedResponse,
+      };
+    }
+
+    const todayYmd = formatIsraelDateYmd(new Date());
+    const rawItems = extractArrayPayload(res.payload);
+    const holds: ArboxMembershipHoldRecord[] = [];
+    const seenIds = new Set<string>();
+
+    for (const item of rawItems) {
+      const obj = asObject(item);
+      if (!obj) continue;
+      const recordMuid = extractEntityId(obj.membership_user_id ?? obj.membershipUserId);
+      if (recordMuid && recordMuid !== cleanMuid) continue;
+      const holdId = extractEntityId(obj.membership_hold_id ?? obj.membershipHoldId ?? obj.id);
+      if (!holdId || seenIds.has(holdId)) continue;
+      seenIds.add(holdId);
+
+      const statusInfo = classifyHoldStatus(obj, todayYmd);
+      holds.push({
+        membershipHoldId: holdId,
+        membershipUserId: recordMuid ?? cleanMuid,
+        holdStartDate: extractDateYmd(obj.hold_start_date ?? obj.start_date),
+        holdEndDate: extractDateYmd(obj.hold_end_date ?? obj.end_date),
+        holdReasonId: extractEntityId(obj.hold_reason_id ?? obj.reason_id),
+        comment: asCleanString(obj.comment ?? obj.notes, 240),
+        status: statusInfo.status,
+        rawStatus: statusInfo.rawStatus,
+      });
+    }
+
+    return {
+      ok: true,
+      data: holds,
+      httpStatus: res.httpStatus,
+      sanitizedResponse: res.sanitizedResponse,
+    };
+  }
+
+  /** Operation 7: Fetch hold reasons (strictly separate from cancel reasons; fails closed if unconfigured) */
+  async getHoldReasons(
+    locationId?: string | null
+  ): Promise<ArboxMembershipOperationResult<ArboxHoldReasonRecord[]>> {
+    const ep = getArboxMembershipEndpointsConfig();
+    if (!ep.holdReasonsPath) {
+      return {
+        ok: false,
+        errorKind: 'endpoint_not_configured',
+        errorMessage: 'נתיב סיבות ההקפאה (ARBOX_HOLD_REASONS_PATH) לא הוגדר בשרת.',
+      };
+    }
+
+    const creds = this.resolveCredentials();
+    const effectiveLocation = locationId?.trim() || creds.locationId || undefined;
+
+    const res = await this.requestApiPathJson({
+      method: 'GET',
+      apiPath: ep.holdReasonsPath,
+      query: {
+        active: 1,
+        location_id: effectiveLocation,
+        limit: 50,
+        page: 1,
+      },
+      operation: 'get_hold_reasons',
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        httpStatus: res.httpStatus,
+        errorKind: res.errorKind,
+        errorMessage: res.errorMessage,
+        sanitizedResponse: res.sanitizedResponse,
+      };
+    }
+
+    const rawItems = extractArrayPayload(res.payload);
+    const reasons: ArboxHoldReasonRecord[] = [];
+    for (const item of rawItems) {
+      const obj = asObject(item);
+      if (!obj) continue;
+      const id = extractEntityId(obj.hold_reason_id ?? obj.id);
+      const label = asCleanString(obj.name ?? obj.label ?? obj.title ?? obj.reason, 120);
+      if (!id || !label) continue;
+      const active = obj.active === undefined ? true : obj.active === true || obj.active === 1;
+      if (!active) continue;
+      reasons.push({ id, label, active });
+    }
+
+    return {
+      ok: true,
+      data: reasons,
+      httpStatus: res.httpStatus,
+      sanitizedResponse: res.sanitizedResponse,
+    };
+  }
+
+  /** Operation 8: Create a membership hold in Arbox using exact observed field names */
+  async createMembershipHold(params: {
+    membershipUserId: string;
+    holdStartDate: string;
+    holdEndDate: string;
+    holdReasonId?: string | null;
+    comment?: string | null;
+  }): Promise<ArboxMembershipOperationResult<{ membershipHoldId: string | null }>> {
+    const ep = getArboxMembershipEndpointsConfig();
+    if (!ep.holdsCreatePath) {
+      return {
+        ok: false,
+        errorKind: 'endpoint_not_configured',
+        errorMessage: 'נתיב יצירת ההקפאה (ARBOX_HOLDS_CREATE_PATH) לא הוגדר בשרת.',
+      };
+    }
+
+    if (!params.membershipUserId.trim() || !params.holdStartDate.trim() || !params.holdEndDate.trim()) {
+      return {
+        ok: false,
+        errorKind: 'validation',
+        errorMessage: 'חסרים שדות חובה ליצירת הקפאה ב-Arbox.',
+      };
+    }
+    if (params.holdEndDate < params.holdStartDate) {
+      return {
+        ok: false,
+        errorKind: 'validation',
+        errorMessage: 'תאריך סיום ההקפאה אינו יכול להיות מוקדם מתאריך ההתחלה.',
+      };
+    }
+
+    const body: Record<string, unknown> = {
+      membership_user_id: /^\d+$/.test(params.membershipUserId.trim())
+        ? Number(params.membershipUserId.trim())
+        : params.membershipUserId.trim(),
+      hold_start_date: params.holdStartDate.trim(),
+      hold_end_date: params.holdEndDate.trim(),
+    };
+    if (params.holdReasonId && params.holdReasonId.trim()) {
+      const r = params.holdReasonId.trim();
+      body.hold_reason_id = /^\d+$/.test(r) ? Number(r) : r;
+    }
+    if (params.comment && params.comment.trim()) {
+      body.comment = params.comment.trim().slice(0, 240);
+    }
+
+    const res = await this.requestApiPathJson({
+      method: ep.holdsCreateMethod,
+      apiPath: ep.holdsCreatePath,
+      body,
+      operation: 'create_membership_hold',
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        httpStatus: res.httpStatus,
+        errorKind: res.errorKind,
+        errorMessage: res.errorMessage,
+        sanitizedResponse: res.sanitizedResponse,
+        ambiguousTimeout: res.ambiguousTimeout,
+      };
+    }
+
+    const obj = asObject(res.payload);
+    const dataObj = obj ? asObject(obj.data) ?? obj : null;
+    const holdId = dataObj
+      ? extractEntityId(dataObj.membership_hold_id ?? dataObj.membershipHoldId ?? dataObj.id)
+      : null;
+
+    return {
+      ok: true,
+      data: { membershipHoldId: holdId },
+      httpStatus: res.httpStatus,
+      sanitizedResponse: res.sanitizedResponse,
+    };
+  }
+
+  /** Operation 9: Verify a created hold actually exists and is active/scheduled in Arbox */
+  async verifyMembershipHoldCreated(params: {
+    membershipUserId: string;
+    holdStartDate: string;
+    holdEndDate: string;
+    holdId?: string | null;
+    locationId?: string | null;
+  }): Promise<{
+    verified: boolean;
+    inconclusive?: boolean;
+    matchedHold: ArboxMembershipHoldRecord | null;
+    reason: string;
+  }> {
+    const holdsRes = await this.getMembershipHolds(params.membershipUserId, params.locationId);
+    if (!holdsRes.ok) {
+      return {
+        verified: false,
+        inconclusive: true,
+        matchedHold: null,
+        reason: holdsRes.errorMessage ?? 'לא ניתן לאמת את ההקפאה מול Arbox.',
+      };
+    }
+    const holds = holdsRes.data ?? [];
+    const matched = holds.find((h) => {
+      if (h.status === 'cancelled') return false;
+      if (params.holdId && h.membershipHoldId === params.holdId) return true;
+      return h.holdStartDate === params.holdStartDate && h.holdEndDate === params.holdEndDate;
+    });
+    if (matched) {
+      return {
+        verified: true,
+        matchedHold: matched,
+        reason: `אומת ב-Arbox (hold_id=${matched.membershipHoldId})`,
+      };
+    }
+    return {
+      verified: false,
+      inconclusive: false,
+      matchedHold: null,
+      reason: 'ההקפאה לא נמצאה בבדיקת האימות לאחר הביצוע.',
+    };
+  }
+
+  /** Operation 10: Cancel an existing membership hold (unfreeze) using exact observed field names */
+  async cancelMembershipHold(params: {
+    membershipUserId: string;
+    membershipHoldId: string;
+  }): Promise<ArboxMembershipOperationResult<{ membershipHoldId: string }>> {
+    const ep = getArboxMembershipEndpointsConfig();
+    if (!ep.holdsCancelPath) {
+      return {
+        ok: false,
+        errorKind: 'endpoint_not_configured',
+        errorMessage: 'נתיב ביטול ההקפאה (ARBOX_HOLDS_CANCEL_PATH) לא הוגדר בשרת.',
+      };
+    }
+
+    const cleanMuid = params.membershipUserId.trim();
+    const cleanHoldId = params.membershipHoldId.trim();
+    if (!cleanMuid || !cleanHoldId) {
+      return {
+        ok: false,
+        errorKind: 'validation',
+        errorMessage: 'חסרים membership_user_id או membership_hold_id לביטול ההקפאה.',
+      };
+    }
+
+    const body: Record<string, unknown> = {
+      membership_user_id: /^\d+$/.test(cleanMuid) ? Number(cleanMuid) : cleanMuid,
+      membership_hold_id: /^\d+$/.test(cleanHoldId) ? Number(cleanHoldId) : cleanHoldId,
+    };
+
+    const res = await this.requestApiPathJson({
+      method: ep.holdsCancelMethod,
+      apiPath: ep.holdsCancelPath,
+      query:
+        ep.holdsCancelMethod === 'DELETE'
+          ? { membership_user_id: cleanMuid, membership_hold_id: cleanHoldId }
+          : undefined,
+      body: ep.holdsCancelMethod === 'DELETE' ? undefined : body,
+      operation: 'cancel_membership_hold',
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        httpStatus: res.httpStatus,
+        errorKind: res.errorKind,
+        errorMessage: res.errorMessage,
+        sanitizedResponse: res.sanitizedResponse,
+        ambiguousTimeout: res.ambiguousTimeout,
+      };
+    }
+
+    return {
+      ok: true,
+      data: { membershipHoldId: cleanHoldId },
+      httpStatus: res.httpStatus,
+      sanitizedResponse: res.sanitizedResponse,
+    };
+  }
+
+  /** Operation 11: Verify a hold is cancelled or no longer active in Arbox */
+  async verifyMembershipHoldCancelled(params: {
+    membershipUserId: string;
+    membershipHoldId: string;
+    locationId?: string | null;
+  }): Promise<{
+    verified: boolean;
+    inconclusive?: boolean;
+    reason: string;
+  }> {
+    const holdsRes = await this.getMembershipHolds(params.membershipUserId, params.locationId);
+    if (!holdsRes.ok) {
+      return {
+        verified: false,
+        inconclusive: true,
+        reason: holdsRes.errorMessage ?? 'לא ניתן לאמת את ביטול ההקפאה מול Arbox.',
+      };
+    }
+    const holds = holdsRes.data ?? [];
+    const stillActive = holds.find(
+      (h) =>
+        h.membershipHoldId === params.membershipHoldId &&
+        (h.status === 'active' || h.status === 'scheduled' || h.status === 'unknown')
+    );
+    if (!stillActive) {
+      return {
+        verified: true,
+        reason: `ביטול ההקפאה אומת ב-Arbox (hold_id=${params.membershipHoldId})`,
+      };
+    }
+    return {
+      verified: false,
+      inconclusive: false,
+      reason: 'ההקפאה עדיין מופיעה כפעילה ב-Arbox לאחר ניסיון הביטול.',
+    };
   }
 
   listErrors(limit = 50): ArboxErrorLogEntry[] {

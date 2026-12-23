@@ -8,7 +8,16 @@ import {
   verifyAdminPasscode,
   verifyAdminToken,
 } from './auth.ts';
-import { arboxService } from './arboxService.ts';
+import { arboxService, getArboxApiCapabilities } from './arboxService.ts';
+import { isAuthorizedManagerPhone } from './adminCommands.ts';
+import {
+  executeManagerFreezeDecision,
+  getFreezeRequestByCode,
+  listFreezeAuditLogs,
+  listFreezeRequests,
+  type FreezeActionType,
+  type FreezeRequestStatus,
+} from './freezeService.ts';
 import {
   getArboxPaymentSummary,
   processVerifiedArboxPaymentEvent,
@@ -857,6 +866,73 @@ apiRouter.get('/arbox/errors', (req: Request, res: Response) => {
 apiRouter.get('/arbox/bookings', (req: Request, res: Response) => {
   const limit = Number(req.query.limit) || 50;
   res.json({ bookings: listArboxBookingRequests(limit) });
+});
+
+apiRouter.get('/arbox/capabilities', (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  res.json({ capabilities: getArboxApiCapabilities() });
+});
+
+apiRouter.get('/freeze/requests', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const rawAction = typeof req.query.actionType === 'string' ? req.query.actionType : undefined;
+  const actionType: FreezeActionType | undefined =
+    rawAction === 'freeze' || rawAction === 'unfreeze' ? rawAction : undefined;
+  const rawStatus = typeof req.query.status === 'string' ? req.query.status : 'all';
+  const status = rawStatus as FreezeRequestStatus | 'open' | 'all';
+  const limit = Math.min(Math.max(Number(req.query.limit) || 30, 1), 100);
+  res.json({
+    requests: listFreezeRequests({ actionType, status, limit }),
+    capabilities: getArboxApiCapabilities(),
+  });
+});
+
+apiRouter.get('/freeze/requests/:code', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const code = String(req.params.code || '').trim();
+  const record = getFreezeRequestByCode(code);
+  if (!record) {
+    res.status(404).json({ error: 'הבקשה לא נמצאה.' });
+    return;
+  }
+  res.json({
+    request: record,
+    auditLogs: listFreezeAuditLogs(record.requestCode),
+  });
+});
+
+apiRouter.post('/freeze/requests/:code/decision', async (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const code = String(req.params.code || '').trim();
+  const body = (req.body ?? {}) as {
+    decision?: unknown;
+    managerPhone?: unknown;
+    managerName?: unknown;
+    note?: unknown;
+  };
+  const decision = body.decision === 'approve' || body.decision === 'reject' ? body.decision : null;
+  if (!decision) {
+    res.status(400).json({ ok: false, error: 'יש לציין החלטה תקינה (approve או reject).' });
+    return;
+  }
+  const managerPhone = typeof body.managerPhone === 'string' ? body.managerPhone.trim() : '';
+  if (!managerPhone || !isAuthorizedManagerPhone(managerPhone)) {
+    res.status(403).json({ ok: false, error: 'מספר מנהל אינו מורשה לביצוע פעולה זו.' });
+    return;
+  }
+  const result = await executeManagerFreezeDecision({
+    requestCode: code,
+    decision,
+    managerPhoneE164: managerPhone,
+    managerName: typeof body.managerName === 'string' ? body.managerName.trim().slice(0, 80) : null,
+    note: typeof body.note === 'string' ? body.note.trim().slice(0, 300) : null,
+  });
+  res.status(result.ok ? 200 : 409).json({
+    ok: result.ok,
+    request: result.request ?? null,
+    managerReply: result.managerReply,
+    customerNotificationPending: Boolean(result.customerNotification),
+  });
 });
 
 apiRouter.get('/arbox/payments', (req: Request, res: Response) => {

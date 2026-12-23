@@ -348,6 +348,12 @@ function buildExistingServiceReply(
         reply: `${nameNote}בשמחה אעזור לך לפתוח בקשת הקפאת מנוי לאישור המנהל (אני לא מקפיא אוטומטית במערכת). מאיזה תאריך תרצה להתחיל את ההקפאה?`,
         questionType: null,
       };
+    case 'unfreeze':
+      return {
+        intent: 'existing_service',
+        reply: `${nameNote}בשמחה אעזור לך עם בקשה להחזיר את המנוי מהקפאה לאישור הצוות 😊 תרצה שאבדוק את המנוי שלך ואפתח בקשת החזרה?`,
+        questionType: null,
+      };
     case 'cancel':
       return {
         intent: 'existing_service',
