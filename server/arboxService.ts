@@ -342,8 +342,15 @@ export function mapRawArboxScheduleItem(
   const name =
     asCleanString(raw.class_name) ??
     asCleanString(raw.className) ??
+    asCleanString(raw.activity_name) ??
+    asCleanString(raw.activityName) ??
+    asCleanString(raw.lesson_name) ??
+    asCleanString(raw.lessonName) ??
+    asCleanString(raw.event_name) ??
+    asCleanString(raw.eventName) ??
     asCleanString(raw.title) ??
     asCleanString(raw.name) ??
+    asCleanString(classObj?.class_name) ??
     asCleanString(classObj?.name) ??
     asCleanString(classObj?.title) ??
     'אימון';
@@ -508,7 +515,13 @@ export function mapRawArboxScheduleItem(
     ? 'cancelled'
     : (rawStatusCheck?.toLowerCase() ?? isClosedUnbookable);
 
-  const locRaw = raw.location_id ?? raw.locationId ?? raw.branch_id ?? fallbackLocationId;
+  const locRaw =
+    raw.location_id ??
+    raw.locationId ??
+    raw.branch_id ??
+    raw.branchId ??
+    raw.club_location_id ??
+    fallbackLocationId;
   const locationId =
     typeof locRaw === 'number' || typeof locRaw === 'string'
       ? String(locRaw).trim() || null
@@ -1421,6 +1434,11 @@ export class ArboxService {
         const limit = 200;
         const maxPages = 5;
 
+        let totalRawItems = 0;
+        let droppedOutOfRange = 0;
+        let droppedLocationMismatch = 0;
+        let droppedUnmapped = 0;
+
         for (let page = 1; page <= maxPages; page++) {
           const res = await this.requestJson<unknown>({
             method: 'GET',
@@ -1437,21 +1455,42 @@ export class ArboxService {
           });
 
           const rawItems = extractRawScheduleItems(res);
+          totalRawItems += rawItems.length;
           let addedThisPage = 0;
+          let sawItemBeforeOrInRange = false;
+          let sawItemAfterRange = false;
+
           for (const item of rawItems) {
-            if (!item || typeof item !== 'object') continue;
+            if (!item || typeof item !== 'object') {
+              droppedUnmapped++;
+              continue;
+            }
             const mapped = mapRawArboxScheduleItem(
               item as Record<string, unknown>,
               attemptAt,
               creds.locationId
             );
-            if (!mapped) continue;
-            if (mapped.date < fromDate || mapped.date > toDate) continue;
+            if (!mapped) {
+              droppedUnmapped++;
+              continue;
+            }
+            if (mapped.date < fromDate) {
+              droppedOutOfRange++;
+              sawItemBeforeOrInRange = true;
+              continue;
+            }
+            if (mapped.date > toDate) {
+              droppedOutOfRange++;
+              sawItemAfterRange = true;
+              continue;
+            }
+            sawItemBeforeOrInRange = true;
             if (
               creds.locationId &&
               mapped.locationId &&
               mapped.locationId.trim() !== creds.locationId.trim()
             ) {
+              droppedLocationMismatch++;
               continue;
             }
             if (seenIds.has(mapped.arboxScheduleId)) continue;
@@ -1463,12 +1502,53 @@ export class ArboxService {
             addedThisPage++;
           }
 
-          if (rawItems.length < limit || addedThisPage === 0) {
+          if (rawItems.length < limit) {
+            break;
+          }
+          // Stop if the page contained only items strictly after toDate, or no progress was made outside earlier dates
+          if (addedThisPage === 0 && sawItemAfterRange && !sawItemBeforeOrInRange) {
+            break;
+          }
+          if (addedThisPage === 0 && !sawItemBeforeOrInRange) {
             break;
           }
         }
 
+        // Guard against wiping previously synced sessions when an on-demand narrow query
+        // gets raw items back that do not match our date/location filter.
+        const existingInRange = listArboxSessions({ fromDate, toDate, limit: 200 });
+        const preserveExistingOnMismatch =
+          reason === 'on_demand' &&
+          allSessions.length === 0 &&
+          totalRawItems > 0 &&
+          existingInRange.length > 0;
+
+        if (preserveExistingOnMismatch) {
+          this.logLine(
+            'error',
+            'sync_schedule_empty_mismatch_preserved',
+            `range=${fromDate}..${toDate} raw=${totalRawItems} outOfRange=${droppedOutOfRange} locMismatch=${droppedLocationMismatch} unmapped=${droppedUnmapped} preserved=${existingInRange.length}`
+          );
+          const status = this.emitStatus();
+          return {
+            ok: false,
+            syncedCount: 0,
+            error: 'תגובת Arbox לטווח התאריך לא התאימה לרשומות הקיימות — נשמרו הנתונים המסונכרנים האחרונים.',
+            status,
+          };
+        }
+
         replaceArboxSessionsForRange(fromDate, toDate, allSessions);
+
+        const withOccupancyCount = allSessions.filter(
+          (s) => s.registeredCount !== null || s.maxCapacity !== null || s.availableSpots !== null
+        ).length;
+        this.logLine(
+          'info',
+          'sync_schedule_stats',
+          `reason=${reason} range=${fromDate}..${toDate} raw=${totalRawItems} kept=${allSessions.length} withOccupancy=${withOccupancyCount} outOfRange=${droppedOutOfRange} locMismatch=${droppedLocationMismatch} unmapped=${droppedUnmapped}`
+        );
+
         this.authStandbyKeyFingerprint = null;
         this.authStandbyUntilManualReset = false;
         updateStoredArboxConfig({

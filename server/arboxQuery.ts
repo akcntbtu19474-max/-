@@ -275,30 +275,142 @@ export function parseHebrewTime(text: string): {
   return { timeHm: null, timeOfDay };
 }
 
-function extractClassKeyword(text: string): string | null {
-  const clean = text.trim();
-  const knownKeywords = [
-    'פילאטיס',
-    'יוגה',
-    'קרוספיט',
-    'כוח',
-    'פונקציונלי',
-    'HIIT',
-    'אינטרוולים',
-    'מוביליטי',
-    'גמישות',
-    'קור',
-    'בטן',
-    'ספינינג',
-    'איגרוף',
-    'קיקבוקס',
-    'ריצה',
-    'Open Gym',
-  ];
-  const lower = clean.toLowerCase();
-  for (const kw of knownKeywords) {
-    if (lower.includes(kw.toLowerCase())) {
-      return kw;
+/**
+ * Normalizes Hebrew/English class names and user queries by stripping bidi marks,
+ * niqqud, quotes/geresh, punctuation, extra whitespace, and common spelling variants.
+ */
+export function normalizeClassText(raw: string): string {
+  return raw
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    .replace(/[\u0591-\u05c7]/g, '')
+    .replace(/["'״׳`´]/g, '')
+    .replace(/[–—\-_/|,.;:!?()[\]{}]+/g, ' ')
+    .replace(/פונקציונאלי|פונקציונל(?![א-ת])/g, 'פונקציונלי')
+    .replace(/טאבטה|טבטה/g, 'טאבאטה')
+    .replace(/קיק\s+בוקס/g, 'קיקבוקס')
+    .replace(/קרוס\s+פיט/g, 'קרוספיט')
+    .replace(/פילטיס/g, 'פילאטיס')
+    .replace(/אופן\s*גים/g, 'open gym')
+    .replace(/איגרוף|אגרוף/g, 'איגרוף')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export const CLASS_SYNONYM_GROUPS: ReadonlyArray<{
+  canonicalLabel: string;
+  aliases: readonly string[];
+}> = [
+  {
+    canonicalLabel: 'פונקציונלי',
+    aliases: ['פונקציונלי', 'functional training', 'functional', 'func', 'פונק'],
+  },
+  {
+    canonicalLabel: 'כוח',
+    aliases: ['כוח תחנות', 'כוח', 'כח', 'strength', 'power', 'weights'],
+  },
+  {
+    canonicalLabel: 'פילאטיס',
+    aliases: ['פילאטיס', 'pilates'],
+  },
+  {
+    canonicalLabel: 'קיקבוקס',
+    aliases: ['קיקבוקס', 'איגרוף', 'kickboxing', 'kickbox', 'boxing'],
+  },
+  {
+    canonicalLabel: 'טאבאטה',
+    aliases: ['טאבאטה', 'tabata'],
+  },
+  {
+    canonicalLabel: 'OPEN GYM',
+    aliases: ['open gym', 'opengym'],
+  },
+  {
+    canonicalLabel: 'עיצוב ישבן ובטן',
+    aliases: ['עיצוב ישבן ובטן', 'עיצוב', 'ישבן', 'בטן', 'קור', 'core', 'sculpt', 'glutes', 'abs'],
+  },
+  {
+    canonicalLabel: 'HIIT',
+    aliases: ['hiit', 'אינטרוולים', 'intervals'],
+  },
+  {
+    canonicalLabel: 'יוגה',
+    aliases: ['יוגה', 'yoga'],
+  },
+  {
+    canonicalLabel: 'קרוספיט',
+    aliases: ['קרוספיט', 'crossfit'],
+  },
+  {
+    canonicalLabel: 'מוביליטי',
+    aliases: ['מוביליטי', 'גמישות', 'mobility', 'stretching'],
+  },
+  {
+    canonicalLabel: 'ספינינג',
+    aliases: ['ספינינג', 'spinning', 'cycling'],
+  },
+  {
+    canonicalLabel: 'ריצה',
+    aliases: ['ריצה', 'running'],
+  },
+];
+
+function findSynonymGroup(keyword: string) {
+  const norm = normalizeClassText(keyword);
+  if (!norm) return null;
+  return (
+    CLASS_SYNONYM_GROUPS.find(
+      (g) =>
+        normalizeClassText(g.canonicalLabel) === norm ||
+        g.aliases.some((alias) => normalizeClassText(alias) === norm)
+    ) ?? null
+  );
+}
+
+export function sessionMatchesClassKeyword(
+  session: ArboxSessionRecord,
+  classKeyword: string
+): boolean {
+  const normName = normalizeClassText(session.name);
+  const normType = normalizeClassText(session.classType ?? '');
+  const haystack = `${normName} ${normType}`.trim();
+  const group = findSynonymGroup(classKeyword);
+
+  if (group) {
+    return group.aliases.some((alias) => {
+      const a = normalizeClassText(alias);
+      if (!a) return false;
+      // Avoid matching "func" inside unrelated words; for short Latin aliases require word boundary
+      if (/^[a-z]{1,4}$/.test(a)) {
+        return new RegExp(`(?:^|\\s)${a}(?:\\s|$)`).test(haystack);
+      }
+      return haystack.includes(a);
+    });
+  }
+
+  const normKw = normalizeClassText(classKeyword);
+  return normKw ? haystack.includes(normKw) : true;
+}
+
+export function extractClassKeyword(text: string): string | null {
+  const norm = normalizeClassText(text);
+  if (!norm) return null;
+  for (const group of CLASS_SYNONYM_GROUPS) {
+    for (const alias of group.aliases) {
+      const a = normalizeClassText(alias);
+      if (!a) continue;
+      if (/^[a-z]{1,4}$/.test(a)) {
+        if (new RegExp(`(?:^|\\s)${a}(?:\\s|$)`).test(norm)) {
+          return group.canonicalLabel;
+        }
+      } else if (a === 'כוח' || a === 'כח' || a === 'בטן' || a === 'קור' || a === 'פונק') {
+        // Guard short Hebrew tokens against accidental matches inside unrelated words (allows prefixes like ה/ל/ב/מ)
+        if (new RegExp(`(?:^|\\s)[הלבמשוכ]?${a}(?:\\s|$)`).test(norm)) {
+          return group.canonicalLabel;
+        }
+      } else if (norm.includes(a)) {
+        return group.canonicalLabel;
+      }
     }
   }
   return null;
@@ -354,18 +466,26 @@ export function parseArboxQuery(text: string, nowDate: Date = new Date()): Parse
   const isDirectTimedClassQuery =
     !isMetaWhyQuestion &&
     Boolean(timeHm) &&
-    /(?:אימון|שיעור|פילאטיס|יוגה|קרוספיט|כוח|פונקציונלי|HIIT)/i.test(clean) &&
-    /(?:\?|פרטים|מידע|מה\s+קורה|איזה|יש\s+אימון|פתוח|מתי|כמה|^\s*(?:אימון|שיעור|פילאטיס|יוגה|קרוספיט|כוח|פונקציונלי|HIIT)[^א-ת\d]{0,10}\d{1,2}:\d{2}\s*$)/i.test(
+    Boolean(
+      classKeyword ||
+        /(?:אימון|שיעור|פילאטיס|יוגה|קרוספיט|כוח|פונקציונלי|פונקציונאלי|טאבאטה|טבטה|קיק\s*בוקס|open\s*gym|HIIT)/i.test(
+          clean
+        )
+    ) &&
+    /(?:\?|פרטים|מידע|מה\s+קורה|איזה|יש\s+אימון|פתוח|מתי|כמה|^\s*(?:אימון|שיעור|פילאטיס|יוגה|קרוספיט|כוח|פונקציונלי|פונקציונאלי|HIIT)[^א-ת\d]{0,10}\d{1,2}:\d{2}\s*$)/i.test(
       clean
     );
   if (isDirectTimedClassQuery) {
     return { intent: 'occupancy', dateRange, timeHm, timeOfDay, classKeyword };
   }
 
-  // Schedule list query for a specific date/time (only used when Arbox is connected & live schedule enabled)
+  // Schedule list query for a specific date/time — MUST match the same natural Hebrew phrasings
+  // as fastReply.ts so schedule listing and occupancy ALWAYS read from the exact same Arbox source.
   const isScheduleQuery =
     Boolean(dateRange || timeOfDay) &&
-    /(?:איזה\s+אימונים|מה\s+יש|אימון\s+ב|יש\s+אימון|לוח\s+אימונים|לו"?ז|מערכת\s+שעות)/.test(clean);
+    /(?:(?:איזה|איזו|אילו|אלו|מה)\s+(?:ה?אימונים|ה?שיעורים|ה?חוגים)|אימונים\s+(?:שיש|יש|מתקיימים|ביום|היום|מחר|מחרתיים|השבוע|שבוע\s+הבא|בבוקר|בערב)|שיעורים\s+(?:שיש|יש|מתקיימים|ביום|היום|מחר|מחרתיים|השבוע)|שעות\s+ה?אימונים|מה\s+יש|אימון\s+ב|יש\s+(?:היום\s+|מחר\s+)?אימון|מתי\s+יש|לוח\s+אימונים|לו"?ז|מערכת\s+שעות)/.test(
+      clean
+    );
   if (isScheduleQuery) {
     return { intent: 'schedule_list', dateRange, timeHm, timeOfDay, classKeyword };
   }
@@ -411,7 +531,36 @@ export function isSessionActiveAndUpcoming(
   return true;
 }
 
-function filterSessionsByTime(
+export interface ArboxFilterDiagnostics {
+  inputCount: number;
+  matchedCount: number;
+  rejectedByReason: Record<string, number>;
+  matchedSessions: Array<{
+    id: string;
+    name: string;
+    date: string;
+    startTime: string;
+    locationId: string | null;
+    hasOccupancy: boolean;
+    registered: number | null;
+    capacity: number | null;
+    available: number | null;
+  }>;
+}
+
+export interface ArboxFilterResult {
+  items: ArboxSessionRecord[];
+  pastMatches: ArboxSessionRecord[];
+  sameTimeOtherClasses: ArboxSessionRecord[];
+  classKeywordUnmatched: boolean;
+  diagnostics: ArboxFilterDiagnostics;
+}
+
+/**
+ * Single unified filtering & matching engine shared by schedule_list, occupancy,
+ * least_busy, and booking_intent. Emits privacy-safe per-reason rejection stats.
+ */
+export function filterSessionsForQuery(
   sessions: ArboxSessionRecord[],
   timeHm: string | null,
   timeOfDay: 'morning' | 'afternoon' | 'evening' | null,
@@ -419,56 +568,144 @@ function filterSessionsByTime(
   configuredLocationId: string | null = null,
   nowDate: Date = new Date(),
   excludePast = true
-): { items: ArboxSessionRecord[]; classKeywordUnmatched: boolean } {
+): ArboxFilterResult {
+  const rejectedByReason: Record<string, number> = {};
+  const reject = (reason: string) => {
+    rejectedByReason[reason] = (rejectedByReason[reason] ?? 0) + 1;
+  };
+
   const seenKeys = new Set<string>();
-  let result = sessions.filter((s) => {
-    if (
-      isArboxSessionCancelled(s.sessionStatus) ||
-      isArboxSessionDeletedOrInactive(s.sessionStatus) ||
-      s.sessionStatus === 'closed'
-    ) {
-      return false;
+  const locNorm = configuredLocationId?.trim() || null;
+
+  const activeUpcoming: ArboxSessionRecord[] = [];
+  const pastCandidates: ArboxSessionRecord[] = [];
+
+  for (const s of sessions) {
+    if (isArboxSessionCancelled(s.sessionStatus)) {
+      reject('cancelled');
+      continue;
     }
-    if (excludePast && !isSessionActiveAndUpcoming(s, nowDate)) {
-      return false;
+    if (isArboxSessionDeletedOrInactive(s.sessionStatus)) {
+      reject('deleted_or_inactive');
+      continue;
     }
-    const key = s.arboxScheduleId || `${s.date}|${s.startTime}|${s.name}`;
-    if (seenKeys.has(key)) return false;
+    if (s.sessionStatus === 'closed') {
+      reject('closed');
+      continue;
+    }
+    if (locNorm && s.locationId && s.locationId.trim() !== locNorm) {
+      reject('location_mismatch');
+      continue;
+    }
+    const key = s.arboxScheduleId || `${s.date}|${s.startTime}|${normalizeClassText(s.name)}`;
+    if (seenKeys.has(key)) {
+      reject('duplicate');
+      continue;
+    }
     seenKeys.add(key);
-    return true;
-  });
-  if (configuredLocationId) {
-    const locNorm = configuredLocationId.trim();
-    result = result.filter((s) => !s.locationId || s.locationId.trim() === locNorm);
-  }
-  if (timeHm) {
-    result = result.filter((s) => s.startTime === timeHm);
-  } else if (timeOfDay === 'morning') {
-    result = result.filter((s) => s.startTime < '12:00');
-  } else if (timeOfDay === 'afternoon') {
-    result = result.filter((s) => s.startTime >= '12:00' && s.startTime < '17:00');
-  } else if (timeOfDay === 'evening') {
-    result = result.filter((s) => s.startTime >= '17:00');
+
+    if (excludePast && !isSessionActiveAndUpcoming(s, nowDate)) {
+      reject('past');
+      pastCandidates.push(s);
+      continue;
+    }
+    activeUpcoming.push(s);
   }
 
-  let classKeywordUnmatched = false;
-  if (classKeyword && result.length > 0) {
-    const kwLower = classKeyword.toLowerCase();
-    const narrowed = result.filter(
-      (s) =>
-        s.name.toLowerCase().includes(kwLower) ||
-        (s.classType ? s.classType.toLowerCase().includes(kwLower) : false)
-    );
-    if (narrowed.length > 0) {
-      result = narrowed;
+  const matchesTimeFilter = (s: ArboxSessionRecord): boolean => {
+    if (timeHm) return s.startTime === timeHm;
+    if (timeOfDay === 'morning') return s.startTime < '12:00';
+    if (timeOfDay === 'afternoon') return s.startTime >= '12:00' && s.startTime < '17:00';
+    if (timeOfDay === 'evening') return s.startTime >= '17:00';
+    return true;
+  };
+
+  const timeMatched: ArboxSessionRecord[] = [];
+  for (const s of activeUpcoming) {
+    if (matchesTimeFilter(s)) {
+      timeMatched.push(s);
     } else {
-      // Never silently substitute a different class type for an explicitly requested workout
-      classKeywordUnmatched = true;
-      result = [];
+      reject(timeHm ? 'time_mismatch' : 'time_of_day_mismatch');
     }
   }
 
-  return { items: result, classKeywordUnmatched };
+  const pastMatches = pastCandidates.filter(
+    (s) =>
+      matchesTimeFilter(s) &&
+      (!classKeyword || sessionMatchesClassKeyword(s, classKeyword))
+  );
+
+  let items = timeMatched;
+  let classKeywordUnmatched = false;
+  let sameTimeOtherClasses: ArboxSessionRecord[] = [];
+
+  if (classKeyword && timeMatched.length > 0) {
+    const narrowed = timeMatched.filter((s) => sessionMatchesClassKeyword(s, classKeyword));
+    if (narrowed.length > 0) {
+      const droppedCount = timeMatched.length - narrowed.length;
+      if (droppedCount > 0) {
+        rejectedByReason['class_keyword_mismatch'] =
+          (rejectedByReason['class_keyword_mismatch'] ?? 0) + droppedCount;
+      }
+      items = narrowed;
+    } else {
+      // Never silently substitute a different class type as an exact match
+      classKeywordUnmatched = true;
+      rejectedByReason['class_keyword_mismatch'] =
+        (rejectedByReason['class_keyword_mismatch'] ?? 0) + timeMatched.length;
+      if (timeHm) {
+        sameTimeOtherClasses = timeMatched;
+      }
+      items = [];
+    }
+  }
+
+  return {
+    items,
+    pastMatches,
+    sameTimeOtherClasses,
+    classKeywordUnmatched,
+    diagnostics: {
+      inputCount: sessions.length,
+      matchedCount: items.length,
+      rejectedByReason,
+      matchedSessions: items.slice(0, 12).map((s) => ({
+        id: s.arboxScheduleId,
+        name: s.name,
+        date: s.date,
+        startTime: s.startTime,
+        locationId: s.locationId,
+        hasOccupancy:
+          s.registeredCount !== null || s.maxCapacity !== null || s.availableSpots !== null,
+        registered: s.registeredCount,
+        capacity: s.maxCapacity,
+        available: s.availableSpots,
+      })),
+    },
+  };
+}
+
+function logSafeArboxQueryTrace(params: {
+  intent: ArboxQueryIntent;
+  range: ParsedDateRange;
+  timeHm: string | null;
+  timeOfDay: string | null;
+  classKeyword: string | null;
+  freshness: string;
+  diagnostics: ArboxFilterDiagnostics;
+}): void {
+  const safeMatched = params.diagnostics.matchedSessions
+    .map(
+      (s) =>
+        `${s.id}:${s.date}T${s.startTime}:${s.name}(occ=${s.registered ?? 'null'}/${s.capacity ?? 'null'}/${s.available ?? 'null'})`
+    )
+    .join('; ');
+  const safeReasons = Object.entries(params.diagnostics.rejectedByReason)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(',');
+  console.log(
+    `[ARBOX_QUERY] ${new Date().toISOString()} | intent=${params.intent} range=${params.range.fromDate}..${params.range.toDate} time=${params.timeHm ?? params.timeOfDay ?? 'any'} kw=${params.classKeyword ?? 'none'} freshness=${params.freshness} loaded=${params.diagnostics.inputCount} matched=${params.diagnostics.matchedCount} rejected=[${safeReasons || 'none'}] matches=[${safeMatched || 'none'}]`
+  );
 }
 
 function formatFreshnessLine(options: {
@@ -739,7 +976,13 @@ export async function tryHandleArboxQuery(params: {
     ? formatIsraelTimeHm(fetched.status.lastSyncAt)
     : null;
 
-  const { items: filtered, classKeywordUnmatched } = filterSessionsByTime(
+  const {
+    items: filtered,
+    pastMatches,
+    sameTimeOtherClasses,
+    classKeywordUnmatched,
+    diagnostics,
+  } = filterSessionsForQuery(
     fetched.sessions,
     parsed.timeHm,
     parsed.timeOfDay,
@@ -748,6 +991,16 @@ export async function tryHandleArboxQuery(params: {
     nowDate,
     true
   );
+
+  logSafeArboxQueryTrace({
+    intent: parsed.intent,
+    range,
+    timeHm: parsed.timeHm,
+    timeOfDay: parsed.timeOfDay,
+    classKeyword: parsed.classKeyword,
+    freshness: fetched.freshness,
+    diagnostics,
+  });
 
   // Least busy session of the week/range
   if (parsed.intent === 'least_busy') {
@@ -775,8 +1028,27 @@ export async function tryHandleArboxQuery(params: {
     const timeNote = parsed.timeHm ? ` בשעה ${parsed.timeHm}` : '';
     const classNote = classKeywordUnmatched && parsed.classKeyword ? ` מסוג ${parsed.classKeyword}` : '';
     const freshnessLine = formatFreshnessLine({ isStale, isLiveFetch, updatedTimeLabel });
+
+    if (pastMatches.length > 0) {
+      const p = pastMatches[0]!;
+      return {
+        reply: `האימון ${p.name} ב${range.label} בשעה ${p.startTime} כבר עבר/התחיל ולכן אינו פתוח לבדיקת הרשמה עתידית.${freshnessLine ? `\n${freshnessLine}` : ''}`,
+        intent: 'arbox_session_past',
+        source: 'arbox',
+      };
+    }
+
+    if (classKeywordUnmatched && sameTimeOtherClasses.length > 0) {
+      const actualNames = sameTimeOtherClasses.map((s) => `${s.name} (${s.startTime})`).join(', ');
+      return {
+        reply: `לא מצאתי אימון${classNote} ב${range.label}${timeNote} בנתוני Arbox. באותה שעה מופיע ב-Arbox: ${actualNames}.${freshnessLine ? `\n${freshnessLine}` : ''}`,
+        intent: 'arbox_no_sessions',
+        source: 'arbox',
+      };
+    }
+
     return {
-      reply: `לא מצאתי אימון${classNote} ב${range.label}${timeNote}.${freshnessLine ? `\n${freshnessLine}` : ''}`,
+      reply: `לא מצאתי אימון${classNote} ב${range.label}${timeNote} בנתוני Arbox.${freshnessLine ? `\n${freshnessLine}` : ''}`,
       intent: 'arbox_no_sessions',
       source: 'arbox',
     };
