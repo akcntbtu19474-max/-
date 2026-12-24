@@ -33,6 +33,7 @@ import {
   executeManagerFreezeDecision,
   formatFreezeDetailsForManager,
   formatFreezeListForManager,
+  formatFreezeStatusHebrew,
   getFreezeRequestByCode,
   normalizeFreezeCode,
 } from './freezeService.ts';
@@ -894,7 +895,10 @@ export async function tryHandleAdminCommand(
           replyText = `ℹ️ לא נמצאה בקשת ${kindHe} עם הקוד ${match[2]}.`;
         } else if (req.status !== 'pending_approval') {
           ok = false;
-          replyText = `⚠️ הבקשה ${req.requestCode} אינה ממתינה לאישור (סטטוס נוכחי: ${req.status}).`;
+          replyText = `⚠️ הבקשה ${req.requestCode} אינה ממתינה לאישור (סטטוס נוכחי: ${formatFreezeStatusHebrew(req.status, req.actionType)}).`;
+        } else if (req.expiresAt && Date.parse(req.expiresAt) < Date.now()) {
+          ok = false;
+          replyText = `⏱️ פג תוקף הבקשה ${req.requestCode}. יש לבקש מהלקוח לפתוח בקשה חדשה.`;
         } else {
           requiresConfirm = true;
           const isApprove = cmd === '!אשר';

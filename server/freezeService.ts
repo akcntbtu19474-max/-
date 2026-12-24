@@ -807,6 +807,9 @@ function buildPendingManagerAlertMessage(req: FreezeRequestRecord): string {
       `• תאריך סיום: ${formatDateDisplay(req.endDate)}${req.durationDays ? ` (${req.durationDays} ימים)` : ''}`
     );
     lines.push(`• סיבה: ${req.reason || 'לא צוינה'}`);
+    if (hasValidReasonId) {
+      lines.push(`• מזהה סיבה ב-Arbox (hold_reason_id): ${req.holdReasonId}`);
+    }
   }
   lines.push(`• ביצוע אוטומטי ב-Arbox: ${autoExecuteNote}`);
   lines.push(
@@ -1326,6 +1329,41 @@ export async function executeManagerFreezeDecision(params: {
     }
   }
 
+  // Pre-execution overlap check for freezes: never create a duplicate overlapping hold
+  if (!isUnfreeze && caps.holdsRead && req.startDate && req.endDate) {
+    const existingHolds = await arboxService.getMembershipHolds(req.membershipUserId);
+    if (existingHolds.ok && existingHolds.data) {
+      const overlap = existingHolds.data.find((h) => {
+        if (h.status !== 'active' && h.status !== 'scheduled') return false;
+        if (!h.holdStartDate || !h.holdEndDate) return false;
+        return h.holdStartDate <= req.endDate! && h.holdEndDate >= req.startDate!;
+      });
+      if (overlap) {
+        const msg = `קיימת כבר הקפאה חופפת ב-Arbox (hold_id=${overlap.membershipHoldId}, ${formatDateDisplay(overlap.holdStartDate)} → ${formatDateDisplay(overlap.holdEndDate)}) — לא בוצעה הקפאה כפולה.`;
+        const updated = finalizeExecutionUpdate({
+          requestCode: req.requestCode,
+          status: 'needs_review',
+          verificationStatus: 'verified',
+          membershipHoldId: overlap.membershipHoldId,
+          executionNote: msg,
+          lastError: 'overlapping_hold_exists',
+        });
+        addAuditLog({ requestCode: req.requestCode, actorType: 'system', action: 'overlapping_hold_exists', details: msg });
+        enqueueAlertForAllManagers({
+          eventKeyBase: `freeze_overlap:${updated.requestCode}`,
+          alertType: 'handoff_context',
+          severity: 'warning',
+          conversationId: updated.conversationId,
+          customerPhone: updated.customerPhone,
+          customerName: updated.customerName,
+          title: `זוהתה הקפאה חופפת ב-Arbox (${updated.requestCode})`,
+          messageText: `⚠️ ${msg}\n• לקוח: ${updated.customerName || 'לא צוין'} (${updated.customerPhone})`,
+        });
+        return { ok: false, request: updated, managerReply: `⚠️ ${updated.requestCode}: ${msg}`, customerNotification: null };
+      }
+    }
+  }
+
   if (isUnfreeze) {
     if (caps.holdsRead) {
       const holdsPre = await arboxService.getMembershipHolds(req.membershipUserId);
@@ -1801,7 +1839,7 @@ function submitForManagerApproval(req: FreezeRequestRecord, conversationId: stri
     auditDetails:
       req.actionType === 'unfreeze'
         ? `החזרה מהקפאה | muid=${req.membershipUserId ?? '-'} hold=${req.membershipHoldId ?? '-'}`
-        : `${req.startDate} → ${req.endDate} | סיבה: ${req.reason ?? '-'} | muid=${req.membershipUserId ?? '-'}`,
+        : `${req.startDate} → ${req.endDate} | סיבה: ${req.reason ?? '-'} | hold_reason_id=${req.holdReasonId ?? '-'} | muid=${req.membershipUserId ?? '-'}`,
   });
 
   try {
@@ -2377,15 +2415,32 @@ export async function tryHandleFreezeConversationTurn(params: {
       auditDetails: `נבחר מנוי ${picked.id}`,
     });
   } else {
-    // Handle selection of an Arbox hold reason if options were presented
+    // Handle selection of an Arbox hold reason when numbered options were presented
     let selectedReasonId = req.holdReasonId;
     let selectedReasonText = req.reason;
-    if (req.draftStage === 'awaiting_reason' && req.candidates.length > 0 && req.candidates[0]?.kind === 'reason') {
+    const isSelectingFromArboxReasons =
+      req.draftStage === 'awaiting_reason' &&
+      req.candidates.length > 0 &&
+      req.candidates[0]?.kind === 'reason';
+
+    if (isSelectingFromArboxReasons) {
       const pickedReason = parseCandidateSelection(clean, req.candidates);
-      if (pickedReason) {
-        selectedReasonId = isValidHoldReasonId(pickedReason.id) ? pickedReason.id : null;
-        selectedReasonText = pickedReason.label;
+      if (!pickedReason || !isValidHoldReasonId(pickedReason.id)) {
+        return {
+          intent: 'freeze_workflow',
+          requestCode: req.requestCode,
+          reply: [
+            'כדי לשמור את הסיבה המדויקת במערכת, אנא בחר את המספר המתאים מתוך הרשימה:',
+            ...req.candidates.map((c) => `${c.index}. ${c.label}`),
+            '(או כתוב "לא" לביטול הבקשה)',
+          ].join('\n'),
+        };
       }
+      selectedReasonId = pickedReason.id;
+      selectedReasonText =
+        req.reason && req.reason.trim().toLowerCase() !== pickedReason.label.trim().toLowerCase()
+          ? `${pickedReason.label} (${req.reason.trim().slice(0, 100)})`
+          : pickedReason.label;
     }
 
     const awaitingEndDateOnly = Boolean(req.startDate && !req.endDate);
@@ -2395,7 +2450,7 @@ export async function tryHandleFreezeConversationTurn(params: {
 
     if (awaitingEndDateOnly && parsed.startDate && !parsed.endDate) {
       nextEndDate = parsed.startDate;
-    } else {
+    } else if (!isSelectingFromArboxReasons) {
       nextStartDate = parsed.startDate ?? req.startDate;
       nextEndDate = parsed.endDate ?? req.endDate;
     }
@@ -2420,10 +2475,10 @@ export async function tryHandleFreezeConversationTurn(params: {
     }
 
     const awaitingReasonOnly = Boolean(req.startDate && req.endDate && !req.reason);
-    const reasonValue =
-      selectedReasonText ??
-      parsed.reason ??
-      (awaitingReasonOnly && clean.length >= 2 && clean.length <= 200 ? clean : req.reason);
+    const reasonValue = isSelectingFromArboxReasons
+      ? selectedReasonText
+      : parsed.reason ??
+        (awaitingReasonOnly && clean.length >= 2 && clean.length <= 200 ? clean : req.reason);
 
     req = updateDraft({
       requestCode: req.requestCode,
@@ -2433,11 +2488,13 @@ export async function tryHandleFreezeConversationTurn(params: {
       durationDays: nextDurationDays,
       reason: reasonValue,
       holdReasonId: selectedReasonId,
-      candidates: awaitingReasonOnly ? null : undefined,
+      candidates: isSelectingFromArboxReasons || awaitingReasonOnly ? null : undefined,
       actorType: 'customer',
       actorId: e164,
-      auditAction: 'details_updated',
-      auditDetails: `start=${nextStartDate ?? '-'} end=${nextEndDate ?? '-'}`,
+      auditAction: isSelectingFromArboxReasons ? 'hold_reason_selected' : 'details_updated',
+      auditDetails: isSelectingFromArboxReasons
+        ? `hold_reason_id=${selectedReasonId ?? '-'}`
+        : `start=${nextStartDate ?? '-'} end=${nextEndDate ?? '-'}`,
     });
   }
 
@@ -2458,11 +2515,14 @@ export async function tryHandleFreezeConversationTurn(params: {
     };
   }
 
-  if (!req.reason) {
+  const capsForReason = getArboxApiCapabilities();
+  const needsHoldReasonFromArbox =
+    capsForReason.holdReasonsRead && !isValidHoldReasonId(req.holdReasonId) && req.draftStage !== 'awaiting_reason';
+
+  if (!req.reason || needsHoldReasonFromArbox) {
     // Offer verified Arbox hold reasons ONLY when explicitly configured (never cancel reasons!)
-    const caps = getArboxApiCapabilities();
     let holdReasons: ArboxHoldReasonRecord[] = [];
-    if (caps.holdReasonsRead) {
+    if (capsForReason.holdReasonsRead) {
       const reasonsRes = await arboxService.getHoldReasons();
       if (reasonsRes.ok && reasonsRes.data && reasonsRes.data.length > 0) {
         holdReasons = reasonsRes.data;
@@ -2484,19 +2544,22 @@ export async function tryHandleFreezeConversationTurn(params: {
         intent: 'freeze_workflow',
         requestCode: req.requestCode,
         reply: [
-          `מעולה (${formatDateDisplay(req.startDate)} עד ${formatDateDisplay(req.endDate)}). מה הסיבה להקפאה?`,
+          req.reason
+            ? `מעולה (${formatDateDisplay(req.startDate)} עד ${formatDateDisplay(req.endDate)}). כדי לשייך את הסיבה ב-Arbox, בחר מספר מתוך הרשימה:`
+            : `מעולה (${formatDateDisplay(req.startDate)} עד ${formatDateDisplay(req.endDate)}). מה הסיבה להקפאה? בחר מספר מתוך הרשימה:`,
           ...candidates.map((c) => `${c.index}. ${c.label}`),
-          'אפשר לבחור מספר או לכתוב במילים שלך.',
         ].join('\n'),
       };
     }
 
-    updateDraft({ requestCode: req.requestCode, draftStage: 'awaiting_reason' });
-    return {
-      intent: 'freeze_workflow',
-      requestCode: req.requestCode,
-      reply: `מעולה (${formatDateDisplay(req.startDate)} עד ${formatDateDisplay(req.endDate)}). מה הסיבה להקפאה? (אפשר גם לכתוב "אישי" או "ללא סיבה").`,
-    };
+    if (!req.reason) {
+      updateDraft({ requestCode: req.requestCode, draftStage: 'awaiting_reason' });
+      return {
+        intent: 'freeze_workflow',
+        requestCode: req.requestCode,
+        reply: `מעולה (${formatDateDisplay(req.startDate)} עד ${formatDateDisplay(req.endDate)}). מה הסיבה להקפאה? (אפשר גם לכתוב "אישי" או "ללא סיבה").`,
+      };
+    }
   }
 
   // All fields collected -> show short summary and wait for explicit customer confirmation before alerting managers
