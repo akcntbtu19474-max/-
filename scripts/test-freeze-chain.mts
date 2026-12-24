@@ -445,6 +445,83 @@ try {
     assert.ok(res.customerNotification?.text.includes('הוחזר לפעילות ב-Arbox'));
   });
 
+  // 8: Exact URLs & bodies for all 3 verified Arbox v3 hold endpoints + no duplication + /v1 preserved
+  await test('all three hold endpoints resolve to /api/public/v3 with exact documented bodies, no prefix duplication, and /v1 preserved', async () => {
+    resetState();
+    const calls: Array<{ url: string; method: string; body: Record<string, unknown> | null }> = [];
+    arboxService.setFetchForTesting(async (input, init) => {
+      const rawBody = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
+      calls.push({ url: String(input), method: String(init?.method ?? 'GET'), body: rawBody });
+      return jsonResp({ data: { membership_hold_id: 90123 } });
+    });
+
+    const variants = [
+      {
+        list: '/users/memberships/holds',
+        create: '/users/memberships/hold',
+        cancel: '/users/memberships/hold/cancel',
+        base: 'https://arboxserver.arboxapp.com/api/public/v3',
+      },
+      {
+        list: '/v3/users/memberships/holds',
+        create: '/api/public/v3/users/memberships/hold',
+        cancel: '/api/public/v3/users/memberships/hold/cancel',
+        base: 'https://arboxserver.arboxapp.com/api/public',
+      },
+    ];
+
+    for (const v of variants) {
+      calls.length = 0;
+      process.env.ARBOX_BASE_URL = v.base;
+      process.env.ARBOX_HOLDS_LIST_PATH = v.list;
+      process.env.ARBOX_HOLDS_CREATE_PATH = v.create;
+      process.env.ARBOX_HOLDS_CANCEL_PATH = v.cancel;
+
+      await arboxService.getMembershipHolds('5001');
+      assert.equal(calls[0]?.method, 'GET');
+      assert.ok(
+        calls[0]?.url.startsWith('https://arboxserver.arboxapp.com/api/public/v3/users/memberships/holds?'),
+        `Unexpected holds list URL: ${calls[0]?.url}`
+      );
+      assert.ok(!calls[0]?.url.includes('/v3/v3/'));
+      assert.ok(!calls[0]?.url.includes('/api/public/api/public/'));
+
+      await arboxService.createMembershipHold({
+        membershipUserId: '5001',
+        holdStartDate: '2027-05-01',
+        holdEndDate: '2027-05-15',
+        holdReasonId: '6578',
+        comment: 'בדיקת גוף בקשה',
+      });
+      assert.equal(calls[1]?.method, 'POST');
+      assert.equal(calls[1]?.url, 'https://arboxserver.arboxapp.com/api/public/v3/users/memberships/hold');
+      assert.deepEqual(calls[1]?.body, {
+        membership_user_id: 5001,
+        hold_start_date: '2027-05-01',
+        hold_end_date: '2027-05-15',
+        hold_reason_id: 6578,
+        comment: 'בדיקת גוף בקשה',
+      });
+
+      await arboxService.cancelMembershipHold({
+        membershipUserId: '5001',
+        membershipHoldId: '90123',
+      });
+      assert.equal(calls[2]?.method, 'POST');
+      assert.equal(calls[2]?.url, 'https://arboxserver.arboxapp.com/api/public/v3/users/memberships/hold/cancel');
+      assert.deepEqual(calls[2]?.body, {
+        membership_user_id: 5001,
+        membership_hold_id: 90123,
+      });
+
+      await arboxService.getUserMemberships('1001');
+      assert.ok(
+        calls[3]?.url.startsWith('https://arboxserver.arboxapp.com/api/public/v1/users/memberships?'),
+        `Explicit /v1 path must be preserved: ${calls[3]?.url}`
+      );
+    }
+  });
+
   console.log(`\nALL ${passed} FREEZE/UNFREEZE CHAIN TESTS PASSED`);
 } finally {
   arboxService.setFetchForTesting(null);

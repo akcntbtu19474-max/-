@@ -2774,6 +2774,7 @@ export class ArboxService {
       query: ep.holdsListMethod === 'GET' ? paramsObj : undefined,
       body: ep.holdsListMethod === 'POST' ? paramsObj : undefined,
       operation: 'get_membership_holds',
+      defaultToBaseVersion: true,
     });
 
     if (!res.ok) {
@@ -2931,6 +2932,7 @@ export class ArboxService {
       apiPath: ep.holdsCreatePath,
       body,
       operation: 'create_membership_hold',
+      defaultToBaseVersion: true,
     });
 
     if (!res.ok) {
@@ -3039,6 +3041,7 @@ export class ArboxService {
           : undefined,
       body: ep.holdsCancelMethod === 'DELETE' ? undefined : body,
       operation: 'cancel_membership_hold',
+      defaultToBaseVersion: true,
     });
 
     if (!res.ok) {
