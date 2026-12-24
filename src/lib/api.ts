@@ -412,6 +412,14 @@ export const api = {
     );
   },
 
+  getArboxHoldReasons(): Promise<{
+    ok: true;
+    count: number;
+    reasons: Array<{ id: string; name: string }>;
+  }> {
+    return requestJson('/api/arbox/hold-reasons');
+  },
+
   retryArboxPaymentConfirmation(paymentId: number): Promise<{
     ok: boolean;
     duplicate: boolean;

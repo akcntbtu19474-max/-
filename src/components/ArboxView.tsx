@@ -6,6 +6,7 @@ import {
   Clock,
   CreditCard,
   KeyRound,
+  ListChecks,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -20,6 +21,7 @@ import type {
   ArboxSessionRecord,
   ArboxStatusSummary,
 } from '../../shared/types.ts';
+import { api } from '../lib/api.ts';
 import { formatDateTime } from '../lib/formatters.ts';
 
 interface ArboxViewProps {
@@ -105,6 +107,34 @@ export function ArboxView({
   const [botLiveEnabled, setBotLiveEnabled] = useState(true);
   const [bookingEnabled, setBookingEnabled] = useState(false);
   const [sessionSearch, setSessionSearch] = useState('');
+  const [holdReasonsLoading, setHoldReasonsLoading] = useState(false);
+  const [holdReasonsResult, setHoldReasonsResult] = useState<{
+    count: number;
+    reasons: Array<{ id: string; name: string }>;
+  } | null>(null);
+  const [holdReasonsError, setHoldReasonsError] = useState<string | null>(null);
+
+  async function handleCheckHoldReasons() {
+    if (holdReasonsLoading) return;
+    setHoldReasonsLoading(true);
+    setHoldReasonsError(null);
+    setHoldReasonsResult(null);
+    try {
+      const res = await api.getArboxHoldReasons();
+      setHoldReasonsResult({
+        count: res.count,
+        reasons: Array.isArray(res.reasons) ? res.reasons : [],
+      });
+    } catch (err: unknown) {
+      setHoldReasonsError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'לא ניתן היה לשלוף את סיבות ההקפאה מ־Arbox.'
+      );
+    } finally {
+      setHoldReasonsLoading(false);
+    }
+  }
 
   useEffect(() => {
     if (!status) return;
@@ -199,6 +229,15 @@ export function ArboxView({
             </button>
             <button
               type="button"
+              disabled={busy || holdReasonsLoading}
+              onClick={() => void handleCheckHoldReasons()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <ListChecks className={`w-3.5 h-3.5 text-teal-700 ${holdReasonsLoading ? 'animate-pulse' : ''}`} />
+              <span>{holdReasonsLoading ? 'בודק...' : 'בדיקת סיבות הקפאה'}</span>
+            </button>
+            <button
+              type="button"
               disabled={busy || !status?.config.hasApiKey}
               onClick={() => void onManualSync()}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors cursor-pointer disabled:opacity-50"
@@ -223,6 +262,53 @@ export function ArboxView({
               <AlertCircle className="w-4 h-4 shrink-0" />
             )}
             <span>{actionMessage.text}</span>
+          </div>
+        )}
+
+        {holdReasonsError && (
+          <div className="px-4 py-3 rounded-lg border bg-red-50 border-red-200 text-red-800 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>בדיקת סיבות הקפאה נכשלה: {holdReasonsError}</span>
+          </div>
+        )}
+
+        {holdReasonsResult && (
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                <h3 className="font-display text-sm font-bold text-slate-900">
+                  סיבות הקפאה מ־Arbox ({holdReasonsResult.count})
+                </h3>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                קריאת GET בלבד — ללא שינוי נתונים או ביצוע הקפאה
+              </span>
+            </div>
+            {holdReasonsResult.reasons.length === 0 ? (
+              <p className="text-slate-600">לא התקבלו סיבות הקפאה פעילות מ־Arbox.</p>
+            ) : (
+              <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2 font-medium w-28">ID</th>
+                      <th className="px-3 py-2 font-medium">שם סיבת ההקפאה</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {holdReasonsResult.reasons.map((reason) => (
+                      <tr key={reason.id} className="hover:bg-slate-50">
+                        <td className="px-3 py-2 font-mono text-slate-700 tabular-nums" dir="ltr">
+                          {reason.id}
+                        </td>
+                        <td className="px-3 py-2 font-medium text-slate-900">{reason.name}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 
