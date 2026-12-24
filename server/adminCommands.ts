@@ -28,7 +28,7 @@ import {
   setConversationManualTakeover,
   updateBotSettings,
 } from './db.ts';
-import { getArboxApiCapabilities } from './arboxService.ts';
+import { getArboxApiCapabilities, isValidHoldReasonId } from './arboxService.ts';
 import {
   executeManagerFreezeDecision,
   formatFreezeDetailsForManager,
@@ -900,9 +900,10 @@ export async function tryHandleAdminCommand(
           const isApprove = cmd === '!אשר';
           const isUnfreeze = req.actionType === 'unfreeze';
           const caps = getArboxApiCapabilities();
+          const hasValidReason = isValidHoldReasonId(req.holdReasonId);
           const canAuto = isUnfreeze
             ? caps.membershipUnfreezeExecution
-            : caps.membershipFreezeExecution;
+            : caps.membershipFreezeExecution && hasValidReason;
           pendingConfirmations.set(senderNorm, {
             command: isApprove ? '!אשר_הקפאה' : '!דחה_הקפאה',
             freezeRequestCode: req.requestCode,
@@ -913,7 +914,9 @@ export async function tryHandleAdminCommand(
           });
           const modeNote = canAuto
             ? 'לאחר !אישור המערכת תבצע ותאמת את הפעולה ישירות מול Arbox.'
-            : 'שימו לב: נתיב ה-API אינו מוגדר עדיין, ולכן הבקשה תסומן כממתינה לביצוע ידני.';
+            : !isUnfreeze && !hasValidReason
+              ? 'שימו לב: חסר hold_reason_id מאומת — לאחר !אישור הבקשה תסומן להשלמה ידנית ב-Arbox (ולא תישלח הקפאה אוטומטית).'
+              : 'שימו לב: נתיב ה-API אינו מוגדר עדיין, ולכן הבקשה תסומן כממתינה לביצוע ידני.';
           replyText = isApprove
             ? `⚠️ אישור מנהל נדרש: לאשר את בקשת ${isUnfreeze ? 'ההחזרה מהקפאה' : 'ההקפאה'} ${req.requestCode} עבור ${req.customerName || req.customerPhone}${!isUnfreeze ? ` (${req.startDate ?? '?'} → ${req.endDate ?? '?'})` : ''}?\n${modeNote}\nלאישור שלח: !אישור\nלביטול שלח: !ביטול\n(תוקף: 2 דקות)`
             : `⚠️ אישור מנהל נדרש: לדחות את בקשת ${isUnfreeze ? 'ההחזרה מהקפאה' : 'ההקפאה'} ${req.requestCode} עבור ${req.customerName || req.customerPhone}?${note ? `\nסיבה: ${note}` : ''}\nלאישור שלח: !אישור\nלביטול שלח: !ביטול\n(תוקף: 2 דקות)`;

@@ -1590,7 +1590,10 @@ export class WhatsAppManager {
       ) {
         return;
       }
-      void this.connect();
+      void this.connect().catch((err: unknown) => {
+        const msg = sanitizeLogText(err instanceof Error ? err.message : 'reconnect failed');
+        this.logLine('error', 'reconnect_connect_error', msg);
+      });
     }, delayMs);
     this.reconnectTimer.unref?.();
   }
@@ -3332,13 +3335,28 @@ export class WhatsAppManager {
     }
 
     // 1.75. Multi-turn membership freeze & unfreeze request workflow (Arbox lookup, confirmation, manager approval)
-    const freezeMatch = await tryHandleFreezeConversationTurn({
-      conversationId: batch.conversationId,
-      customerPhone: batch.phone,
-      customerName: batch.contactName && batch.contactName !== batch.phone ? batch.contactName : null,
-      userText: combinedText,
-      resolved,
-    });
+    let freezeMatch: Awaited<ReturnType<typeof tryHandleFreezeConversationTurn>> = null;
+    try {
+      freezeMatch = await tryHandleFreezeConversationTurn({
+        conversationId: batch.conversationId,
+        customerPhone: batch.phone,
+        customerName: batch.contactName && batch.contactName !== batch.phone ? batch.contactName : null,
+        userText: combinedText,
+        resolved,
+      });
+    } catch (err: unknown) {
+      const errMsg = sanitizeLogText(err instanceof Error ? err.message : 'freeze workflow error');
+      this.logLine('error', 'freeze_workflow_error', errMsg);
+      logActivity({
+        category: 'error',
+        level: 'error',
+        title: `שגיאה בתהליך הקפאה/החזרת מנוי עבור ${batch.contactName}`,
+        details: errMsg,
+        conversationId: batch.conversationId,
+      });
+      this.setBatchMessagesStatus(batch.items, 'failed', { error: errMsg });
+      return makeSkipped('freeze_workflow_error');
+    }
 
     if (freezeMatch) {
       const currentEpoch = this.conversationEpochs.get(batch.conversationId) ?? 0;

@@ -18,6 +18,20 @@ import {
   type FreezeActionType,
   type FreezeRequestStatus,
 } from './freezeService.ts';
+
+const ALLOWED_FREEZE_STATUS_FILTERS = new Set<string>([
+  'all',
+  'open',
+  'collecting',
+  'pending_approval',
+  'approved_pending_manual_action',
+  'approved',
+  'rejected',
+  'executed_in_arbox',
+  'failed',
+  'cancelled',
+  'needs_review',
+]);
 import {
   getArboxPaymentSummary,
   processVerifiedArboxPaymentEvent,
@@ -878,8 +892,11 @@ apiRouter.get('/freeze/requests', (req: Request, res: Response) => {
   const rawAction = typeof req.query.actionType === 'string' ? req.query.actionType : undefined;
   const actionType: FreezeActionType | undefined =
     rawAction === 'freeze' || rawAction === 'unfreeze' ? rawAction : undefined;
-  const rawStatus = typeof req.query.status === 'string' ? req.query.status : 'all';
-  const status = rawStatus as FreezeRequestStatus | 'open' | 'all';
+  const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : 'all';
+  const status = (ALLOWED_FREEZE_STATUS_FILTERS.has(rawStatus) ? rawStatus : 'all') as
+    | FreezeRequestStatus
+    | 'open'
+    | 'all';
   const limit = Math.min(Math.max(Number(req.query.limit) || 30, 1), 100);
   res.json({
     requests: listFreezeRequests({ actionType, status, limit }),
@@ -915,15 +932,16 @@ apiRouter.post('/freeze/requests/:code/decision', async (req: Request, res: Resp
     res.status(400).json({ ok: false, error: 'יש לציין החלטה תקינה (approve או reject).' });
     return;
   }
-  const managerPhone = typeof body.managerPhone === 'string' ? body.managerPhone.trim() : '';
-  if (!managerPhone || !isAuthorizedManagerPhone(managerPhone)) {
+  const rawManagerPhone = typeof body.managerPhone === 'string' ? body.managerPhone.trim() : '';
+  if (!rawManagerPhone || !isAuthorizedManagerPhone(rawManagerPhone)) {
     res.status(403).json({ ok: false, error: 'מספר מנהל אינו מורשה לביצוע פעולה זו.' });
     return;
   }
+  const managerPhoneE164 = formatInternationalPhoneE164(rawManagerPhone) ?? rawManagerPhone;
   const result = await executeManagerFreezeDecision({
     requestCode: code,
     decision,
-    managerPhoneE164: managerPhone,
+    managerPhoneE164,
     managerName: typeof body.managerName === 'string' ? body.managerName.trim().slice(0, 80) : null,
     note: typeof body.note === 'string' ? body.note.trim().slice(0, 300) : null,
   });

@@ -59,9 +59,31 @@ export interface ArboxApiCapabilities {
 }
 
 /**
+ * Strictly validates an Arbox hold_reason_id before any hold-creation write.
+ * Rejects empty values, "0", 0, negatives, decimals, and non-ID garbage so we never
+ * invent or send a placeholder reason ID to Arbox.
+ */
+export function isValidHoldReasonId(raw: unknown): boolean {
+  if (raw === null || raw === undefined) return false;
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw > 0;
+  }
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '0') return false;
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed) > 0;
+  }
+  return false;
+}
+
+/**
  * Factual capability matrix reflecting both verified built-in paths and explicitly
  * configured Arbox hold endpoints from environment variables.
  * Never claims or calls unverified endpoints unless explicitly configured.
+ * Note: Automatic freeze creation REQUIRES both ARBOX_HOLDS_CREATE_PATH and a verified
+ * ARBOX_HOLD_REASONS_PATH (because Arbox requires a valid hold_reason_id). Unfreezing
+ * remains completely independent of hold reasons.
  */
 export function getArboxApiCapabilities(): ArboxApiCapabilities {
   const ep = getArboxMembershipEndpointsConfig();
@@ -73,13 +95,17 @@ export function getArboxApiCapabilities(): ArboxApiCapabilities {
 
   const holdsRead = Boolean(ep.holdsListPath);
   const holdReasonsRead = Boolean(ep.holdReasonsPath);
-  const membershipFreezeExecution = Boolean(ep.holdsCreatePath);
+  // Creating a hold requires a valid hold_reason_id from a verified hold reasons source
+  const membershipFreezeExecution = Boolean(ep.holdsCreatePath && ep.holdReasonsPath);
+  // Cancelling a hold (unfreeze) is completely independent of hold reasons
   const membershipUnfreezeExecution = Boolean(ep.holdsCancelPath);
 
   const note =
     membershipFreezeExecution && membershipUnfreezeExecution && holdsRead
-      ? 'אינטגרציית Arbox מוגדרת לקריאת מנויים (/v1/users/memberships), חיפוש לקוחות (/v3/users/searchUser) ולביצוע ואימות הקפאה והחזרת מנויים.'
-      : 'חיפוש מתאמנים לפי טלפון (/v3/users/searchUser) וקריאת מנויים (/v1/users/memberships) זמינים. נתיבי הקפאות (רשימה/יצירה/ביטול/סיבות הקפאה) ממתינים להגדרה מפורשת במשתני הסביבה מתוך תיעוד ה-Swagger של Arbox — עד אז אישורי מנהל יישמרו לביצוע ידני בטוח ללא ניחוש כתובות.';
+      ? 'אינטגרציית Arbox מוגדרת לקריאת מנויים (/v1/users/memberships), חיפוש לקוחות (/v3/users/searchUser), סיבות הקפאה ולביצוע ואימות הקפאה והחזרת מנויים.'
+      : membershipUnfreezeExecution && ep.holdsCreatePath && !holdReasonsRead
+        ? 'נתיב החזרת מנוי מהקפאה מוגדר וזמין ללא תלות בסיבות הקפאה. יצירת הקפאה אוטומטית חסומה עד להגדרה של נתיב מאומת לסיבות הקפאה (ARBOX_HOLD_REASONS_PATH) — אישורי הקפאה יעברו להשלמה ידנית בטוחה ב-Arbox.'
+        : 'חיפוש מתאמנים לפי טלפון (/v3/users/searchUser) וקריאת מנויים (/v1/users/memberships) זמינים. נתיבי הקפאות (רשימה/יצירה/ביטול/סיבות הקפאה) ממתינים להגדרה מפורשת במשתני הסביבה מתוך תיעוד ה-Swagger של Arbox — עד אז אישורי מנהל יישמרו לביצוע ידני בטוח ללא ניחוש כתובות.';
 
   return {
     scheduleRead: true,
@@ -2820,7 +2846,7 @@ export class ArboxService {
       if (!obj) continue;
       const id = extractEntityId(obj.hold_reason_id ?? obj.id);
       const label = asCleanString(obj.name ?? obj.label ?? obj.title ?? obj.reason, 120);
-      if (!id || !label) continue;
+      if (!id || !label || !isValidHoldReasonId(id)) continue;
       const active = obj.active === undefined ? true : obj.active === true || obj.active === 1;
       if (!active) continue;
       reasons.push({ id, label, active });
@@ -2866,17 +2892,24 @@ export class ArboxService {
       };
     }
 
+    // Hard block: Arbox requires a valid positive hold_reason_id. Never omit it, invent it, or default to 0.
+    if (!isValidHoldReasonId(params.holdReasonId)) {
+      return {
+        ok: false,
+        errorKind: 'validation',
+        errorMessage: 'לא ניתן לבצע הקפאה אוטומטית ב-Arbox ללא hold_reason_id תקין ומאומת (לא נשלחה בקשה).',
+      };
+    }
+
+    const cleanReasonId = String(params.holdReasonId).trim();
     const body: Record<string, unknown> = {
       membership_user_id: /^\d+$/.test(params.membershipUserId.trim())
         ? Number(params.membershipUserId.trim())
         : params.membershipUserId.trim(),
       hold_start_date: params.holdStartDate.trim(),
       hold_end_date: params.holdEndDate.trim(),
+      hold_reason_id: Number(cleanReasonId),
     };
-    if (params.holdReasonId && params.holdReasonId.trim()) {
-      const r = params.holdReasonId.trim();
-      body.hold_reason_id = /^\d+$/.test(r) ? Number(r) : r;
-    }
     if (params.comment && params.comment.trim()) {
       body.comment = params.comment.trim().slice(0, 240);
     }

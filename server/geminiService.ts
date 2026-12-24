@@ -1131,8 +1131,12 @@ export async function generateTrainerBotReply(params: {
     geminiHealth.inFlightRequests = Math.max(0, geminiHealth.inFlightRequests - 1);
   }
 
-  const message =
+  const rawMessage =
     lastError instanceof Error ? lastError.message : 'שגיאה לא צפויה מול Gemini API';
+  const message = rawMessage
+    .replace(/(?:AIza|sk-|ghp_|xox[baprs]-)[A-Za-z0-9_-]{8,}/g, '[REDACTED]')
+    .replace(/(api[_-]?key|token|secret)\s*[:=]\s*[^\s,"'}]+/gi, '$1=[REDACTED]')
+    .slice(0, 300);
 
   geminiHealth.totalFallbacks += 1;
   recordGeminiFailureForHealth(message, Date.now() - startedAt);

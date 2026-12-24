@@ -4,6 +4,7 @@ import {
   arboxService,
   formatIsraelDateYmd,
   getArboxApiCapabilities,
+  isValidHoldReasonId,
   type ArboxHoldReasonRecord,
   type ArboxMembershipHoldRecord,
   type ArboxMembershipRecord,
@@ -770,9 +771,15 @@ function updateDraft(params: {
 function buildPendingManagerAlertMessage(req: FreezeRequestRecord): string {
   const isUnfreeze = req.actionType === 'unfreeze';
   const caps = getArboxApiCapabilities();
+  const hasValidReasonId = isValidHoldReasonId(req.holdReasonId);
   const canAutoExecute = isUnfreeze
     ? caps.membershipUnfreezeExecution
-    : caps.membershipFreezeExecution;
+    : caps.membershipFreezeExecution && hasValidReasonId;
+  const autoExecuteNote = canAutoExecute
+    ? 'זמין לאחר אישור מנהל'
+    : !isUnfreeze && !hasValidReasonId
+      ? 'נדרשת השלמה ידנית ב-Arbox (חסר hold_reason_id מאומת)'
+      : 'ממתין להגדרת נתיב API (יטופל ידנית)';
   const verb = isUnfreeze ? 'החזרה' : 'הקפאה';
   const header = isUnfreeze
     ? `▶️ בקשת החזרת מנוי מהקפאה — ${req.requestCode}`
@@ -801,9 +808,7 @@ function buildPendingManagerAlertMessage(req: FreezeRequestRecord): string {
     );
     lines.push(`• סיבה: ${req.reason || 'לא צוינה'}`);
   }
-  lines.push(
-    `• ביצוע אוטומטי ב-Arbox: ${canAutoExecute ? 'זמין לאחר אישור מנהל' : 'ממתין להגדרת נתיב API (יטופל ידנית)'}`
-  );
+  lines.push(`• ביצוע אוטומטי ב-Arbox: ${autoExecuteNote}`);
   lines.push(
     '',
     'פעולות למנהל:',
@@ -865,9 +870,10 @@ export function formatFreezeDetailsForManager(requestCode: string): string | nul
   const audit = listFreezeAuditLogs(req.requestCode);
   const caps = getArboxApiCapabilities();
   const isUnfreeze = req.actionType === 'unfreeze';
+  const hasValidReasonId = isValidHoldReasonId(req.holdReasonId);
   const canAutoExecute = isUnfreeze
     ? caps.membershipUnfreezeExecution
-    : caps.membershipFreezeExecution;
+    : caps.membershipFreezeExecution && hasValidReasonId;
 
   const lines = [
     `${isUnfreeze ? '▶️' : '🧊'} פרטי בקשת ${getActionLabelHebrew(req.actionType)} — ${req.requestCode}`,
@@ -880,9 +886,15 @@ export function formatFreezeDetailsForManager(requestCode: string): string | nul
     !isUnfreeze ? `• תאריך התחלה: ${formatDateDisplay(req.startDate)}` : '',
     `• תאריך סיום${isUnfreeze ? ' הקפאה מתוכנן' : ''}: ${formatDateDisplay(req.endDate)}${!isUnfreeze && req.durationDays ? ` (${req.durationDays} ימים)` : ''}`,
     !isUnfreeze ? `• סיבה: ${req.reason || 'לא צוינה'}` : '',
-    req.holdReasonId ? `• hold_reason_id: ${req.holdReasonId}` : '',
+    req.holdReasonId ? `• hold_reason_id: ${req.holdReasonId}${hasValidReasonId ? '' : ' (לא תקין)'}` : '',
     `• סטטוס אימות Arbox: ${req.arboxVerificationStatus}`,
-    `• יכולת ביצוע אוטומטי ב-Arbox API: ${canAutoExecute ? 'נתמך ומוגדר' : 'לא מוגדר — נדרש ביצוע ידני ב-Arbox'}`,
+    `• יכולת ביצוע אוטומטי ב-Arbox API: ${
+      canAutoExecute
+        ? 'נתמך ומוגדר'
+        : !isUnfreeze && !hasValidReasonId
+          ? 'חסום — חסרה סיבת הקפאה מאומתת (hold_reason_id), נדרשת השלמה ידנית ב-Arbox'
+          : 'לא מוגדר — נדרש ביצוע ידני ב-Arbox'
+    }`,
     req.expiresAt ? `• תוקף בקשה: ${req.expiresAt.slice(0, 16).replace('T', ' ')}` : '',
     req.attemptCount > 0 ? `• ניסיונות ביצוע: ${req.attemptCount}` : '',
     req.approvedByPhone
@@ -1124,14 +1136,21 @@ export async function executeManagerFreezeDecision(params: {
 
   // Approve path
   const caps = getArboxApiCapabilities();
+  const hasValidHoldReason = isValidHoldReasonId(req.holdReasonId);
+  // Creating a freeze in Arbox requires BOTH configured endpoints (holdsCreatePath + holdReasonsPath)
+  // AND a valid positive hold_reason_id on the request itself. Unfreezing is completely independent.
   const canAutoExecute = isUnfreeze
     ? caps.membershipUnfreezeExecution
-    : caps.membershipFreezeExecution;
+    : caps.membershipFreezeExecution && hasValidHoldReason;
 
   if (!canAutoExecute) {
     const executionNote = isUnfreeze
       ? 'נתיב ביטול ההקפאה ב-Arbox API אינו מוגדר עדיין (ARBOX_HOLDS_CANCEL_PATH) — יש לבטל את ההקפאה ידנית ב-Arbox.'
-      : 'נתיב יצירת ההקפאה ב-Arbox API אינו מוגדר עדיין (ARBOX_HOLDS_CREATE_PATH) — יש להקפיא ידנית בממשק Arbox.';
+      : !caps.holdReasonsRead
+        ? 'לא הוגדר נתיב מאומת לרשימת סיבות הקפאה (ARBOX_HOLD_REASONS_PATH) ולכן אין hold_reason_id תקין — הבקשה אושרה אך נדרשת השלמה ידנית ב-Arbox.'
+        : !caps.membershipFreezeExecution
+          ? 'נתיב יצירת ההקפאה ב-Arbox API אינו מוגדר עדיין (ARBOX_HOLDS_CREATE_PATH) — יש להקפיא ידנית בממשק Arbox.'
+          : 'חסר hold_reason_id תקין ומאומת (לא נשלחה בקשה ל-Arbox ולא נעשה שימוש בערך ברירת מחדל) — הבקשה אושרה אך נדרשת השלמה ידנית ב-Arbox.';
 
     const claim = atomicClaimPendingRequest.immediate({
       requestCode: req.requestCode,
@@ -1158,7 +1177,7 @@ export async function executeManagerFreezeDecision(params: {
       requestCode: req.requestCode,
       actorType: 'manager',
       actorId: params.managerPhoneE164,
-      action: 'approved_manual_required',
+      action: !isUnfreeze && !hasValidHoldReason ? 'approved_manual_missing_hold_reason' : 'approved_manual_required',
       details: `${executionNote}${safeNote ? ` | הערה: ${safeNote}` : ''}`,
     });
 
@@ -1170,12 +1189,13 @@ export async function executeManagerFreezeDecision(params: {
       conversationId: updated.conversationId,
       customerPhone: updated.customerPhone,
       customerName: updated.customerName,
-      title: `בקשת ${actionHe} אושרה (${updated.requestCode}) — נדרש ביצוע ידני`,
+      title: `בקשת ${actionHe} אושרה (${updated.requestCode}) — נדרשת השלמה ידנית ב-Arbox`,
       messageText: [
         `✅ הבקשה ${updated.requestCode} (${actionHe}) אושרה ע״י ${params.managerPhoneE164}.`,
         `• לקוח: ${updated.customerName || 'לא צוין'} (${updated.customerPhone})`,
         !isUnfreeze ? `• תאריכים: ${formatDateDisplay(updated.startDate)} → ${formatDateDisplay(updated.endDate)}` : '',
-        `• שים לב: ${executionNote}`,
+        !isUnfreeze ? `• סיבת הלקוח: ${updated.reason || 'לא צוינה'}` : '',
+        `• שים לב (נדרשת השלמה ידנית ב-Arbox): ${executionNote}`,
       ]
         .filter(Boolean)
         .join('\n'),
@@ -1185,8 +1205,8 @@ export async function executeManagerFreezeDecision(params: {
     logActivity({
       category: 'bot_action',
       level: 'info',
-      title: `בקשת ${actionHe} ${updated.requestCode} אושרה לביצוע ידני`,
-      details: `מנהל: ${params.managerPhoneE164} | לקוח: ${updated.customerPhone}`,
+      title: `בקשת ${actionHe} ${updated.requestCode} אושרה — נדרשת השלמה ידנית ב-Arbox`,
+      details: `מנהל: ${params.managerPhoneE164} | לקוח: ${updated.customerPhone} | סיבה: ${executionNote.slice(0, 120)}`,
       conversationId: updated.conversationId,
     });
 
@@ -1194,14 +1214,15 @@ export async function executeManagerFreezeDecision(params: {
       ok: true,
       request: updated,
       managerReply: [
-        `✅ הבקשה ${updated.requestCode} (${actionHe}) אושרה ונשמרה.`,
+        `✅ הבקשה ${updated.requestCode} (${actionHe}) אושרה אך נדרשת השלמה ידנית ב-Arbox.`,
         `• סטטוס: ${formatFreezeStatusHebrew(updated.status, updated.actionType)}`,
-        `• שים לב: ${executionNote}`,
+        `• סיבה: ${executionNote}`,
+        '• הלקוח לא קיבל הודעה שהפעולה הושלמה ב-Arbox.',
       ].join('\n'),
-      // Do NOT claim the action already happened in Arbox!
+      // Manager approval is NOT Arbox success — explicitly tell customer it has NOT executed yet!
       customerNotification: {
         phoneE164: updated.customerPhone,
-        text: `עדכון לגבי בקשת ${actionHe} שלך (${updated.requestCode}) — הבקשה אושרה ע״י הנהלת הסטודיו וכעת ממתינה לעדכון סופי במערכת 😊 נעדכן אותך ברגע שהפעולה תבוצע בפועל.`,
+        text: `עדכון לגבי בקשת ${actionHe} שלך (${updated.requestCode}) — הבקשה אושרה ע״י צוות הסטודיו, אך העדכון עדיין לא בוצע בפועל במערכת. הצוות ישלים את הפעולה ידנית ויעדכן אותך לאחר מכן.`,
       },
     };
   }
@@ -2362,7 +2383,7 @@ export async function tryHandleFreezeConversationTurn(params: {
     if (req.draftStage === 'awaiting_reason' && req.candidates.length > 0 && req.candidates[0]?.kind === 'reason') {
       const pickedReason = parseCandidateSelection(clean, req.candidates);
       if (pickedReason) {
-        selectedReasonId = pickedReason.id;
+        selectedReasonId = isValidHoldReasonId(pickedReason.id) ? pickedReason.id : null;
         selectedReasonText = pickedReason.label;
       }
     }
