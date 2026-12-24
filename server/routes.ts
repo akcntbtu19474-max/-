@@ -887,6 +887,85 @@ apiRouter.get('/arbox/capabilities', (_req: Request, res: Response) => {
   res.json({ capabilities: getArboxApiCapabilities() });
 });
 
+apiRouter.get('/arbox/hold-reasons', async (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await arboxService.getHoldReasons();
+    if (!result.ok) {
+      const errorKind = result.errorKind ?? 'server_error';
+      const safeErrorMap: Record<string, { status: number; message: string }> = {
+        endpoint_not_configured: {
+          status: 503,
+          message: 'נתיב סיבות ההקפאה (ARBOX_HOLD_REASONS_PATH) לא הוגדר בשרת.',
+        },
+        pending_setup: {
+          status: 503,
+          message: 'החיבור ל־Arbox אינו מוגדר עדיין בשרת.',
+        },
+        auth_error: {
+          status: 502,
+          message: 'שגיאת אימות מול Arbox בעת שליפת סיבות ההקפאה.',
+        },
+        rate_limit: {
+          status: 429,
+          message: 'חרגנו ממגבלת הבקשות של Arbox. נסה שוב בעוד מספר רגעים.',
+        },
+        not_found: {
+          status: 404,
+          message: 'נתיב סיבות ההקפאה לא נמצא ב־Arbox.',
+        },
+        timeout: {
+          status: 504,
+          message: 'פג הזמן הקצוב לקבלת תשובה מ־Arbox בעת שליפת סיבות ההקפאה.',
+        },
+        network: {
+          status: 502,
+          message: 'שגיאת רשת בעת תקשורת מול Arbox.',
+        },
+        empty_body: {
+          status: 502,
+          message: 'התקבלה תשובה ריקה מ־Arbox בעת שליפת סיבות ההקפאה.',
+        },
+        invalid_response: {
+          status: 502,
+          message: 'התקבלה תשובה לא תקינה מ־Arbox בעת שליפת סיבות ההקפאה.',
+        },
+        validation: {
+          status: 400,
+          message: 'פרמטרים לא תקינים בקריאה ל־Arbox.',
+        },
+      };
+      const mapped = safeErrorMap[errorKind] ?? {
+        status: 502,
+        message: 'לא ניתן היה לשלוף את סיבות ההקפאה מ־Arbox כרגע.',
+      };
+      res.status(mapped.status).json({
+        ok: false,
+        errorKind,
+        error: mapped.message,
+      });
+      return;
+    }
+
+    const reasons = (result.data ?? []).map((item) => ({
+      id: item.id,
+      name: item.label,
+    }));
+    res.json({
+      ok: true,
+      count: reasons.length,
+      reasons,
+    });
+  } catch {
+    res.status(500).json({
+      ok: false,
+      errorKind: 'server_error',
+      error: 'אירעה שגיאת שרת בעת שליפת סיבות ההקפאה מ־Arbox.',
+    });
+  }
+});
+
 apiRouter.get('/freeze/requests', (req: Request, res: Response) => {
   setNoStoreHeaders(res);
   const rawAction = typeof req.query.actionType === 'string' ? req.query.actionType : undefined;
