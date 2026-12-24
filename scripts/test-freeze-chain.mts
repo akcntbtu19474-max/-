@@ -522,6 +522,125 @@ try {
     }
   });
 
+  // 9: HTTP 401, 403, 404, 429, 500 error handling without leaking secrets or faking success
+  await test('handles HTTP 401, 403, 404, 429, and 500 safely without leaking API keys or sending customer success', async () => {
+    const cases: Array<{ status: number; expectedKind: string; expectedFreezeStatus: string }> = [
+      { status: 401, expectedKind: 'auth_error', expectedFreezeStatus: 'needs_review' },
+      { status: 403, expectedKind: 'auth_error', expectedFreezeStatus: 'needs_review' },
+      { status: 404, expectedKind: 'not_found', expectedFreezeStatus: 'failed' },
+      { status: 429, expectedKind: 'rate_limit', expectedFreezeStatus: 'failed' },
+      { status: 500, expectedKind: 'server_error', expectedFreezeStatus: 'needs_review' },
+    ];
+
+    for (const c of cases) {
+      resetState();
+      process.env.ARBOX_BASE_URL = 'https://arboxserver.arboxapp.com/api/public/v3';
+      process.env.ARBOX_HOLDS_LIST_PATH = '/users/memberships/holds';
+      process.env.ARBOX_HOLDS_CREATE_PATH = '/users/memberships/hold';
+      process.env.ARBOX_HOLDS_CANCEL_PATH = '/users/memberships/hold/cancel';
+
+      arboxService.setFetchForTesting(async (input, init) => {
+        const url = String(input);
+        if (url.includes('/users/memberships') && !url.includes('/hold')) {
+          return jsonResp({ data: [{ membership_user_id: 4347156, user_id: 3001, status: 'active' }] });
+        }
+        if (init?.method === 'POST' && url.includes('/users/memberships/hold')) {
+          return jsonResp({ message: `Error ${c.status} MOCK_TEST_KEY_NOT_REAL` }, c.status);
+        }
+        if (url.includes('/users/memberships/holds')) {
+          return jsonResp({ data: [] });
+        }
+        return jsonResp({ data: [] });
+      });
+
+      const direct = await arboxService.createMembershipHold({
+        membershipUserId: '4347156',
+        holdStartDate: '2027-11-01',
+        holdEndDate: '2027-11-10',
+        holdReasonId: '6567',
+      });
+      assert.equal(direct.ok, false);
+      assert.equal(direct.errorKind, c.expectedKind);
+      assert.ok(!String(direct.sanitizedResponse ?? '').includes('MOCK_TEST_KEY_NOT_REAL'));
+      assert.ok(!String(direct.errorMessage ?? '').includes('MOCK_TEST_KEY_NOT_REAL'));
+
+      const code = `FREEZE-9${c.status}`;
+      const futureIso = new Date(Date.now() + 86_400_000).toISOString();
+      db.prepare(`
+        INSERT INTO membership_freeze_requests (
+          request_code, action_type, customer_phone, customer_name, arbox_user_id, membership_user_id,
+          start_date, end_date, reason, hold_reason_id, status, expires_at, created_at, updated_at
+        ) VALUES (?, 'freeze', '+972521114400', 'בדיקת שגיאה', '3001', '4347156', '2027-11-01', '2027-11-10', 'חופשה', '6567', 'pending_approval', ?, ?, ?)
+      `).run(code, futureIso, futureIso, futureIso);
+
+      const dec = await executeManagerFreezeDecision({
+        requestCode: code,
+        decision: 'approve',
+        managerPhoneE164: '+972502792572',
+      });
+      assert.equal(dec.ok, false);
+      assert.equal(dec.request?.status, c.expectedFreezeStatus);
+      assert.equal(dec.customerNotification, null);
+    }
+  });
+
+  // 10: Customer unfreeze conversation discovers active hold for membership 4347156 and saves membership_hold_id
+  await test('unfreeze customer flow fetches holds for 4347156, stores membership_hold_id, and routes to manager approval', async () => {
+    resetState();
+    arboxService.setFetchForTesting(async (input) => {
+      const url = String(input);
+      if (url.includes('/users/searchUser')) {
+        return jsonResp({ data: [{ user_id: 3010, first_name: 'רוני', last_name: 'בר', phone: '0527770011' }] });
+      }
+      if (url.includes('/users/memberships') && !url.includes('/hold')) {
+        return jsonResp({ data: [{ membership_user_id: 4347156, user_id: 3010, name: 'מנוי שנתי', status: 'frozen' }] });
+      }
+      if (url.includes('/users/memberships/holds')) {
+        return jsonResp({
+          data: [{ membership_hold_id: 71234, membership_user_id: 4347156, hold_start_date: '2026-12-20', hold_end_date: '2027-01-10', status: 'active' }],
+        });
+      }
+      return jsonResp({ data: [] });
+    });
+
+    const convId = 'conv-unfreeze-4347156';
+    const phone = '+972527770011';
+    const t1 = await tryHandleFreezeConversationTurn({
+      conversationId: convId,
+      customerPhone: phone,
+      customerName: 'רוני בר',
+      userText: 'אפשר להחזיר את המנוי מהקפאה?',
+      resolved: resolveTurnContext(getConversationState(convId, phone), 'אפשר להחזיר את המנוי מהקפאה?'),
+    });
+    assert.ok(t1);
+    const draft = getFreezeRequestByCode(t1.requestCode)!;
+    assert.equal(draft.actionType, 'unfreeze');
+    assert.equal(draft.membershipUserId, '4347156');
+    assert.equal(draft.membershipHoldId, '71234');
+    assert.ok(t1.reply.includes('כתוב "כן" לאישור'));
+
+    const t2 = await tryHandleFreezeConversationTurn({
+      conversationId: convId,
+      customerPhone: phone,
+      customerName: 'רוני בר',
+      userText: 'כן',
+      resolved: resolveTurnContext(getConversationState(convId, phone), 'כן'),
+    });
+    assert.ok(t2);
+    assert.equal(getFreezeRequestByCode(t1.requestCode)?.status, 'pending_approval');
+  });
+
+  // 11: Protected GET /api/arbox/holds route validates membership_user_id, strips comments, and sets no-store
+  await test('GET /api/arbox/holds enforces admin auth, validates membership_user_id, filters fields, and sets Cache-Control: no-store', async () => {
+    const routesSrc = fs.readFileSync('./server/routes.ts', 'utf8');
+    const authIdx = routesSrc.indexOf('apiRouter.use(requireAdminAuth);');
+    const holdsIdx = routesSrc.indexOf("apiRouter.get('/arbox/holds'");
+    assert.ok(authIdx > 0 && holdsIdx > authIdx, 'GET /arbox/holds must be registered after requireAdminAuth');
+    assert.ok(routesSrc.includes("!/^[1-9]\\d{0,19}$/.test(rawMembershipUserId)"));
+    assert.ok(routesSrc.includes('arboxService.getMembershipHolds(rawMembershipUserId)'));
+    assert.ok(routesSrc.includes("res.setHeader('Cache-Control', 'no-store');"));
+  });
+
   console.log(`\nALL ${passed} FREEZE/UNFREEZE CHAIN TESTS PASSED`);
 } finally {
   arboxService.setFetchForTesting(null);

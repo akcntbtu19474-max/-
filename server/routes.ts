@@ -887,62 +887,75 @@ apiRouter.get('/arbox/capabilities', (_req: Request, res: Response) => {
   res.json({ capabilities: getArboxApiCapabilities() });
 });
 
+function mapSafeArboxError(
+  errorKind: string | undefined,
+  resourceLabel: string,
+  notConfiguredMessage: string
+): { status: number; errorKind: string; message: string } {
+  const kind = errorKind ?? 'server_error';
+  const safeErrorMap: Record<string, { status: number; message: string }> = {
+    endpoint_not_configured: {
+      status: 503,
+      message: notConfiguredMessage,
+    },
+    pending_setup: {
+      status: 503,
+      message: 'החיבור ל־Arbox אינו מוגדר עדיין בשרת.',
+    },
+    auth_error: {
+      status: 502,
+      message: `שגיאת אימות מול Arbox בעת ${resourceLabel}.`,
+    },
+    rate_limit: {
+      status: 429,
+      message: 'חרגנו ממגבלת הבקשות של Arbox. נסה שוב בעוד מספר רגעים.',
+    },
+    not_found: {
+      status: 404,
+      message: `המשאב עבור ${resourceLabel} לא נמצא ב־Arbox.`,
+    },
+    timeout: {
+      status: 504,
+      message: `פג הזמן הקצוב לקבלת תשובה מ־Arbox בעת ${resourceLabel}.`,
+    },
+    network: {
+      status: 502,
+      message: 'שגיאת רשת בעת תקשורת מול Arbox.',
+    },
+    empty_body: {
+      status: 502,
+      message: `התקבלה תשובה ריקה מ־Arbox בעת ${resourceLabel}.`,
+    },
+    invalid_response: {
+      status: 502,
+      message: `התקבלה תשובה לא תקינה מ־Arbox בעת ${resourceLabel}.`,
+    },
+    validation: {
+      status: 400,
+      message: 'פרמטרים לא תקינים בקריאה ל־Arbox.',
+    },
+  };
+  const mapped = safeErrorMap[kind] ?? {
+    status: 502,
+    message: `לא ניתן היה להשלים את ${resourceLabel} מול Arbox כרגע.`,
+  };
+  return { status: mapped.status, errorKind: kind, message: mapped.message };
+}
+
 apiRouter.get('/arbox/hold-reasons', async (_req: Request, res: Response) => {
   setNoStoreHeaders(res);
   res.setHeader('Cache-Control', 'no-store');
   try {
     const result = await arboxService.getHoldReasons();
     if (!result.ok) {
-      const errorKind = result.errorKind ?? 'server_error';
-      const safeErrorMap: Record<string, { status: number; message: string }> = {
-        endpoint_not_configured: {
-          status: 503,
-          message: 'נתיב סיבות ההקפאה (ARBOX_HOLD_REASONS_PATH) לא הוגדר בשרת.',
-        },
-        pending_setup: {
-          status: 503,
-          message: 'החיבור ל־Arbox אינו מוגדר עדיין בשרת.',
-        },
-        auth_error: {
-          status: 502,
-          message: 'שגיאת אימות מול Arbox בעת שליפת סיבות ההקפאה.',
-        },
-        rate_limit: {
-          status: 429,
-          message: 'חרגנו ממגבלת הבקשות של Arbox. נסה שוב בעוד מספר רגעים.',
-        },
-        not_found: {
-          status: 404,
-          message: 'נתיב סיבות ההקפאה לא נמצא ב־Arbox.',
-        },
-        timeout: {
-          status: 504,
-          message: 'פג הזמן הקצוב לקבלת תשובה מ־Arbox בעת שליפת סיבות ההקפאה.',
-        },
-        network: {
-          status: 502,
-          message: 'שגיאת רשת בעת תקשורת מול Arbox.',
-        },
-        empty_body: {
-          status: 502,
-          message: 'התקבלה תשובה ריקה מ־Arbox בעת שליפת סיבות ההקפאה.',
-        },
-        invalid_response: {
-          status: 502,
-          message: 'התקבלה תשובה לא תקינה מ־Arbox בעת שליפת סיבות ההקפאה.',
-        },
-        validation: {
-          status: 400,
-          message: 'פרמטרים לא תקינים בקריאה ל־Arbox.',
-        },
-      };
-      const mapped = safeErrorMap[errorKind] ?? {
-        status: 502,
-        message: 'לא ניתן היה לשלוף את סיבות ההקפאה מ־Arbox כרגע.',
-      };
+      const mapped = mapSafeArboxError(
+        result.errorKind,
+        'שליפת סיבות ההקפאה',
+        'נתיב סיבות ההקפאה (ARBOX_HOLD_REASONS_PATH) לא הוגדר בשרת.'
+      );
       res.status(mapped.status).json({
         ok: false,
-        errorKind,
+        errorKind: mapped.errorKind,
         error: mapped.message,
       });
       return;
@@ -962,6 +975,62 @@ apiRouter.get('/arbox/hold-reasons', async (_req: Request, res: Response) => {
       ok: false,
       errorKind: 'server_error',
       error: 'אירעה שגיאת שרת בעת שליפת סיבות ההקפאה מ־Arbox.',
+    });
+  }
+});
+
+apiRouter.get('/arbox/holds', async (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  res.setHeader('Cache-Control', 'no-store');
+
+  const rawMembershipUserId =
+    typeof req.query.membership_user_id === 'string'
+      ? req.query.membership_user_id.trim()
+      : '';
+  if (!/^[1-9]\d{0,19}$/.test(rawMembershipUserId)) {
+    res.status(400).json({
+      ok: false,
+      errorKind: 'validation',
+      error: 'יש לספק מזהה מנוי תקין (membership_user_id מספרי וחיובי).',
+    });
+    return;
+  }
+
+  try {
+    const result = await arboxService.getMembershipHolds(rawMembershipUserId);
+    if (!result.ok) {
+      const mapped = mapSafeArboxError(
+        result.errorKind,
+        'שליפת ההקפאות',
+        'נתיב שליפת ההקפאות (ARBOX_HOLDS_LIST_PATH) לא הוגדר בשרת.'
+      );
+      res.status(mapped.status).json({
+        ok: false,
+        errorKind: mapped.errorKind,
+        error: mapped.message,
+      });
+      return;
+    }
+
+    const holds = (result.data ?? []).map((h) => ({
+      membershipHoldId: h.membershipHoldId,
+      membershipUserId: h.membershipUserId,
+      holdStartDate: h.holdStartDate,
+      holdEndDate: h.holdEndDate,
+      holdReasonId: h.holdReasonId,
+      status: h.status,
+    }));
+    res.json({
+      ok: true,
+      membershipUserId: rawMembershipUserId,
+      count: holds.length,
+      holds,
+    });
+  } catch {
+    res.status(500).json({
+      ok: false,
+      errorKind: 'server_error',
+      error: 'אירעה שגיאת שרת בעת שליפת ההקפאות מ־Arbox.',
     });
   }
 });
