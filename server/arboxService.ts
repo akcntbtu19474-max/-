@@ -711,7 +711,8 @@ function buildValidatedUrl(baseUrl: string, apiPath: string, query?: Record<stri
 function buildValidatedRootUrl(
   baseUrl: string,
   apiPath: string,
-  query?: Record<string, string | number | null | undefined>
+  query?: Record<string, string | number | null | undefined>,
+  options?: { defaultToBaseVersion?: boolean }
 ): string {
   const rootUrl = normalizeArboxApiRootUrl(baseUrl);
   const safeRoot = new URL(rootUrl);
@@ -721,8 +722,17 @@ function buildValidatedRootUrl(
       'server_error'
     );
   }
-  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  let normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
   const cleanRootPath = safeRoot.pathname.replace(/\/+$/, '');
+  if (cleanRootPath.endsWith('/api/public') && normalizedPath.startsWith('/api/public/')) {
+    normalizedPath = normalizedPath.slice('/api/public'.length);
+  }
+  if (options?.defaultToBaseVersion && !/^\/v\d+(?:\/|$)/i.test(normalizedPath)) {
+    const versionedBase = normalizeArboxBaseUrl(baseUrl);
+    const versionMatch = new URL(versionedBase).pathname.replace(/\/+$/, '').match(/(\/v\d+)$/i);
+    const versionPrefix = versionMatch ? versionMatch[1] : '/v3';
+    normalizedPath = `${versionPrefix}${normalizedPath}`;
+  }
   const full = new URL(`${safeRoot.origin}${cleanRootPath}${normalizedPath}`);
   if (full.hostname !== ARBOX_ALLOWED_HOST) {
     throw new ArboxApiError('ניסיון גישה לכתובת שאינה מורשית נחסם.', 'server_error');
@@ -2314,6 +2324,7 @@ export class ArboxService {
     body?: Record<string, unknown>;
     operation: string;
     timeoutMs?: number;
+    defaultToBaseVersion?: boolean;
   }): Promise<{
     ok: boolean;
     httpStatus: number | null;
@@ -2347,7 +2358,9 @@ export class ArboxService {
 
     let url: string;
     try {
-      url = buildValidatedRootUrl(creds.baseUrl, params.apiPath, params.query);
+      url = buildValidatedRootUrl(creds.baseUrl, params.apiPath, params.query, {
+        defaultToBaseVersion: params.defaultToBaseVersion,
+      });
     } catch (err) {
       return {
         ok: false,
@@ -2358,6 +2371,7 @@ export class ArboxService {
         sanitizedResponse: null,
       };
     }
+    const loggedPath = new URL(url).pathname;
 
     const isWrite = params.method !== 'GET';
     const maxAttempts = isWrite ? 1 : 2;
@@ -2425,7 +2439,9 @@ export class ArboxService {
           };
         }
 
+        const safeBodyPreview = sanitizedResponse ? ` body=${sanitizedResponse.slice(0, 300)}` : '';
         if (res.status === 400 || res.status === 422) {
+          this.logLine('error', params.operation, `HTTP ${res.status} path=${loggedPath}${safeBodyPreview}`);
           return {
             ok: false,
             httpStatus: res.status,
@@ -2436,7 +2452,7 @@ export class ArboxService {
           };
         }
         if (res.status === 401 || res.status === 403) {
-          this.logLine('error', params.operation, `HTTP ${res.status} auth error`);
+          this.logLine('error', params.operation, `HTTP ${res.status} auth error path=${loggedPath}`);
           return {
             ok: false,
             httpStatus: res.status,
@@ -2447,6 +2463,7 @@ export class ArboxService {
           };
         }
         if (res.status === 404) {
+          this.logLine('error', params.operation, `HTTP 404 path=${loggedPath}${safeBodyPreview}`);
           return {
             ok: false,
             httpStatus: 404,
@@ -2461,6 +2478,7 @@ export class ArboxService {
             await new Promise((r) => setTimeout(r, 600));
             continue;
           }
+          this.logLine('error', params.operation, `HTTP 429 path=${loggedPath}`);
           return {
             ok: false,
             httpStatus: 429,
@@ -2475,6 +2493,7 @@ export class ArboxService {
             await new Promise((r) => setTimeout(r, 400));
             continue;
           }
+          this.logLine('error', params.operation, `HTTP ${res.status} path=${loggedPath}${safeBodyPreview}`);
           return {
             ok: false,
             httpStatus: res.status,
@@ -2485,6 +2504,7 @@ export class ArboxService {
           };
         }
 
+        this.logLine('error', params.operation, `HTTP ${res.status} path=${loggedPath}${safeBodyPreview}`);
         return {
           ok: false,
           httpStatus: res.status,
@@ -2803,7 +2823,7 @@ export class ArboxService {
 
   /** Operation 7: Fetch hold reasons (strictly separate from cancel reasons; fails closed if unconfigured) */
   async getHoldReasons(
-    locationId?: string | null
+    _locationId?: string | null
   ): Promise<ArboxMembershipOperationResult<ArboxHoldReasonRecord[]>> {
     const ep = getArboxMembershipEndpointsConfig();
     if (!ep.holdReasonsPath) {
@@ -2814,19 +2834,11 @@ export class ArboxService {
       };
     }
 
-    const creds = this.resolveCredentials();
-    const effectiveLocation = locationId?.trim() || creds.locationId || undefined;
-
     const res = await this.requestApiPathJson({
       method: 'GET',
       apiPath: ep.holdReasonsPath,
-      query: {
-        active: 1,
-        location_id: effectiveLocation,
-        limit: 50,
-        page: 1,
-      },
       operation: 'get_hold_reasons',
+      defaultToBaseVersion: true,
     });
 
     if (!res.ok) {
