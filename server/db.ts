@@ -1059,6 +1059,9 @@ interface StoredConvContextJson {
   trialLinkSentAt?: string | null;
   lastBotReplies?: string[];
   answeredTopics?: string[];
+  optOutRequested?: boolean;
+  optOutAt?: string | null;
+  memoryFacts?: ConversationStateRecord['memoryFacts'];
 }
 
 export function getConversationState(
@@ -1168,6 +1171,9 @@ export function getConversationState(
     answeredTopics: Array.isArray(ctx.answeredTopics)
       ? ctx.answeredTopics.filter((t): t is string => typeof t === 'string').slice(-20)
       : [],
+    optOutRequested: Boolean(ctx.optOutRequested),
+    optOutAt: typeof ctx.optOutAt === 'string' ? ctx.optOutAt : null,
+    memoryFacts: Array.isArray(ctx.memoryFacts) ? ctx.memoryFacts.slice(-20) : [],
   };
 }
 
@@ -1193,6 +1199,9 @@ export function saveConversationState(state: ConversationStateRecord): void {
     trialLinkSentAt: state.trialLinkSentAt ?? null,
     lastBotReplies: (state.lastBotReplies ?? []).slice(-5),
     answeredTopics: (state.answeredTopics ?? []).slice(-20),
+    optOutRequested: Boolean(state.optOutRequested),
+    optOutAt: state.optOutAt ?? null,
+    memoryFacts: (state.memoryFacts ?? []).slice(-20),
   };
   stmtSaveConvState.run(
     state.conversationId,

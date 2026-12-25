@@ -7,6 +7,7 @@ import {
   CalendarDays,
   CheckSquare,
   FileText,
+  HeartHandshake,
   LayoutDashboard,
   Lightbulb,
   Link2,
@@ -25,6 +26,7 @@ export type NavSection =
   | 'dashboard'
   | 'conversations'
   | 'customers'
+  | 'lifecycle'
   | 'leads'
   | 'alerts'
   | 'schedule'
@@ -73,6 +75,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'conversations', label: 'שיחות WhatsApp', icon: MessageSquare },
       { id: 'customers', label: 'לקוחות', icon: Users },
+      { id: 'lifecycle', label: 'מרכז מחזור לקוח', icon: HeartHandshake },
       { id: 'leads', label: 'לידים ומכירות', icon: UserPlus },
       { id: 'templates', label: 'תבניות הודעות', icon: FileText },
     ],

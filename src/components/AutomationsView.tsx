@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Eye,
   Play,
   RefreshCw,
   ShieldCheck,
@@ -77,6 +78,22 @@ export function AutomationsView() {
       setFeedback({ type: 'success', text: `ערכי הסף עבור "${res.rule.title}" נשמרו.` });
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'שגיאה בשמירת ערכי סף.' });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handlePreview(rule: AutomationRuleRecord) {
+    setBusyKey(rule.ruleKey);
+    setFeedback(null);
+    try {
+      const res = await api.previewAutomation(rule.ruleKey);
+      setFeedback({
+        type: 'info',
+        text: `תצוגה מקדימה (ללא שמירה וללא שליחה): ${res.summary} · התאמות: ${res.matchedCount} · פעולה צפויה: ${res.wouldPerformAction}`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'שגיאה בטעינת תצוגה מקדימה.' });
     } finally {
       setBusyKey(null);
     }
@@ -231,8 +248,17 @@ export function AutomationsView() {
                     <button
                       type="button"
                       disabled={isBusy}
+                      onClick={() => void handlePreview(rule)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-200 bg-teal-500/10 hover:bg-teal-500/20 border border-teal-400/25 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>תצוגה מקדימה</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
                       onClick={() => void handleRun(rule, true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-white/[0.08] rounded-lg transition-colors disabled:opacity-50"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-white/[0.08] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
                     >
                       <TestTube2 className="w-3.5 h-3.5" />
                       <span>הרץ בדיקה</span>

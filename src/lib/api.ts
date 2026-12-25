@@ -38,6 +38,17 @@ import type {
   TrialStatus,
   AdminCommandLogRecord,
   AiInsightsReport,
+  ClassActionPreviewResult,
+  CustomerLifecycle360Profile,
+  LifecycleAnalyticsReport,
+  LifecycleCenterSnapshot,
+  LifecycleProactiveTemplate,
+  OnboardingJourneyStep,
+  RenewalCandidateRecord,
+  ServiceTicketCategory,
+  ServiceTicketRecord,
+  ServiceTicketStatus,
+  ServiceTicketUrgency,
   ArboxHoldListItem,
   AutomationLogRecord,
   AutomationRuleRecord,
@@ -863,6 +874,35 @@ export const api = {
     return requestJson<DatabaseHealthDiagnostics>('/api/monitoring/db-health');
   },
 
+  previewAutomation(
+    ruleKey: string
+  ): Promise<import('../../shared/types.ts').AutomationPreviewResult> {
+    return requestJson(`/api/automations/${encodeURIComponent(ruleKey)}/preview`);
+  },
+
+  getIntelligenceLeads(): Promise<{
+    leads: import('../../shared/types.ts').LeadIntelligenceCard[];
+  }> {
+    return requestJson('/api/intelligence/leads');
+  },
+
+  getFollowUpSuggestions(): Promise<{
+    suggestions: import('../../shared/types.ts').FollowUpSuggestion[];
+    withinAllowedHours: boolean;
+  }> {
+    return requestJson('/api/intelligence/follow-ups');
+  },
+
+  getQualityReport(limit = 20): Promise<import('../../shared/types.ts').QualitySummaryReport> {
+    return requestJson(`/api/intelligence/quality?limit=${encodeURIComponent(String(limit))}`);
+  },
+
+  getConversationQualityScore(
+    conversationId: string
+  ): Promise<import('../../shared/types.ts').ConversationQualityBreakdown> {
+    return requestJson(`/api/intelligence/conversations/${encodeURIComponent(conversationId)}/score`);
+  },
+
   async exportData(
     type:
       | 'leads'
@@ -904,6 +944,129 @@ export const api = {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  },
+
+  // --- Customer Lifecycle Intelligence ---
+  getLifecycleSnapshot(): Promise<LifecycleCenterSnapshot> {
+    return requestJson<LifecycleCenterSnapshot>('/api/lifecycle');
+  },
+
+  getLifecycleProfile(phone: string): Promise<{
+    profile: CustomerLifecycle360Profile;
+    onboardingDrafts: OnboardingJourneyStep[];
+  }> {
+    return requestJson(`/api/lifecycle/profiles/${encodeURIComponent(phone)}`);
+  },
+
+  correctLifecycleProfile(
+    phone: string,
+    payload: { verifiedName?: string; communicationPrefs?: string[] }
+  ): Promise<{ ok: boolean; normalizedPhone: string }> {
+    return requestJson(`/api/lifecycle/profiles/${encodeURIComponent(phone)}/correct`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteLifecycleProfileCache(phone: string): Promise<{ deleted: boolean; normalizedPhone: string }> {
+    return requestJson(`/api/lifecycle/profiles/${encodeURIComponent(phone)}/cache`, {
+      method: 'DELETE',
+    });
+  },
+
+  listServiceTickets(params?: {
+    status?: ServiceTicketStatus | 'all' | 'open';
+    phone?: string;
+    limit?: number;
+  }): Promise<{ tickets: ServiceTicketRecord[] }> {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.phone?.trim()) qs.set('phone', params.phone.trim());
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/lifecycle/tickets${query}`);
+  },
+
+  createServiceTicket(payload: {
+    customerPhone: string;
+    customerName?: string | null;
+    category: ServiceTicketCategory;
+    subject: string;
+    description?: string;
+    urgency?: ServiceTicketUrgency;
+    assignee?: string;
+    notifyManagers?: boolean;
+  }): Promise<{ ticket: ServiceTicketRecord; duplicate: boolean }> {
+    return requestJson('/api/lifecycle/tickets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateServiceTicket(
+    id: number,
+    payload: Partial<{
+      status: ServiceTicketStatus;
+      urgency: ServiceTicketUrgency;
+      assignee: string;
+      note: string;
+    }>
+  ): Promise<{ ticket: ServiceTicketRecord }> {
+    return requestJson(`/api/lifecycle/tickets/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getLifecycleRenewals(): Promise<{ renewals: RenewalCandidateRecord[] }> {
+    return requestJson('/api/lifecycle/renewals');
+  },
+
+  getLifecycleAnalytics(): Promise<LifecycleAnalyticsReport> {
+    return requestJson('/api/lifecycle/analytics');
+  },
+
+  updateLifecycleTemplate(
+    key: string,
+    payload: Partial<{
+      enabled: boolean;
+      previewOnly: boolean;
+      cooldownDays: number;
+      defaultDraft: string;
+    }>
+  ): Promise<{ template: LifecycleProactiveTemplate }> {
+    return requestJson(`/api/lifecycle/templates/${encodeURIComponent(key)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  addStudioHoliday(dateYmd: string, label: string): Promise<{ dateYmd: string; label: string }> {
+    return requestJson('/api/lifecycle/holidays', {
+      method: 'POST',
+      body: JSON.stringify({ dateYmd, label }),
+    });
+  },
+
+  removeStudioHoliday(dateYmd: string): Promise<{ deleted: boolean; dateYmd: string }> {
+    return requestJson(`/api/lifecycle/holidays/${encodeURIComponent(dateYmd)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  previewClassAction(payload: {
+    action: 'register' | 'cancel' | 'waitlist';
+    verifiedPhone: string;
+    sessionTitleOrId?: string;
+  }): Promise<ClassActionPreviewResult> {
+    return requestJson('/api/lifecycle/class-preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  checkLifecycleSendTime(): Promise<{ allowed: boolean; reason: string | null }> {
+    return requestJson('/api/lifecycle/send-time-check');
   },
 };
 

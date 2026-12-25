@@ -10,7 +10,11 @@ import {
   TrendingUp,
   UserPlus,
 } from 'lucide-react';
-import type { AiInsightsReport } from '../../shared/types.ts';
+import type {
+  AiInsightsReport,
+  FollowUpSuggestion,
+  QualitySummaryReport,
+} from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { formatDateTime } from '../lib/formatters.ts';
 import { HourlyActivityChart } from './Charts.tsx';
@@ -45,6 +49,11 @@ export function AiInsightsView({
 }: AiInsightsViewProps) {
   const [days, setDays] = useState<7 | 30 | 90>(30);
   const [report, setReport] = useState<AiInsightsReport | null>(null);
+  const [quality, setQuality] = useState<QualitySummaryReport | null>(null);
+  const [followUps, setFollowUps] = useState<{
+    suggestions: FollowUpSuggestion[];
+    withinAllowedHours: boolean;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,8 +61,14 @@ export function AiInsightsView({
     setLoading(true);
     setError(null);
     try {
-      const data = await api.getInsights(rangeDays);
+      const [data, qualityData, fuData] = await Promise.all([
+        api.getInsights(rangeDays),
+        api.getQualityReport(20).catch(() => null),
+        api.getFollowUpSuggestions().catch(() => null),
+      ]);
       setReport(data);
+      setQuality(qualityData);
+      setFollowUps(fuData);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת דוח התובנות.');
     } finally {
@@ -151,6 +166,101 @@ export function AiInsightsView({
                 tone={report.totals.errorsCount > 0 ? 'red' : 'emerald'}
                 onClick={onOpenMonitoringLogs}
               />
+            </section>
+
+            {/* Bot Quality & Opt-Out-Safe Follow-Up Queue Summary */}
+            <section className="nl-card p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm sm:text-base font-bold text-slate-100">
+                    איכות שיחות ומעקב לידים
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {quality?.disclaimer ??
+                      'הציון מעריך אך ורק את איכות המענה של הבוט ותהליך השירות — ואינו ציון של הלקוח.'}
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                  {quality ? `מדגם: ${quality.sampleSize} שיחות` : 'טוען נתונים'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <div className="bg-white/[0.03] border border-white/[0.08] rounded-xl p-3.5 space-y-1">
+                  <p className="text-slate-400">ציון איכות מענה ממוצע</p>
+                  <p className="font-mono text-xl font-bold text-slate-100 tabular-nums">
+                    {quality && quality.averageScore !== null
+                      ? `${quality.averageScore} / 100`
+                      : 'לא זמין'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {quality && quality.sampleSize > 0
+                      ? 'מחושב מ-10 מדדים אמיתיים מתוך השיחות'
+                      : 'טרם הצטברו שיחות מדורגות במסד הנתונים'}
+                  </p>
+                </div>
+
+                <div className="bg-white/[0.03] border border-white/[0.08] rounded-xl p-3.5 space-y-1">
+                  <p className="text-slate-400">טיוטות מעקב לידים (לקריאה בלבד)</p>
+                  <p className="font-mono text-xl font-bold text-slate-100 tabular-nums">
+                    {followUps
+                      ? `${followUps.suggestions.filter((s) => s.eligible).length} זמינות · ${followUps.suggestions.filter((s) => !s.eligible).length} חסומות`
+                      : 'לא זמין'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {followUps
+                      ? followUps.withinAllowedHours
+                        ? 'כעת בתוך שעות פעילות מותרות (א׳–ו׳ 09:00–20:00) · ללא שליחה אוטומטית'
+                        : 'מחוץ לשעות השליחה המותרות בישראל · אין שליחה אוטומטית'
+                      : 'מכבד Opt-out, השתלטות ידנית וזמני השהיה'}
+                  </p>
+                </div>
+
+                <div className="bg-white/[0.03] border border-white/[0.08] rounded-xl p-3.5 space-y-1">
+                  <p className="text-slate-400">אירועי איכות שזוהו</p>
+                  <p className="font-mono text-xl font-bold text-slate-100 tabular-nums">
+                    {quality ? quality.issues.length : 'לא זמין'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    שיחות לא נענות, חזרות, גיבויים, תשובות ארוכות ותלונות
+                  </p>
+                </div>
+              </div>
+
+              {quality && quality.issues.length > 0 && (
+                <div className="border-t border-white/[0.06] pt-3 space-y-2">
+                  <p className="text-[11px] font-semibold text-slate-300">נושאים מובילים לבדיקה</p>
+                  <ul className="divide-y divide-white/[0.06] text-xs">
+                    {quality.issues.slice(0, 4).map((iss) => (
+                      <li key={iss.id} className="py-2 flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <span
+                            className={`font-semibold ${
+                              iss.severity === 'high'
+                                ? 'text-rose-300'
+                                : iss.severity === 'medium'
+                                  ? 'text-amber-300'
+                                  : 'text-sky-300'
+                            }`}
+                          >
+                            {iss.title}
+                          </span>
+                          <p className="text-[11px] text-slate-400 mt-0.5">{iss.detail}</p>
+                        </div>
+                        {iss.conversationId && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenConversation(iss.conversationId!)}
+                            className="text-[11px] font-semibold text-sky-300 hover:text-sky-200 whitespace-nowrap shrink-0"
+                          >
+                            פתח שיחה
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </section>
 
             {/* Trends (Positive / Negative) */}

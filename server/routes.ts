@@ -90,8 +90,34 @@ import {
 import { eventBus } from './eventBus.ts';
 import { formatInternationalPhoneE164, parsePhoneListE164 } from './phone.ts';
 import { whatsappManager } from './whatsappService.ts';
+import {
+  getQualitySummaryReport,
+  getSmartFollowUpQueue,
+  isWithinIsraelFollowUpHours,
+  listEnrichedLeads,
+  scoreConversationQuality,
+} from './customerIntelligence.ts';
+import {
+  addStudioHoliday,
+  applyCustomerDataCorrection,
+  buildSingleCustomerLifecycleProfile,
+  createServiceTicket,
+  deleteCustomerLifecycleCache,
+  getLifecycleAnalyticsReport,
+  getLifecycleCenterSnapshot,
+  getOnboardingJourneyDrafts,
+  isAllowedProactiveSendTime,
+  listLifecycleTemplates,
+  listRenewalCandidates,
+  listServiceTickets,
+  previewClassAction,
+  removeStudioHoliday,
+  updateLifecycleTemplate,
+  updateServiceTicket,
+} from './customerLifecycle.ts';
 import type {
   ActivityCategory,
+  AutomationPreviewResult,
   DashboardExtendedStats,
   DashboardSummary,
   GlobalSearchResult,
@@ -99,6 +125,9 @@ import type {
   LeadStatus,
   ManagerAlertQueueStatus,
   ManagerAlertType,
+  ServiceTicketCategory,
+  ServiceTicketStatus,
+  ServiceTicketUrgency,
 } from '../shared/types.ts';
 
 export const apiRouter = Router();
@@ -1405,6 +1434,38 @@ apiRouter.patch('/automations/:key', (req: Request, res: Response) => {
   res.json({ rule: updated });
 });
 
+apiRouter.get('/automations/:key/preview', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const key = String(req.params.key || '').trim();
+  const result = runAutomationRule(key, {
+    enqueueAlerts: false,
+    allowDisabled: true,
+  });
+  if (!result) {
+    res.status(404).json({ error: 'חוק האוטומציה לא נמצא.' });
+    return;
+  }
+  const severity: AutomationPreviewResult['severity'] =
+    result.rule.ruleKey === 'recurring_system_faults' && result.matchedCount > 0
+      ? 'critical'
+      : result.matchedCount > 0 && result.rule.ruleKey !== 'returning_customer_alert' && result.rule.ruleKey !== 'daily_studio_summary'
+        ? 'warning'
+        : 'info';
+  const payload: AutomationPreviewResult = {
+    rule: result.rule,
+    matchedCount: result.matchedCount,
+    severity,
+    summary: result.summary,
+    wouldEnqueueAlert: result.matchedCount > 0 && result.rule.enabled,
+    previewOnly: true,
+    wouldPerformAction:
+      result.matchedCount > 0
+        ? result.rule.actionLabel
+        : 'לא תישלח התראה — אין התאמות מעבר לסף.',
+  };
+  res.json(payload);
+});
+
 apiRouter.post('/automations/:key/run', utilityRateLimit, (req: Request, res: Response) => {
   setNoStoreHeaders(res);
   const key = String(req.params.key || '').trim();
@@ -1418,6 +1479,358 @@ apiRouter.post('/automations/:key/run', utilityRateLimit, (req: Request, res: Re
     return;
   }
   res.json(result);
+});
+
+apiRouter.get('/intelligence/leads', utilityRateLimit, (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  try {
+    res.json({ leads: listEnrichedLeads() });
+  } catch {
+    res.status(500).json({ error: 'שגיאה בטעינת ניתוח הלידים.' });
+  }
+});
+
+apiRouter.get('/intelligence/follow-ups', utilityRateLimit, (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  try {
+    const withinAllowedHours = isWithinIsraelFollowUpHours();
+    res.json({
+      suggestions: getSmartFollowUpQueue(),
+      withinAllowedHours,
+    });
+  } catch {
+    res.status(500).json({ error: 'שגיאה בטעינת תור הצעות המעקב.' });
+  }
+});
+
+apiRouter.get('/intelligence/quality', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const limit = Number(req.query.limit) || 20;
+  try {
+    res.json(getQualitySummaryReport(limit));
+  } catch {
+    res.status(500).json({ error: 'שגיאה בהפקת דוח איכות השיחות.' });
+  }
+});
+
+apiRouter.get(
+  '/intelligence/conversations/:id/score',
+  utilityRateLimit,
+  (req: Request, res: Response) => {
+    setNoStoreHeaders(res);
+    const id = safeDecodeId(String(req.params.id || ''));
+    if (!id) {
+      res.status(400).json({ error: 'מזהה שיחה אינו תקין.' });
+      return;
+    }
+    try {
+      const score = scoreConversationQuality(id);
+      if (!score) {
+        res.status(404).json({ error: 'השיחה לא נמצאה.' });
+        return;
+      }
+      res.json(score);
+    } catch {
+      res.status(500).json({ error: 'שגיאה בדירוג איכות השיחה.' });
+    }
+  }
+);
+
+const ALLOWED_TICKET_STATUSES = new Set<string>([
+  'new',
+  'in_progress',
+  'waiting_customer',
+  'waiting_manager',
+  'resolved',
+  'closed',
+]);
+
+const ALLOWED_TICKET_URGENCY = new Set<string>(['low', 'medium', 'high', 'critical']);
+
+const ALLOWED_TICKET_CATEGORIES = new Set<string>([
+  'complaint',
+  'service_issue',
+  'payment_issue',
+  'system_issue',
+  'registration_issue',
+  'coach_or_class_feedback',
+  'compensation_request',
+  'cancellation_request',
+  'freeze_request',
+  'manager_request',
+  'privacy_request',
+  'general',
+]);
+
+apiRouter.get('/lifecycle', utilityRateLimit, (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  try {
+    res.json(getLifecycleCenterSnapshot());
+  } catch {
+    res.status(500).json({ error: 'שגיאה בטעינת מרכז מחזור הלקוח.' });
+  }
+});
+
+apiRouter.get('/lifecycle/profiles/:phone', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const phone = safeDecodeId(String(req.params.phone || ''));
+  if (!phone || phone.length < 7) {
+    res.status(400).json({ error: 'מספר טלפון אינו תקין.' });
+    return;
+  }
+  try {
+    const profile = buildSingleCustomerLifecycleProfile(phone);
+    if (!profile) {
+      res.status(404).json({ error: 'הפרופיל לא נמצא.' });
+      return;
+    }
+    res.json({
+      profile,
+      onboardingDrafts: getOnboardingJourneyDrafts(profile.verifiedName.value),
+    });
+  } catch {
+    res.status(500).json({ error: 'שגיאה בטעינת פרופיל 360.' });
+  }
+});
+
+apiRouter.patch('/lifecycle/profiles/:phone/correct', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const phone = safeDecodeId(String(req.params.phone || ''));
+  if (!phone || phone.length < 7) {
+    res.status(400).json({ error: 'מספר טלפון אינו תקין.' });
+    return;
+  }
+  const verifiedName =
+    typeof req.body?.verifiedName === 'string' ? asBoundedString(req.body.verifiedName, 80) : undefined;
+  const communicationPrefs = Array.isArray(req.body?.communicationPrefs)
+    ? req.body.communicationPrefs
+        .filter((x: unknown): x is string => typeof x === 'string')
+        .map((x: string) => x.trim().slice(0, 60))
+        .filter(Boolean)
+        .slice(0, 10)
+    : undefined;
+  try {
+    const result = applyCustomerDataCorrection({
+      phone,
+      verifiedName,
+      communicationPrefs,
+    });
+    res.json(result);
+  } catch {
+    res.status(500).json({ error: 'שגיאה בעדכון פרטי הלקוח.' });
+  }
+});
+
+apiRouter.delete('/lifecycle/profiles/:phone/cache', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const phone = safeDecodeId(String(req.params.phone || ''));
+  if (!phone || phone.length < 7) {
+    res.status(400).json({ error: 'מספר טלפון אינו תקין.' });
+    return;
+  }
+  try {
+    res.json(deleteCustomerLifecycleCache(phone));
+  } catch {
+    res.status(500).json({ error: 'שגיאה במחיקת מטמון הפרופיל.' });
+  }
+});
+
+apiRouter.get('/lifecycle/tickets', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : 'all';
+  const status =
+    rawStatus === 'all' || rawStatus === 'open' || ALLOWED_TICKET_STATUSES.has(rawStatus)
+      ? (rawStatus as ServiceTicketStatus | 'all' | 'open')
+      : 'all';
+  const phone = typeof req.query.phone === 'string' ? req.query.phone.trim() : undefined;
+  const limit = Number(req.query.limit) || 100;
+  try {
+    res.json({ tickets: listServiceTickets({ status, phone, limit, includeEvents: true }) });
+  } catch {
+    res.status(500).json({ error: 'שגיאה בטעינת פניות השירות.' });
+  }
+});
+
+apiRouter.post('/lifecycle/tickets', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const customerPhone = asBoundedString(req.body?.customerPhone, 32);
+  const subject = asBoundedString(req.body?.subject, 140);
+  const rawCategory = asBoundedString(req.body?.category, 40) || 'general';
+  if (!customerPhone || customerPhone.length < 7 || !subject) {
+    res.status(400).json({ error: 'חובה להזין טלפון תקין ונושא פנייה.' });
+    return;
+  }
+  const category = ALLOWED_TICKET_CATEGORIES.has(rawCategory)
+    ? (rawCategory as ServiceTicketCategory)
+    : 'general';
+  const rawUrgency = asBoundedString(req.body?.urgency, 20);
+  const urgency = ALLOWED_TICKET_URGENCY.has(rawUrgency)
+    ? (rawUrgency as ServiceTicketUrgency)
+    : undefined;
+  try {
+    const result = createServiceTicket({
+      customerPhone,
+      customerName: typeof req.body?.customerName === 'string' ? asBoundedString(req.body.customerName, 80) : null,
+      conversationId: typeof req.body?.conversationId === 'string' ? asBoundedString(req.body.conversationId, 80) : null,
+      category,
+      subject,
+      description: typeof req.body?.description === 'string' ? asBoundedString(req.body.description, 1500) : '',
+      urgency,
+      assignee: typeof req.body?.assignee === 'string' ? asBoundedString(req.body.assignee, 80) : '',
+      dedupKey: typeof req.body?.dedupKey === 'string' ? asBoundedString(req.body.dedupKey, 120) : null,
+      linkTask: req.body?.linkTask !== false,
+      notifyManagers: Boolean(req.body?.notifyManagers),
+      actor: 'admin',
+    });
+    res.status(result.duplicate ? 200 : 201).json(result);
+  } catch {
+    res.status(500).json({ error: 'שגיאה ביצירת פניית השירות.' });
+  }
+});
+
+apiRouter.patch('/lifecycle/tickets/:id', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'מזהה פנייה אינו תקין.' });
+    return;
+  }
+  const patch: Parameters<typeof updateServiceTicket>[1] = { actor: 'admin' };
+  if (typeof req.body?.status === 'string') {
+    if (!ALLOWED_TICKET_STATUSES.has(req.body.status)) {
+      res.status(400).json({ error: 'סטטוס פנייה אינו תקין.' });
+      return;
+    }
+    patch.status = req.body.status as ServiceTicketStatus;
+  }
+  if (typeof req.body?.urgency === 'string') {
+    if (!ALLOWED_TICKET_URGENCY.has(req.body.urgency)) {
+      res.status(400).json({ error: 'רמת דחיפות אינה תקינה.' });
+      return;
+    }
+    patch.urgency = req.body.urgency as ServiceTicketUrgency;
+  }
+  if (typeof req.body?.assignee === 'string') {
+    patch.assignee = asBoundedString(req.body.assignee, 80);
+  }
+  if (typeof req.body?.note === 'string') {
+    patch.note = asBoundedString(req.body.note, 500);
+  }
+  try {
+    const updated = updateServiceTicket(id, patch);
+    if (!updated) {
+      res.status(404).json({ error: 'פניית השירות לא נמצאה.' });
+      return;
+    }
+    res.json({ ticket: updated });
+  } catch {
+    res.status(500).json({ error: 'שגיאה בעדכון פניית השירות.' });
+  }
+});
+
+apiRouter.get('/lifecycle/renewals', utilityRateLimit, (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  try {
+    res.json({ renewals: listRenewalCandidates() });
+  } catch {
+    res.status(500).json({ error: 'שגיאה בטעינת תור החידושים.' });
+  }
+});
+
+apiRouter.get('/lifecycle/analytics', utilityRateLimit, (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  try {
+    res.json(getLifecycleAnalyticsReport());
+  } catch {
+    res.status(500).json({ error: 'שגיאה בטעינת אנליטיקת מחזור הלקוח.' });
+  }
+});
+
+apiRouter.get('/lifecycle/templates', utilityRateLimit, (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  try {
+    res.json({ templates: listLifecycleTemplates() });
+  } catch {
+    res.status(500).json({ error: 'שגיאה בטעינת תבניות התקשורת.' });
+  }
+});
+
+apiRouter.patch('/lifecycle/templates/:key', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const key = safeDecodeId(String(req.params.key || ''));
+  if (!key) {
+    res.status(400).json({ error: 'מפתח תבנית אינו תקין.' });
+    return;
+  }
+  const patch: Parameters<typeof updateLifecycleTemplate>[1] = {};
+  if (typeof req.body?.enabled === 'boolean') patch.enabled = req.body.enabled;
+  if (typeof req.body?.previewOnly === 'boolean') patch.previewOnly = req.body.previewOnly;
+  if (typeof req.body?.cooldownDays === 'number') patch.cooldownDays = req.body.cooldownDays;
+  if (typeof req.body?.defaultDraft === 'string') {
+    patch.defaultDraft = asBoundedString(req.body.defaultDraft, 600);
+  }
+  try {
+    const updated = updateLifecycleTemplate(key, patch);
+    if (!updated) {
+      res.status(404).json({ error: 'התבנית לא נמצאה.' });
+      return;
+    }
+    res.json({ template: updated });
+  } catch {
+    res.status(500).json({ error: 'שגיאה בעדכון התבנית.' });
+  }
+});
+
+apiRouter.post('/lifecycle/holidays', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const dateYmd = asBoundedString(req.body?.dateYmd, 16);
+  const label = asBoundedString(req.body?.label, 80) || 'חג / סגירת סטודיו';
+  const saved = addStudioHoliday(dateYmd, label);
+  if (!saved) {
+    res.status(400).json({ error: 'פורמט תאריך לא תקין (נדרש YYYY-MM-DD).' });
+    return;
+  }
+  res.status(201).json(saved);
+});
+
+apiRouter.delete('/lifecycle/holidays/:date', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const dateYmd = safeDecodeId(String(req.params.date || ''));
+  if (!dateYmd || !/^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) {
+    res.status(400).json({ error: 'פורמט תאריך לא תקין.' });
+    return;
+  }
+  res.json({ deleted: removeStudioHoliday(dateYmd), dateYmd });
+});
+
+apiRouter.post('/lifecycle/class-preview', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const action = asBoundedString(req.body?.action, 20);
+  const verifiedPhone = asBoundedString(req.body?.verifiedPhone, 32);
+  if (!['register', 'cancel', 'waitlist'].includes(action) || verifiedPhone.length < 7) {
+    res.status(400).json({ error: 'נתוני תצוגה מקדימה לא תקינים.' });
+    return;
+  }
+  const sessionTitleOrId =
+    typeof req.body?.sessionTitleOrId === 'string'
+      ? asBoundedString(req.body.sessionTitleOrId, 80)
+      : undefined;
+  try {
+    res.json(
+      previewClassAction({
+        action: action as 'register' | 'cancel' | 'waitlist',
+        verifiedPhone,
+        sessionTitleOrId,
+      })
+    );
+  } catch {
+    res.status(500).json({ error: 'שגיאה בבדיקת תצוגה מקדימה לשיעור.' });
+  }
+});
+
+apiRouter.get('/lifecycle/send-time-check', utilityRateLimit, (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  res.json(isAllowedProactiveSendTime());
 });
 
 apiRouter.get('/conversations/:id/summary', (req: Request, res: Response) => {

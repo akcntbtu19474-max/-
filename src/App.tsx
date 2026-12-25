@@ -45,6 +45,7 @@ import { MonitoringView } from './components/MonitoringView.tsx';
 import { AlertsCenterView } from './components/AlertsCenterView.tsx';
 import { AiInsightsView } from './components/AiInsightsView.tsx';
 import { AutomationsView } from './components/AutomationsView.tsx';
+import { CustomerLifecycleView } from './components/CustomerLifecycleView.tsx';
 import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import { ToastContainer, type ToastItem } from './components/ui.tsx';
@@ -55,6 +56,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   insights: 'תובנות AI',
   conversations: 'שיחות WhatsApp',
   customers: 'לקוחות (CRM)',
+  lifecycle: 'מרכז מחזור לקוח',
   leads: 'לידים ומשפך מכירות',
   schedule: 'אימונים ומערכת שעות',
   arbox: 'אינטגרציית Arbox',
@@ -1007,6 +1009,7 @@ export default function App() {
           )}
 
           {activeSection === 'automations' && <AutomationsView />}
+          {activeSection === 'lifecycle' && <CustomerLifecycleView />}
 
           {activeSection === 'conversations' && (
             <div className="space-y-4">

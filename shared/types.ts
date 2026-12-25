@@ -46,11 +46,15 @@ export type SalesStage =
 export type ObjectionType =
   | 'too_expensive'
   | 'need_to_think'
+  | 'parents_approval'
+  | 'call_back_later'
   | 'checking_others'
   | 'consistency_doubt'
   | 'no_time'
   | 'beginner_new'
   | 'fear_of_failure'
+  | 'just_looking'
+  | 'fear_of_commitment'
   | 'talk_to_someone';
 
 export type MessageDirection = 'inbound' | 'outbound';
@@ -130,6 +134,16 @@ export interface ConversationStateRecord {
   customerGoal?: string | null;
   customerLifecycleStage?: CustomerLifecycleStage;
   openQuestions?: string[];
+  optOutRequested?: boolean;
+  optOutAt?: string | null;
+  memoryFacts?: CustomerMemoryFact[];
+}
+
+export interface CustomerMemoryFact {
+  key: string;
+  value: string;
+  source: 'customer_verified' | 'ai_inferred';
+  updatedAt: string;
 }
 
 export interface BlockedNumberEntry {
@@ -1245,3 +1259,352 @@ export interface DatabaseHealthDiagnostics {
   checkedAt: string;
   tableCounts: Record<string, number>;
 }
+
+// --- Ultra Customer Intelligence & Sales Automation Types ---
+
+export type CustomerDynamicType =
+  | 'new_customer'
+  | 'interested'
+  | 'hot_lead'
+  | 'price_seeker'
+  | 'hesitating'
+  | 'in_registration'
+  | 'registered'
+  | 'active_member'
+  | 'former_customer'
+  | 'returning_customer'
+  | 'open_issue'
+  | 'handoff_requested';
+
+export interface LeadIntelligenceCard {
+  leadId: number;
+  fullName: string;
+  phone: string;
+  source: string;
+  status: LeadStatus;
+  pipelineStage: LeadPipelineStage;
+  dynamicType: CustomerDynamicType;
+  interestLevel: 'high' | 'medium' | 'low' | 'unknown';
+  interestedPlan: string | null;
+  objections: ObjectionType[];
+  trialOffered: boolean;
+  progressedToRegistration: boolean;
+  nextRecommendedAction: string;
+  assignedTo: string;
+  firstContactAt: string;
+  lastMessageAt: string | null;
+  hoursSinceLastUpdate: number;
+  conversationSummary: string | null;
+  optOutRequested: boolean;
+  manualTakeover: boolean;
+  isStuck: boolean;
+  isUnanswered: boolean;
+}
+
+export interface FollowUpSuggestion {
+  id: string;
+  conversationId: string;
+  customerName: string;
+  phone: string;
+  scenario:
+    | 'price_no_reply'
+    | 'trial_no_progress'
+    | 'requested_callback'
+    | 'incomplete_registration'
+    | 'need_to_think'
+    | 'handoff_pending';
+  eligible: boolean;
+  blockedReason: string | null;
+  draftMessage: string;
+  recommendedDelayHours: number;
+  hoursSinceLastMessage: number;
+  requiresManagerAction: boolean;
+  withinAllowedHours: boolean;
+}
+
+export interface ConversationQualityDimension {
+  key: string;
+  label: string;
+  score: number;
+  maxScore: number;
+  note: string;
+}
+
+export interface ConversationQualityBreakdown {
+  conversationId: string;
+  contactName: string;
+  phone: string;
+  totalScore: number;
+  dimensions: ConversationQualityDimension[];
+  strengths: string[];
+  issues: string[];
+  recommendations: string[];
+  disclaimer: string;
+  messageCount: number;
+}
+
+export interface ConversationIssueAlert {
+  id: string;
+  severity: 'high' | 'medium' | 'low';
+  category:
+    | 'unanswered_chat'
+    | 'repeated_fallback'
+    | 'overlong_reply'
+    | 'complaint'
+    | 'missing_info'
+    | 'possible_contradiction';
+  conversationId: string | null;
+  title: string;
+  detail: string;
+  impact: string;
+}
+
+export interface QualitySummaryReport {
+  checkedAt: string;
+  sampleSize: number;
+  averageScore: number | null;
+  scoredConversations: ConversationQualityBreakdown[];
+  issues: ConversationIssueAlert[];
+  disclaimer: string;
+}
+
+export interface AutomationPreviewResult {
+  rule: AutomationRuleRecord;
+  matchedCount: number;
+  severity: 'info' | 'warning' | 'critical';
+  summary: string;
+  wouldEnqueueAlert: boolean;
+  previewOnly: true;
+  wouldPerformAction: string;
+}
+
+// --- Customer Lifecycle Intelligence & Existing Members Transformation Types ---
+
+export type UnifiedLifecycleIdentity =
+  | 'new_prospect'
+  | 'returning_lead_in_chat'
+  | 'returning_prospect_after_gap'
+  | 'active_member'
+  | 'expiring_member'
+  | 'expired_member'
+  | 'punch_card_member'
+  | 'frozen_member'
+  | 'payment_issue_member'
+  | 'cancellation_request'
+  | 'former_customer'
+  | 'manager_attention_required'
+  | 'unverified_identity';
+
+export type DataProvenanceSource =
+  | 'verified_arbox'
+  | 'customer_provided'
+  | 'system_inferred'
+  | 'unverified';
+
+export interface ProvenanceField<T> {
+  value: T;
+  source: DataProvenanceSource;
+  updatedAt: string | null;
+}
+
+export type ChurnRiskLevel = 'low' | 'medium' | 'high' | 'manager_required';
+
+export type ServiceTicketStatus =
+  | 'new'
+  | 'in_progress'
+  | 'waiting_customer'
+  | 'waiting_manager'
+  | 'resolved'
+  | 'closed';
+
+export type ServiceTicketUrgency = 'low' | 'medium' | 'high' | 'critical';
+
+export type ServiceTicketCategory =
+  | 'complaint'
+  | 'service_issue'
+  | 'payment_issue'
+  | 'system_issue'
+  | 'registration_issue'
+  | 'coach_or_class_feedback'
+  | 'compensation_request'
+  | 'cancellation_request'
+  | 'freeze_request'
+  | 'manager_request'
+  | 'privacy_request'
+  | 'general';
+
+export interface ServiceTicketEventRecord {
+  id: number;
+  ticketId: number;
+  actor: string;
+  eventType: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface ServiceTicketRecord {
+  id: number;
+  ticketCode: string;
+  customerPhone: string;
+  customerName: string | null;
+  conversationId: string | null;
+  category: ServiceTicketCategory;
+  subject: string;
+  description: string;
+  urgency: ServiceTicketUrgency;
+  status: ServiceTicketStatus;
+  assignee: string;
+  linkedTaskId: number | null;
+  lastHandledAt: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  hoursOpen: number;
+  events?: ServiceTicketEventRecord[];
+}
+
+export interface CustomerLifecycle360Profile {
+  key: string;
+  phone: string;
+  normalizedPhone: string;
+  conversationId: string | null;
+  identity: UnifiedLifecycleIdentity;
+  identityConfidence: 'verified' | 'crm_matched' | 'ambiguous' | 'unverified';
+  identityReason: string;
+  verifiedName: ProvenanceField<string | null>;
+  customerStatus: ProvenanceField<string>;
+  membershipType: ProvenanceField<string | null>;
+  joinedAt: ProvenanceField<string | null>;
+  membershipEndDate: ProvenanceField<string | null>;
+  remainingEntries: ProvenanceField<number | null>;
+  freezeStatus: ProvenanceField<'none' | 'pending' | 'frozen' | 'unfreeze_pending' | 'unknown'>;
+  communicationPreferences: ProvenanceField<string[]>;
+  marketingConsent: ProvenanceField<'allowed' | 'opted_out' | 'unknown'>;
+  confirmedFacts: Array<{ key: string; value: string; source: DataProvenanceSource; updatedAt: string }>;
+  previousQuestionsCount: number;
+  openTicketsCount: number;
+  openTasksCount: number;
+  managerEscalationsCount: number;
+  daysSinceLastActivity: number | null;
+  churnRisk: {
+    level: ChurnRiskLevel;
+    reasons: string[];
+  };
+  assignee: string;
+  lastActivityAt: string | null;
+  hasAmbiguousProfiles: boolean;
+  dataPrivacyNote: string;
+}
+
+export interface RenewalCandidateRecord {
+  phone: string;
+  customerName: string;
+  membershipType: string;
+  membershipEndDate: string;
+  daysUntilExpiry: number;
+  alreadyRenewed: boolean;
+  optOutRequested: boolean;
+  eligibleForDraft: boolean;
+  blockedReason: string | null;
+  draftMessage: string;
+  lastOutreachAt: string | null;
+  canonicalMonthlyOptions: string;
+}
+
+export type ProactiveTemplateKey =
+  | 'birthday_greeting'
+  | 'welcome_onboarding'
+  | 'expiring_membership_reminder'
+  | 'satisfaction_check'
+  | 'return_after_absence'
+  | 'post_resolution_service'
+  | 'schedule_change_notice'
+  | 'class_reminder'
+  | 'renewal_invitation'
+  | 'post_freeze_welcome';
+
+export interface LifecycleProactiveTemplate {
+  templateKey: ProactiveTemplateKey;
+  title: string;
+  description: string;
+  enabled: boolean;
+  previewOnly: boolean;
+  requiresLiveArboxField: string | null;
+  cooldownDays: number;
+  defaultDraft: string;
+  updatedAt: string;
+}
+
+export interface LifecycleAnalyticsReport {
+  generatedAt: string;
+  renewalRatePercent: number | null;
+  expiringMembersCount: number;
+  expiredMembersCount: number;
+  cancellationRequestsCount: number;
+  freezeRequestsCount: number;
+  openServiceIssuesCount: number;
+  totalServiceTicketsCount: number;
+  avgTicketResolutionHours: number | null;
+  ticketResolutionRatePercent: number | null;
+  returnedAfterAbsenceCount: number | null;
+  managerEscalationsCount: number;
+  commonIssueCategories: Array<{ category: ServiceTicketCategory; label: string; count: number }>;
+  dataNotes: string[];
+}
+
+export interface LifecycleCenterSnapshot {
+  generatedAt: string;
+  summary: {
+    totalIdentifiedCustomers: number;
+    activeMembers: number;
+    expiringMembers: number;
+    expiredMembers: number;
+    frozenMembers: number;
+    atRiskMembers: number;
+    openServiceTickets: number;
+    pendingComplaints: number;
+    openManagerTasks: number;
+    upcomingRenewals: number;
+    needsAttention: number;
+    unverifiedOrAmbiguous: number;
+  };
+  profiles: CustomerLifecycle360Profile[];
+  renewals: RenewalCandidateRecord[];
+  tickets: ServiceTicketRecord[];
+  templates: LifecycleProactiveTemplate[];
+  analytics: LifecycleAnalyticsReport;
+  studioHolidays: string[];
+  arboxCapabilities: {
+    scheduleRead: boolean;
+    membershipRead: boolean;
+    holdsRead: boolean;
+    freezeWriteRequiresApproval: boolean;
+    classBookingWriteLive: boolean;
+    attendanceHistoryLive: boolean;
+    billingRenewalWriteLive: boolean;
+  };
+}
+
+export interface ClassActionPreviewResult {
+  action: 'register' | 'cancel' | 'waitlist';
+  allowedInPreview: boolean;
+  liveWriteSupported: false;
+  blockedReason: string | null;
+  sessionTitle: string | null;
+  sessionTime: string | null;
+  spotsLeft: number | null;
+  waitlistCount: number | null;
+  requiredChecks: string[];
+  summary: string;
+}
+
+export interface OnboardingJourneyStep {
+  stepKey: 'immediate_welcome' | 'day_3_checkin' | 'day_14_satisfaction';
+  label: string;
+  delayDays: number;
+  previewOnly: true;
+  requiresManagerApproval: true;
+  draftMessage: string;
+}
+
+

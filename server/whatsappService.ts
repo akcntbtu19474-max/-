@@ -3549,6 +3549,7 @@ export class WhatsAppManager {
         const isUrgentReply =
           fastMatch.intent === 'bot_error_apology' ||
           fastMatch.intent === 'security_boundary' ||
+          fastMatch.intent === 'opt_out_ack' ||
           fastMatch.intent === 'request_status' ||
           fastMatch.intent === 'health_pain_guidance';
         await this.typingPresence.waitRemainingTypingTime({
