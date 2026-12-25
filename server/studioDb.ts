@@ -1,14 +1,27 @@
+import fs from 'node:fs';
+import { runtimeCache } from './cache.ts';
+import { DB_PATH } from './config.ts';
 import { db } from './db.ts';
 import { formatInternationalPhoneE164, normalizePhoneNumber } from './phone.ts';
 import { STUDIO_LOCATION, STUDIO_MAPS_URL, STUDIO_NAME } from './studioKnowledge.ts';
 import type {
   AnalyticsDailyPoint,
+  AnalyticsFunnelStep,
   AnalyticsHourlyPoint,
+  AnalyticsPeriodTotals,
+  AnalyticsPipelineStageMetric,
+  AnalyticsResponseSourceMetric,
   AnalyticsSummary,
+  AnalyticsTaskProgress,
   AnalyticsTopicCount,
   BotResponseMetricRecord,
+  Customer360Summary,
+  CustomerLifecycleStage,
   CustomerRecord,
   CustomerStatus,
+  CustomerTimelineEvent,
+  DatabaseHealthDiagnostics,
+  LeadPipelineStage,
   LeadRecord,
   LeadStatus,
   MessageTemplateRecord,
@@ -146,7 +159,18 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_bot_metrics_created ON bot_response_metrics(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_bot_metrics_intent ON bot_response_metrics(intent, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_leads_status_updated ON leads(status, updated_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_activity_logs_level_created ON activity_logs(level, created_at DESC);
 `);
+
+// Safe additive migration for expanded 8-stage CRM lead pipeline (preserves existing CHECK constraint and all rows)
+try {
+  db.exec('ALTER TABLE leads ADD COLUMN pipeline_stage TEXT');
+} catch {
+  // Column already exists
+}
 
 export const ALLOWED_TEMPLATE_VARIABLES = ['name', 'date', 'time', 'className', 'link'] as const;
 
@@ -451,20 +475,91 @@ export function importCustomersFromConversations(): { imported: number; skipped:
 
 // --- Leads & Sales Pipeline ---
 
+const VALID_PIPELINE_STAGES = new Set<LeadPipelineStage>([
+  'new',
+  'in_conversation',
+  'interested',
+  'awaiting_reply',
+  'trial',
+  'awaiting_decision',
+  'joined',
+  'not_interested',
+]);
+
+function mapStatusToPipelineStage(status: LeadStatus): LeadPipelineStage {
+  switch (status) {
+    case 'new':
+      return 'new';
+    case 'contacted':
+      return 'in_conversation';
+    case 'trial_offered':
+      return 'interested';
+    case 'trial_booked':
+      return 'trial';
+    case 'converted':
+      return 'joined';
+    case 'lost':
+      return 'not_interested';
+    default:
+      return 'new';
+  }
+}
+
+function mapPipelineStageToStatus(stage: LeadPipelineStage): LeadStatus {
+  switch (stage) {
+    case 'new':
+      return 'new';
+    case 'in_conversation':
+    case 'awaiting_reply':
+      return 'contacted';
+    case 'interested':
+    case 'awaiting_decision':
+      return 'trial_offered';
+    case 'trial':
+      return 'trial_booked';
+    case 'joined':
+      return 'converted';
+    case 'not_interested':
+      return 'lost';
+    default:
+      return 'new';
+  }
+}
+
 function mapLeadRow(row: Record<string, unknown>): LeadRecord {
+  const status = String(row.status || 'new') as LeadStatus;
+  const rawStage = typeof row.pipeline_stage === 'string' ? row.pipeline_stage.trim() : '';
+  const pipelineStage: LeadPipelineStage = VALID_PIPELINE_STAGES.has(rawStage as LeadPipelineStage)
+    ? (rawStage as LeadPipelineStage)
+    : mapStatusToPipelineStage(status);
+  const updatedAt = String(row.updated_at);
+  const updatedMs = Date.parse(updatedAt);
+  const hoursSinceUpdate = Number.isFinite(updatedMs)
+    ? Math.max(0, Math.round((Date.now() - updatedMs) / 3600000))
+    : 0;
+  const stale =
+    status !== 'converted' &&
+    status !== 'lost' &&
+    pipelineStage !== 'joined' &&
+    pipelineStage !== 'not_interested' &&
+    hoursSinceUpdate >= 48;
+
   return {
     id: Number(row.id),
     fullName: String(row.full_name || ''),
     phone: String(row.phone || ''),
     source: String(row.source || 'WhatsApp'),
-    status: String(row.status || 'new') as LeadStatus,
+    status,
+    pipelineStage,
+    stale,
+    hoursSinceUpdate,
     interestNote: String(row.interest_note || ''),
     assignedTo: String(row.assigned_to || ''),
     followUpAt: row.follow_up_at ? String(row.follow_up_at) : null,
     conversationId: row.conversation_id ? String(row.conversation_id) : null,
     convertedCustomerId: row.converted_customer_id ? Number(row.converted_customer_id) : null,
     createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    updatedAt,
   };
 }
 
@@ -504,6 +599,7 @@ export function createLead(input: {
   phone: string;
   source?: string;
   status?: LeadStatus;
+  pipelineStage?: LeadPipelineStage;
   interestNote?: string;
   assignedTo?: string;
   followUpAt?: string | null;
@@ -515,16 +611,33 @@ export function createLead(input: {
   if (!fullName) throw new Error('שם הליד הוא שדה חובה.');
   if (!phone) throw new Error('מספר טלפון הוא שדה חובה.');
 
+  // Prevent duplicate active leads for the same phone number
+  const duplicate = db
+    .prepare("SELECT id FROM leads WHERE phone = ? AND status != 'lost' LIMIT 1")
+    .get(phone) as { id: number } | undefined;
+  if (duplicate) {
+    throw new Error('ליד פתוח עם מספר טלפון זה כבר קיים במערכת.');
+  }
+
+  const pipelineStage: LeadPipelineStage =
+    input.pipelineStage && VALID_PIPELINE_STAGES.has(input.pipelineStage)
+      ? input.pipelineStage
+      : mapStatusToPipelineStage(input.status ?? 'new');
+  const status: LeadStatus = input.pipelineStage
+    ? mapPipelineStageToStatus(pipelineStage)
+    : (input.status ?? 'new');
+
   const result = db
     .prepare(
-      `INSERT INTO leads (full_name, phone, source, status, interest_note, assigned_to, follow_up_at, conversation_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO leads (full_name, phone, source, status, pipeline_stage, interest_note, assigned_to, follow_up_at, conversation_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       fullName.slice(0, 120),
       phone,
       (input.source?.trim() || 'WhatsApp').slice(0, 60),
-      input.status ?? 'new',
+      status,
+      pipelineStage,
       (input.interestNote ?? '').trim().slice(0, 1500),
       (input.assignedTo ?? '').trim().slice(0, 80),
       input.followUpAt?.trim() || null,
@@ -543,6 +656,7 @@ export function updateLead(
     phone: string;
     source: string;
     status: LeadStatus;
+    pipelineStage: LeadPipelineStage;
     interestNote: string;
     assignedTo: string;
     followUpAt: string | null;
@@ -557,15 +671,27 @@ export function updateLead(
   const nextPhone = input.phone !== undefined ? safeNormalizePhone(input.phone) : existing.phone;
   if (!nextName || !nextPhone) throw new Error('שם וטלפון הם שדות חובה.');
 
+  let nextStage: LeadPipelineStage = existing.pipelineStage ?? mapStatusToPipelineStage(existing.status);
+  let nextStatus: LeadStatus = existing.status;
+
+  if (input.pipelineStage && VALID_PIPELINE_STAGES.has(input.pipelineStage)) {
+    nextStage = input.pipelineStage;
+    nextStatus = mapPipelineStageToStatus(input.pipelineStage);
+  } else if (input.status !== undefined) {
+    nextStatus = input.status;
+    nextStage = mapStatusToPipelineStage(input.status);
+  }
+
   db.prepare(
     `UPDATE leads
-     SET full_name = ?, phone = ?, source = ?, status = ?, interest_note = ?, assigned_to = ?, follow_up_at = ?, conversation_id = ?, updated_at = ?
+     SET full_name = ?, phone = ?, source = ?, status = ?, pipeline_stage = ?, interest_note = ?, assigned_to = ?, follow_up_at = ?, conversation_id = ?, updated_at = ?
      WHERE id = ?`
   ).run(
     nextName,
     nextPhone,
     input.source !== undefined ? (input.source.trim() || 'WhatsApp').slice(0, 60) : existing.source,
-    input.status ?? existing.status,
+    nextStatus,
+    nextStage,
     input.interestNote !== undefined ? input.interestNote.trim().slice(0, 1500) : existing.interestNote,
     input.assignedTo !== undefined ? input.assignedTo.trim().slice(0, 80) : existing.assignedTo,
     input.followUpAt !== undefined ? (input.followUpAt?.trim() || null) : existing.followUpAt,
@@ -1229,6 +1355,7 @@ export function getFailedOperationalCounts(): {
 function classifyMessageTopic(content: string): string {
   const text = content.trim();
   if (/מחיר|עלות|מנוי|כרטיסיי|חודשי|תלת|שנתי|כמה\s*עולה|₪/.test(text)) return 'מחירים ומנויים';
+  if (/הקפאה|להקפיא|חזרה\s*מהקפאה|החזרת\s*מנוי/.test(text)) return 'הקפאות והחזרות';
   if (/ניסיון|נסיון|להתנסות|בוא\s*נקבע|רוצה\s*להתחיל|להירשם/.test(text)) return 'אימון ניסיון והרשמה';
   if (/מערכת|שעות|לוז|לו״ז|איזה\s*אימון|מתי\s*יש|יום\s*(ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)/.test(text)) {
     return 'מערכת שעות ואימונים';
@@ -1242,7 +1369,68 @@ function classifyMessageTopic(content: string): string {
 
 const HEBREW_DAY_LABELS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
 
-function toIsraelDateKey(iso: string): string {
+const PIPELINE_STAGE_META: Array<{ stage: LeadPipelineStage; label: string }> = [
+  { stage: 'new', label: 'ליד חדש' },
+  { stage: 'in_conversation', label: 'בשיחה' },
+  { stage: 'interested', label: 'מתעניין' },
+  { stage: 'awaiting_reply', label: 'ממתין למענה' },
+  { stage: 'trial', label: 'אימון ניסיון' },
+  { stage: 'awaiting_decision', label: 'ממתין להחלטה' },
+  { stage: 'joined', label: 'הצטרף' },
+  { stage: 'not_interested', label: 'לא מעוניין' },
+];
+
+function mapLeadStatusToPipelineStage(status: string): LeadPipelineStage {
+  switch (status) {
+    case 'new':
+      return 'new';
+    case 'contacted':
+      return 'in_conversation';
+    case 'trial_offered':
+      return 'interested';
+    case 'trial_booked':
+      return 'trial';
+    case 'converted':
+      return 'joined';
+    case 'lost':
+      return 'not_interested';
+    default:
+      return 'new';
+  }
+}
+
+export class AnalyticsRangeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AnalyticsRangeError';
+  }
+}
+
+export function isValidIsoDate(raw: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const [y, m, d] = raw.split('-').map(Number);
+  if (!y || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+function addUtcDays(ymd: string, deltaDays: number): string {
+  const dt = new Date(`${ymd}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+function diffUtcDaysInclusive(fromDate: string, toDate: string): number {
+  const fromMs = Date.parse(`${fromDate}T00:00:00Z`);
+  const toMs = Date.parse(`${toDate}T00:00:00Z`);
+  return Math.round((toMs - fromMs) / 86_400_000) + 1;
+}
+
+export function toIsraelDateKey(iso: string): string {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '';
   return new Intl.DateTimeFormat('en-CA', {
@@ -1282,262 +1470,953 @@ function getIsraelHourAndDay(iso: string): { hour: number; dayOfWeek: number } |
 export function getAnalyticsSummary(params?: {
   fromDate?: string;
   toDate?: string;
+  strictValidation?: boolean;
 }): AnalyticsSummary {
   const today = getIsraelTodayDate();
-  const defaultFromDt = new Date(`${today}T00:00:00Z`);
-  defaultFromDt.setUTCDate(defaultFromDt.getUTCDate() - 29);
-  const defaultFrom = defaultFromDt.toISOString().slice(0, 10);
+  const defaultFrom = addUtcDays(today, -29);
+
+  if (params?.strictValidation) {
+    if (params.fromDate !== undefined && !isValidIsoDate(params.fromDate)) {
+      throw new AnalyticsRangeError('תאריך ההתחלה אינו תקין (נדרש פורמט YYYY-MM-DD).');
+    }
+    if (params.toDate !== undefined && !isValidIsoDate(params.toDate)) {
+      throw new AnalyticsRangeError('תאריך הסיום אינו תקין (נדרש פורמט YYYY-MM-DD).');
+    }
+  }
 
   const fromDate =
-    params?.fromDate && /^\d{4}-\d{2}-\d{2}$/.test(params.fromDate)
-      ? params.fromDate
-      : defaultFrom;
+    params?.fromDate && isValidIsoDate(params.fromDate) ? params.fromDate : defaultFrom;
   const toDate =
-    params?.toDate && /^\d{4}-\d{2}-\d{2}$/.test(params.toDate)
-      ? params.toDate
-      : today;
+    params?.toDate && isValidIsoDate(params.toDate) ? params.toDate : today;
 
-  // Query generous UTC buffer and filter accurately by Asia/Jerusalem calendar date
-  const fromIsoBuf = new Date(`${fromDate}T00:00:00Z`);
-  fromIsoBuf.setUTCDate(fromIsoBuf.getUTCDate() - 1);
-  const toIsoBuf = new Date(`${toDate}T23:59:59Z`);
-  toIsoBuf.setUTCDate(toIsoBuf.getUTCDate() + 1);
-  const fromIso = fromIsoBuf.toISOString();
-  const toIso = toIsoBuf.toISOString();
+  if (fromDate > toDate) {
+    throw new AnalyticsRangeError('תאריך ההתחלה חייב להיות מוקדם או שווה לתאריך הסיום.');
+  }
 
-  const inRange = (iso: string): boolean => {
-    const d = toIsraelDateKey(iso);
-    return Boolean(d && d >= fromDate && d <= toDate);
-  };
+  const spanDays = diffUtcDaysInclusive(fromDate, toDate);
+  if (spanDays > 366) {
+    throw new AnalyticsRangeError('טווח התאריכים המקסימלי לניתוח הוא 366 ימים.');
+  }
 
-  const convRows = db
-    .prepare('SELECT id, manual_takeover, created_at FROM conversations')
-    .all() as Array<{ id: string; manual_takeover: number; created_at: string }>;
+  const cacheKey = `analytics:${fromDate}:${toDate}:${today}`;
+  return runtimeCache.getTimed(cacheKey, 15_000, () => {
+    const prevToDate = addUtcDays(fromDate, -1);
+    const prevFromDate = addUtcDays(fromDate, -spanDays);
 
-  const msgRows = db
-    .prepare(
-      'SELECT conversation_id, direction, sender_type, content, created_at FROM messages WHERE created_at >= ? AND created_at <= ?'
-    )
-    .all(fromIso, toIso) as Array<{
-    conversation_id: string;
-    direction: 'inbound' | 'outbound';
-    sender_type: 'trainee' | 'bot' | 'trainer';
-    content: string;
-    created_at: string;
-  }>;
+    // Query generous UTC buffer covering both previous and current ranges
+    const fromIso = `${addUtcDays(prevFromDate, -1)}T00:00:00.000Z`;
+    const toIso = `${addUtcDays(toDate, 1)}T23:59:59.999Z`;
 
-  const customerRows = db
-    .prepare('SELECT created_at FROM customers WHERE created_at >= ? AND created_at <= ?')
-    .all(fromIso, toIso) as Array<{ created_at: string }>;
+    const inRange = (iso: string): boolean => {
+      const d = toIsraelDateKey(iso);
+      return Boolean(d && d >= fromDate && d <= toDate);
+    };
+    const inPrevRange = (iso: string): boolean => {
+      const d = toIsraelDateKey(iso);
+      return Boolean(d && d >= prevFromDate && d <= prevToDate);
+    };
 
-  const leadRows = db
-    .prepare('SELECT source, status, created_at FROM leads WHERE created_at >= ? AND created_at <= ?')
-    .all(fromIso, toIso) as Array<{ source: string; status: string; created_at: string }>;
+    const convRows = db
+      .prepare('SELECT id, manual_takeover, created_at FROM conversations')
+      .all() as Array<{ id: string; manual_takeover: number; created_at: string }>;
 
-  const trialRows = db
-    .prepare('SELECT status, session_date, created_at FROM trial_sessions WHERE created_at >= ? AND created_at <= ?')
-    .all(fromIso, toIso) as Array<{ status: string; session_date: string; created_at: string }>;
+    const msgRows = db
+      .prepare(
+        'SELECT conversation_id, direction, sender_type, content, created_at FROM messages WHERE created_at >= ? AND created_at <= ?'
+      )
+      .all(fromIso, toIso) as Array<{
+      conversation_id: string;
+      direction: 'inbound' | 'outbound';
+      sender_type: 'trainee' | 'bot' | 'trainer';
+      content: string;
+      created_at: string;
+    }>;
 
-  const errRow = db
-    .prepare("SELECT COUNT(*) as cnt FROM activity_logs WHERE level = 'error' AND created_at >= ? AND created_at <= ?")
-    .get(fromIso, toIso) as { cnt: number };
+    const customerRows = db
+      .prepare('SELECT created_at FROM customers WHERE created_at >= ? AND created_at <= ?')
+      .all(fromIso, toIso) as Array<{ created_at: string }>;
 
-  const metricRows = db
-    .prepare(
-      'SELECT response_source, intent, end_to_end_ms, fallback_used, unanswered_flag, created_at FROM bot_response_metrics WHERE created_at >= ? AND created_at <= ?'
-    )
-    .all(fromIso, toIso) as Array<{
-    response_source: string;
-    intent: string;
-    end_to_end_ms: number;
-    fallback_used: number;
-    unanswered_flag: number;
-    created_at: string;
-  }>;
+    const leadCols = db.prepare('PRAGMA table_info(leads)').all() as Array<{ name: string }>;
+    const hasPipelineStage = leadCols.some((c) => c.name === 'pipeline_stage');
+    const leadSql = hasPipelineStage
+      ? 'SELECT source, status, pipeline_stage, created_at FROM leads WHERE created_at >= ? AND created_at <= ?'
+      : 'SELECT source, status, NULL AS pipeline_stage, created_at FROM leads WHERE created_at >= ? AND created_at <= ?';
+    const leadRows = db.prepare(leadSql).all(fromIso, toIso) as Array<{
+      source: string;
+      status: string;
+      pipeline_stage: string | null;
+      created_at: string;
+    }>;
 
-  // Build daily map
-  const dailyMap = new Map<string, AnalyticsDailyPoint>();
-  const cursor = new Date(`${fromDate}T00:00:00Z`);
-  const endCursor = new Date(`${toDate}T00:00:00Z`);
-  let dayGuard = 0;
-  while (cursor <= endCursor && dayGuard < 366) {
-    const key = cursor.toISOString().slice(0, 10);
-    dailyMap.set(key, {
-      date: key,
+    const allLeadSql = hasPipelineStage
+      ? 'SELECT status, pipeline_stage FROM leads'
+      : 'SELECT status, NULL AS pipeline_stage FROM leads';
+    const allLeadRows = db.prepare(allLeadSql).all() as Array<{
+      status: string;
+      pipeline_stage: string | null;
+    }>;
+
+    const trialRows = db
+      .prepare('SELECT status, session_date, created_at FROM trial_sessions WHERE created_at >= ? AND created_at <= ?')
+      .all(fromIso, toIso) as Array<{ status: string; session_date: string; created_at: string }>;
+
+    const errRows = db
+      .prepare("SELECT created_at FROM activity_logs WHERE level = 'error' AND created_at >= ? AND created_at <= ?")
+      .all(fromIso, toIso) as Array<{ created_at: string }>;
+
+    const metricRows = db
+      .prepare(
+        'SELECT response_source, intent, end_to_end_ms, fallback_used, unanswered_flag, created_at FROM bot_response_metrics WHERE created_at >= ? AND created_at <= ?'
+      )
+      .all(fromIso, toIso) as Array<{
+      response_source: string;
+      intent: string;
+      end_to_end_ms: number;
+      fallback_used: number;
+      unanswered_flag: number;
+      created_at: string;
+    }>;
+
+    const taskRows = db
+      .prepare('SELECT status, due_date FROM tasks')
+      .all() as Array<{ status: string; due_date: string | null }>;
+
+    // Build daily map
+    const dailyMap = new Map<string, AnalyticsDailyPoint>();
+    let cur = fromDate;
+    let dayGuard = 0;
+    while (cur <= toDate && dayGuard < 366) {
+      dailyMap.set(cur, {
+        date: cur,
+        inboundMessages: 0,
+        outboundMessages: 0,
+        newConversations: 0,
+        leads: 0,
+        trials: 0,
+        convertedLeads: 0,
+      });
+      cur = addUtcDays(cur, 1);
+      dayGuard += 1;
+    }
+
+    const prevTotals: AnalyticsPeriodTotals = {
+      newConversations: 0,
       inboundMessages: 0,
       outboundMessages: 0,
-      newConversations: 0,
-      leads: 0,
-      trials: 0,
-    });
-    cursor.setUTCDate(cursor.getUTCDate() + 1);
-    dayGuard += 1;
-  }
+      newLeads: 0,
+      trialRequests: 0,
+      convertedLeads: 0,
+      systemErrors: 0,
+    };
 
-  let newConversations = 0;
-  let handoffConversations = 0;
-  let botManagedConversations = 0;
-  for (const c of convRows) {
-    if (c.manual_takeover === 1) handoffConversations += 1;
-    else botManagedConversations += 1;
-    if (inRange(c.created_at)) {
-      newConversations += 1;
-      const d = dailyMap.get(toIsraelDateKey(c.created_at));
-      if (d) d.newConversations += 1;
-    }
-  }
-
-  const hourlyCounts = new Array<number>(24).fill(0);
-  const weekdayCounts = new Array<number>(7).fill(0);
-  const topicCounts = new Map<string, number>();
-
-  let inboundMessages = 0;
-  let outboundMessages = 0;
-  let botReplies = 0;
-  let manualReplies = 0;
-
-  for (const m of msgRows) {
-    if (!inRange(m.created_at)) continue;
-    const dateKey = toIsraelDateKey(m.created_at);
-    const point = dailyMap.get(dateKey);
-
-    if (m.direction === 'inbound') {
-      inboundMessages += 1;
-      if (point) point.inboundMessages += 1;
-      const hd = getIsraelHourAndDay(m.created_at);
-      if (hd) {
-        hourlyCounts[hd.hour] += 1;
-        weekdayCounts[hd.dayOfWeek] += 1;
+    let newConversations = 0;
+    let handoffConversations = 0;
+    let botManagedConversations = 0;
+    for (const c of convRows) {
+      if (c.manual_takeover === 1) handoffConversations += 1;
+      else botManagedConversations += 1;
+      if (inRange(c.created_at)) {
+        newConversations += 1;
+        const d = dailyMap.get(toIsraelDateKey(c.created_at));
+        if (d) d.newConversations += 1;
+      } else if (inPrevRange(c.created_at)) {
+        prevTotals.newConversations += 1;
       }
-      const topic = classifyMessageTopic(m.content || '');
-      topicCounts.set(topic, (topicCounts.get(topic) ?? 0) + 1);
-    } else {
-      outboundMessages += 1;
-      if (point) point.outboundMessages += 1;
-      if (m.sender_type === 'bot') botReplies += 1;
-      else if (m.sender_type === 'trainer') manualReplies += 1;
     }
-  }
 
-  const newCustomers = customerRows.filter((r) => inRange(r.created_at)).length;
+    const hourlyCounts = new Array<number>(24).fill(0);
+    const weekdayCounts = new Array<number>(7).fill(0);
+    const topicCounts = new Map<string, number>();
 
-  let newLeads = 0;
-  let whatsappLeads = 0;
-  let convertedLeads = 0;
-  for (const l of leadRows) {
-    if (!inRange(l.created_at)) continue;
-    newLeads += 1;
-    if (/whatsapp|וואטסאפ/i.test(l.source)) whatsappLeads += 1;
-    if (l.status === 'converted') convertedLeads += 1;
-    const point = dailyMap.get(toIsraelDateKey(l.created_at));
-    if (point) point.leads += 1;
-  }
+    let inboundMessages = 0;
+    let outboundMessages = 0;
+    let botReplies = 0;
+    let manualReplies = 0;
 
-  let trialRequests = 0;
-  let scheduledTrials = 0;
-  for (const t of trialRows) {
-    if (!inRange(t.created_at)) continue;
-    trialRequests += 1;
-    if (t.status === 'scheduled' || t.status === 'completed') scheduledTrials += 1;
-    const point = dailyMap.get(toIsraelDateKey(t.created_at));
-    if (point) point.trials += 1;
-  }
-
-  const filteredMetrics = metricRows.filter((r) => inRange(r.created_at));
-  const responseTimes = filteredMetrics
-    .map((m) => m.end_to_end_ms)
-    .filter((ms) => ms > 0)
-    .sort((a, b) => a - b);
-
-  const avgResponseMs =
-    responseTimes.length > 0
-      ? Math.round(responseTimes.reduce((sum, n) => sum + n, 0) / responseTimes.length)
-      : null;
-  const medianResponseMs =
-    responseTimes.length > 0
-      ? responseTimes[Math.floor(responseTimes.length / 2)]
-      : null;
-  const within3sPercent =
-    responseTimes.length > 0
-      ? Math.round((responseTimes.filter((ms) => ms <= 3000).length / responseTimes.length) * 100)
-      : null;
-
-  let fallbackRepliesCount = 0;
-  const unansweredMap = new Map<string, number>();
-  for (const m of filteredMetrics) {
-    if (m.fallback_used === 1 || m.unanswered_flag === 1) {
-      fallbackRepliesCount += 1;
-      const label = m.intent?.trim() || m.response_source || 'ללא סיווג';
-      unansweredMap.set(label, (unansweredMap.get(label) ?? 0) + 1);
+    for (const m of msgRows) {
+      if (inRange(m.created_at)) {
+        const dateKey = toIsraelDateKey(m.created_at);
+        const point = dailyMap.get(dateKey);
+        if (m.direction === 'inbound') {
+          inboundMessages += 1;
+          if (point) point.inboundMessages += 1;
+          const hd = getIsraelHourAndDay(m.created_at);
+          if (hd) {
+            hourlyCounts[hd.hour] += 1;
+            weekdayCounts[hd.dayOfWeek] += 1;
+          }
+          const topic = classifyMessageTopic(m.content || '');
+          topicCounts.set(topic, (topicCounts.get(topic) ?? 0) + 1);
+        } else {
+          outboundMessages += 1;
+          if (point) point.outboundMessages += 1;
+          if (m.sender_type === 'bot') botReplies += 1;
+          else if (m.sender_type === 'trainer') manualReplies += 1;
+        }
+      } else if (inPrevRange(m.created_at)) {
+        if (m.direction === 'inbound') prevTotals.inboundMessages += 1;
+        else prevTotals.outboundMessages += 1;
+      }
     }
-  }
 
-  const conversionRatePercent =
-    newLeads > 0 ? Math.round((convertedLeads / newLeads) * 1000) / 10 : null;
+    const newCustomers = customerRows.filter((r) => inRange(r.created_at)).length;
 
-  const topTopics: AnalyticsTopicCount[] = Array.from(topicCounts.entries())
-    .map(([topic, count]) => ({ topic, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 8);
+    let newLeads = 0;
+    let whatsappLeads = 0;
+    let convertedLeads = 0;
+    let funnelEngaged = 0;
+    let funnelTrial = 0;
+    for (const l of leadRows) {
+      if (inRange(l.created_at)) {
+        newLeads += 1;
+        if (/whatsapp|וואטסאפ/i.test(l.source)) whatsappLeads += 1;
+        const stage = (l.pipeline_stage as LeadPipelineStage) || mapLeadStatusToPipelineStage(l.status);
+        if (stage !== 'new' && stage !== 'not_interested') funnelEngaged += 1;
+        if (stage === 'trial' || stage === 'awaiting_decision' || stage === 'joined' || l.status === 'trial_booked' || l.status === 'converted') {
+          funnelTrial += 1;
+        }
+        const point = dailyMap.get(toIsraelDateKey(l.created_at));
+        if (point) point.leads += 1;
+        if (l.status === 'converted') {
+          convertedLeads += 1;
+          if (point) point.convertedLeads = (point.convertedLeads ?? 0) + 1;
+        }
+      } else if (inPrevRange(l.created_at)) {
+        prevTotals.newLeads += 1;
+        if (l.status === 'converted') prevTotals.convertedLeads += 1;
+      }
+    }
 
-  const unansweredTopics: AnalyticsTopicCount[] = Array.from(unansweredMap.entries())
-    .map(([topic, count]) => ({ topic, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 8);
+    const stageCounts = new Map<LeadPipelineStage, number>();
+    for (const meta of PIPELINE_STAGE_META) stageCounts.set(meta.stage, 0);
+    for (const l of allLeadRows) {
+      const stage = (l.pipeline_stage as LeadPipelineStage) || mapLeadStatusToPipelineStage(l.status);
+      if (stageCounts.has(stage)) {
+        stageCounts.set(stage, (stageCounts.get(stage) ?? 0) + 1);
+      } else {
+        const mapped = mapLeadStatusToPipelineStage(l.status);
+        stageCounts.set(mapped, (stageCounts.get(mapped) ?? 0) + 1);
+      }
+    }
+    const pipelineBreakdown: AnalyticsPipelineStageMetric[] = PIPELINE_STAGE_META.map((meta) => ({
+      stage: meta.stage,
+      label: meta.label,
+      count: stageCounts.get(meta.stage) ?? 0,
+    }));
 
-  const peakHours: AnalyticsHourlyPoint[] = hourlyCounts.map((inboundCount, hour) => ({
-    hour,
-    inboundCount,
-  }));
+    const conversionFunnel: AnalyticsFunnelStep[] = [
+      {
+        id: 'leads',
+        label: 'לידים שנפתחו',
+        count: newLeads,
+        rateFromStartPercent: newLeads > 0 ? 100 : null,
+      },
+      {
+        id: 'engaged',
+        label: 'נוצר קשר / מתעניינים',
+        count: funnelEngaged,
+        rateFromStartPercent: newLeads > 0 ? Math.round((funnelEngaged / newLeads) * 1000) / 10 : null,
+      },
+      {
+        id: 'trial',
+        label: 'אימון ניסיון / הרשמה',
+        count: funnelTrial,
+        rateFromStartPercent: newLeads > 0 ? Math.round((funnelTrial / newLeads) * 1000) / 10 : null,
+      },
+      {
+        id: 'converted',
+        label: 'הצטרפו למנוי',
+        count: convertedLeads,
+        rateFromStartPercent: newLeads > 0 ? Math.round((convertedLeads / newLeads) * 1000) / 10 : null,
+      },
+    ];
 
-  const peakDays = HEBREW_DAY_LABELS.map((label, dayOfWeek) => ({
-    dayOfWeek,
-    label,
-    inboundCount: weekdayCounts[dayOfWeek],
-  }));
+    let trialRequests = 0;
+    let scheduledTrials = 0;
+    for (const t of trialRows) {
+      if (inRange(t.created_at)) {
+        trialRequests += 1;
+        if (t.status === 'scheduled' || t.status === 'completed') scheduledTrials += 1;
+        const point = dailyMap.get(toIsraelDateKey(t.created_at));
+        if (point) point.trials += 1;
+      } else if (inPrevRange(t.created_at)) {
+        prevTotals.trialRequests += 1;
+      }
+    }
 
-  const dataNotes: string[] = [
-    'כל הנתונים בדוח זה נשלפים ישירות ממסד הנתונים הפעיל (ללא נתוני דמה או סימולציה).',
-  ];
-  if (filteredMetrics.length === 0) {
-    dataNotes.push(
-      'זמני תגובה ממוצעים של הבוט ונושאים ללא מענה נרשמים אוטומטית החל מהשדרוג הנוכחי — ברגע שיתקבלו תשובות בוט חדשות יופיעו כאן מדידות אמת.'
+    let systemErrors = 0;
+    for (const e of errRows) {
+      if (inRange(e.created_at)) systemErrors += 1;
+      else if (inPrevRange(e.created_at)) prevTotals.systemErrors += 1;
+    }
+
+    const taskProgress: AnalyticsTaskProgress = {
+      open: 0,
+      inProgress: 0,
+      completed: 0,
+      overdue: 0,
+    };
+    for (const tk of taskRows) {
+      if (tk.status === 'completed') {
+        taskProgress.completed += 1;
+      } else {
+        if (tk.status === 'in_progress') taskProgress.inProgress += 1;
+        else taskProgress.open += 1;
+        if (tk.due_date && isValidIsoDate(tk.due_date.slice(0, 10)) && tk.due_date.slice(0, 10) < today) {
+          taskProgress.overdue += 1;
+        }
+      }
+    }
+
+    const filteredMetrics = metricRows.filter((r) => inRange(r.created_at));
+    const responseTimes = filteredMetrics
+      .map((m) => m.end_to_end_ms)
+      .filter((ms) => ms > 0)
+      .sort((a, b) => a - b);
+
+    const avgResponseMs =
+      responseTimes.length > 0
+        ? Math.round(responseTimes.reduce((sum, n) => sum + n, 0) / responseTimes.length)
+        : null;
+    const medianResponseMs =
+      responseTimes.length > 0
+        ? responseTimes[Math.floor(responseTimes.length / 2)]
+        : null;
+    const within3sPercent =
+      responseTimes.length > 0
+        ? Math.round((responseTimes.filter((ms) => ms <= 3000).length / responseTimes.length) * 100)
+        : null;
+
+    let fallbackRepliesCount = 0;
+    const unansweredMap = new Map<string, number>();
+    const sourceMap = new Map<string, number>();
+    for (const m of filteredMetrics) {
+      const srcKey = m.fallback_used === 1 ? 'fallback' : m.response_source || 'other';
+      sourceMap.set(srcKey, (sourceMap.get(srcKey) ?? 0) + 1);
+      if (m.fallback_used === 1 || m.unanswered_flag === 1) {
+        fallbackRepliesCount += 1;
+        const label = m.intent?.trim() || m.response_source || 'ללא סיווג';
+        unansweredMap.set(label, (unansweredMap.get(label) ?? 0) + 1);
+      }
+    }
+    if (manualReplies > 0) {
+      sourceMap.set('manual', manualReplies);
+    }
+
+    const sourceLabel = (key: string): string => {
+      if (key === 'fast_reply' || key === 'deterministic') return 'תגובה מהירה מובנית';
+      if (key === 'gemini' || key === 'ai') return 'מענה AI (Gemini)';
+      if (key === 'fallback') return 'מענה גיבוי (Fallback)';
+      if (key === 'manual') return 'מענה ידני (צוות)';
+      if (key === 'freeze_flow') return 'תהליך הקפאה / החזרה';
+      return key;
+    };
+    const responseBreakdown: AnalyticsResponseSourceMetric[] = Array.from(sourceMap.entries())
+      .map(([source, count]) => ({ source, label: sourceLabel(source), count }))
+      .sort((a, b) => b.count - a.count);
+
+    const conversionRatePercent =
+      newLeads > 0 ? Math.round((convertedLeads / newLeads) * 1000) / 10 : null;
+
+    const topTopics: AnalyticsTopicCount[] = Array.from(topicCounts.entries())
+      .map(([topic, count]) => ({ topic, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8);
+
+    const unansweredTopics: AnalyticsTopicCount[] = Array.from(unansweredMap.entries())
+      .map(([topic, count]) => ({ topic, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8);
+
+    const peakHours: AnalyticsHourlyPoint[] = hourlyCounts.map((inboundCount, hour) => ({
+      hour,
+      inboundCount,
+    }));
+
+    const peakDays = HEBREW_DAY_LABELS.map((label, dayOfWeek) => ({
+      dayOfWeek,
+      label,
+      inboundCount: weekdayCounts[dayOfWeek],
+    }));
+
+    const dataNotes: string[] = [
+      'כל הנתונים בדוח זה נשלפים ישירות ממסד הנתונים הפעיל (ללא נתוני דמה או סימולציה).',
+    ];
+    if (filteredMetrics.length === 0) {
+      dataNotes.push(
+        'זמני תגובה ממוצעים של הבוט ונושאים ללא מענה נרשמים אוטומטית החל מהשדרוג הנוכחי — ברגע שיתקבלו תשובות בוט חדשות יופיעו כאן מדידות אמת.'
+      );
+    }
+    if (newLeads === 0) {
+      dataNotes.push('לא הוזנו עדיין לידים בטווח התאריכים הנבחר, ולכן שיעור המרה מוצג כ-"אין נתונים".');
+    }
+
+    return {
+      range: { fromDate, toDate },
+      kpis: {
+        newConversations,
+        totalConversations: convRows.length,
+        inboundMessages,
+        outboundMessages,
+        botReplies,
+        manualReplies,
+        handoffConversations,
+        botManagedConversations,
+        newCustomers,
+        newLeads,
+        whatsappLeads,
+        trialRequests,
+        scheduledTrials,
+        convertedLeads,
+        conversionRatePercent,
+        avgResponseMs,
+        medianResponseMs,
+        responseSamplesCount: responseTimes.length,
+        within3sPercent,
+        systemErrors,
+        fallbackRepliesCount,
+      },
+      previousPeriod: {
+        fromDate: prevFromDate,
+        toDate: prevToDate,
+        totals: prevTotals,
+      },
+      taskProgress,
+      pipelineBreakdown,
+      conversionFunnel,
+      responseBreakdown,
+      dailySeries: Array.from(dailyMap.values()),
+      peakHours,
+      peakDays,
+      topTopics,
+      unansweredTopics,
+      dataNotes,
+    };
+  });
+}
+
+/**
+ * Classifies a WhatsApp contact into a clear lifecycle stage strictly from real SQLite
+ * tables (customers, leads, trial_sessions, membership_freeze_requests, and message history).
+ * Read-only: never creates duplicate leads or mutates customer data.
+ */
+export function classifyCustomerLifecycleByPhone(params: {
+  phone: string;
+  conversationId: string;
+  priorTurnCount?: number;
+}): {
+  lifecycleStage: CustomerLifecycleStage;
+  isExistingMemberFromDb: boolean;
+  hasActiveLead: boolean;
+  hasActiveTrial: boolean;
+  crmCustomerName: string | null;
+} {
+  const norm = normalizePhoneNumber(params.phone) ?? params.phone.trim();
+  const e164 = formatInternationalPhoneE164(params.phone) ?? norm;
+  const candidates = Array.from(new Set([params.phone.trim(), norm, e164].filter(Boolean)));
+
+  const hasTable = (name: string): boolean =>
+    Boolean(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
     );
+
+  let crmCustomer: { status: string; full_name: string } | undefined;
+  if (hasTable('customers') && candidates.length > 0) {
+    const placeholders = candidates.map(() => '?').join(', ');
+    crmCustomer = db
+      .prepare(`SELECT status, full_name FROM customers WHERE phone IN (${placeholders}) LIMIT 1`)
+      .get(...candidates) as { status: string; full_name: string } | undefined;
   }
-  if (newLeads === 0) {
-    dataNotes.push('לא הוזנו עדיין לידים בטווח התאריכים הנבחר, ולכן שיעור המרה מוצג כ-"אין נתונים".');
+
+  let hasFreezeHistory = false;
+  if (hasTable('membership_freeze_requests') && candidates.length > 0) {
+    const placeholders = candidates.map(() => '?').join(', ');
+    const row = db
+      .prepare(`SELECT 1 FROM membership_freeze_requests WHERE customer_phone IN (${placeholders}) LIMIT 1`)
+      .get(...candidates);
+    hasFreezeHistory = Boolean(row);
+  }
+
+  let leadRow: { status: string } | undefined;
+  if (hasTable('leads') && candidates.length > 0) {
+    const placeholders = candidates.map(() => '?').join(', ');
+    leadRow = db
+      .prepare(
+        `SELECT status FROM leads WHERE phone IN (${placeholders}) ORDER BY id DESC LIMIT 1`
+      )
+      .get(...candidates) as { status: string } | undefined;
+  }
+
+  let hasActiveTrial = false;
+  if (hasTable('trial_sessions') && candidates.length > 0) {
+    const placeholders = candidates.map(() => '?').join(', ');
+    const row = db
+      .prepare(
+        `SELECT 1 FROM trial_sessions
+         WHERE phone IN (${placeholders}) AND status IN ('requested', 'scheduled')
+         LIMIT 1`
+      )
+      .get(...candidates);
+    hasActiveTrial = Boolean(row);
+  }
+
+  const priorInboundRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM messages
+       WHERE conversation_id = ? AND direction = 'inbound' AND sender_type = 'trainee'`
+    )
+    .get(params.conversationId) as { cnt: number } | undefined;
+  const priorInbound = priorInboundRow?.cnt ?? 0;
+
+  if (
+    (crmCustomer && ['active', 'vip', 'paused'].includes(crmCustomer.status)) ||
+    hasFreezeHistory
+  ) {
+    return {
+      lifecycleStage: 'existing_customer',
+      isExistingMemberFromDb: true,
+      hasActiveLead: Boolean(leadRow && leadRow.status !== 'lost'),
+      hasActiveTrial,
+      crmCustomerName: crmCustomer?.full_name?.trim() || null,
+    };
+  }
+
+  if (crmCustomer && crmCustomer.status === 'inactive') {
+    return {
+      lifecycleStage: 'returning_customer',
+      isExistingMemberFromDb: false,
+      hasActiveLead: Boolean(leadRow && leadRow.status !== 'lost'),
+      hasActiveTrial,
+      crmCustomerName: crmCustomer?.full_name?.trim() || null,
+    };
+  }
+
+  if (
+    (crmCustomer && crmCustomer.status === 'trial') ||
+    hasActiveTrial ||
+    (leadRow && leadRow.status === 'trial_booked')
+  ) {
+    return {
+      lifecycleStage: 'in_registration',
+      isExistingMemberFromDb: false,
+      hasActiveLead: Boolean(leadRow && leadRow.status !== 'lost'),
+      hasActiveTrial,
+      crmCustomerName: crmCustomer?.full_name?.trim() || null,
+    };
+  }
+
+  if (
+    priorInbound > 1 ||
+    (params.priorTurnCount ?? 0) > 0 ||
+    (leadRow && ['contacted', 'trial_offered'].includes(leadRow.status))
+  ) {
+    return {
+      lifecycleStage: 'returning_lead',
+      isExistingMemberFromDb: false,
+      hasActiveLead: Boolean(leadRow && leadRow.status !== 'lost'),
+      hasActiveTrial: false,
+      crmCustomerName: crmCustomer?.full_name?.trim() || null,
+    };
   }
 
   return {
-    range: { fromDate, toDate },
-    kpis: {
-      newConversations,
-      totalConversations: convRows.length,
-      inboundMessages,
-      outboundMessages,
-      botReplies,
-      manualReplies,
-      handoffConversations,
-      botManagedConversations,
-      newCustomers,
-      newLeads,
-      whatsappLeads,
-      trialRequests,
-      scheduledTrials,
-      convertedLeads,
-      conversionRatePercent,
-      avgResponseMs,
-      medianResponseMs,
-      responseSamplesCount: responseTimes.length,
-      within3sPercent,
-      systemErrors: errRow?.cnt ?? 0,
-      fallbackRepliesCount,
-    },
-    dailySeries: Array.from(dailyMap.values()),
-    peakHours,
-    peakDays,
-    topTopics,
-    unansweredTopics,
-    dataNotes,
+    lifecycleStage: 'new_lead',
+    isExistingMemberFromDb: false,
+    hasActiveLead: Boolean(leadRow && leadRow.status !== 'lost'),
+    hasActiveTrial: false,
+    crmCustomerName: crmCustomer?.full_name?.trim() || null,
   };
 }
+
+// --- Customer 360° Chronological Timeline (read-only, strictly scoped to exact phone) ---
+
+const CORE_DIAGNOSTIC_TABLES = [
+  'conversations',
+  'messages',
+  'activity_logs',
+  'customers',
+  'leads',
+  'trial_sessions',
+  'tasks',
+  'membership_freeze_requests',
+  'conversation_summaries',
+  'admin_command_logs',
+  'arbox_sessions',
+  'bot_response_metrics',
+] as const;
+
+export function getCustomer360Timeline(customerId: number): Customer360Summary | null {
+  const customerRow = db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!customerRow) return null;
+
+  const customer = mapCustomerRow(customerRow);
+  const norm = normalizePhoneNumber(customer.phone) ?? customer.phone.trim();
+  const e164 = formatInternationalPhoneE164(customer.phone) ?? norm;
+  const phoneCandidates = Array.from(new Set([customer.phone.trim(), norm, e164].filter(Boolean)));
+  const phonePlaceholders = phoneCandidates.map(() => '?').join(', ');
+
+  const hasTable = (name: string): boolean =>
+    Boolean(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
+    );
+
+  // Locate conversation strictly by linked conversationId OR exact normalized phone candidate
+  let convRow:
+    | { id: string; contact_name: string; manual_takeover: number; last_message_at: string | null }
+    | undefined;
+  if (customer.conversationId) {
+    convRow = db
+      .prepare(
+        'SELECT id, contact_name, manual_takeover, last_message_at FROM conversations WHERE id = ? LIMIT 1'
+      )
+      .get(customer.conversationId) as typeof convRow;
+  }
+  if (!convRow && phoneCandidates.length > 0) {
+    convRow = db
+      .prepare(
+        `SELECT id, contact_name, manual_takeover, last_message_at
+         FROM conversations
+         WHERE phone IN (${phonePlaceholders})
+         ORDER BY last_message_at DESC
+         LIMIT 1`
+      )
+      .get(...phoneCandidates) as typeof convRow;
+  }
+
+  const conversationId = convRow?.id ?? null;
+  const lifecycle = classifyCustomerLifecycleByPhone({
+    phone: customer.phone,
+    conversationId: conversationId ?? '',
+  });
+
+  const timeline: CustomerTimelineEvent[] = [];
+  let messageCount = 0;
+  let inboundCount = 0;
+  let outboundCount = 0;
+
+  if (conversationId) {
+    const countRow = db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0) AS inbound,
+                COALESCE(SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END), 0) AS outbound
+         FROM messages WHERE conversation_id = ?`
+      )
+      .get(conversationId) as { total: number; inbound: number; outbound: number } | undefined;
+    messageCount = countRow?.total ?? 0;
+    inboundCount = countRow?.inbound ?? 0;
+    outboundCount = countRow?.outbound ?? 0;
+
+    const msgRows = db
+      .prepare(
+        `SELECT id, direction, sender_type, content, processing_status, created_at
+         FROM messages
+         WHERE conversation_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 30`
+      )
+      .all(conversationId) as Array<{
+      id: string;
+      direction: string;
+      sender_type: string;
+      content: string;
+      processing_status: string | null;
+      created_at: string;
+    }>;
+
+    for (const m of msgRows) {
+      const senderLabel =
+        m.sender_type === 'trainee' ? 'הודעה מלקוח' : m.sender_type === 'bot' ? 'מענה בוט' : 'הודעת מאמן';
+      timeline.push({
+        id: `msg:${m.id}`,
+        type: m.direction === 'inbound' ? 'message_inbound' : 'message_outbound',
+        title: senderLabel,
+        detail: (m.content || '').slice(0, 220),
+        status: m.processing_status ?? null,
+        occurredAt: m.created_at,
+      });
+    }
+  }
+
+  let summariesCount = 0;
+  if (hasTable('conversation_summaries') && (conversationId || phoneCandidates.length > 0)) {
+    const whereClause = conversationId
+      ? `conversation_id = ? OR customer_phone IN (${phonePlaceholders})`
+      : `customer_phone IN (${phonePlaceholders})`;
+    const params = conversationId ? [conversationId, ...phoneCandidates] : phoneCandidates;
+    const summaryRows = db
+      .prepare(
+        `SELECT id, topic, goal, interest_level, summary_text, created_at
+         FROM conversation_summaries
+         WHERE ${whereClause}
+         ORDER BY created_at DESC LIMIT 10`
+      )
+      .all(...params) as Array<{
+      id: number;
+      topic: string;
+      goal: string;
+      interest_level: string;
+      summary_text: string;
+      created_at: string;
+    }>;
+    summariesCount = summaryRows.length;
+    for (const s of summaryRows) {
+      timeline.push({
+        id: `sum:${s.id}`,
+        type: 'summary',
+        title: `סיכום שיחה${s.topic ? ` · ${s.topic}` : ''}`,
+        detail: (s.summary_text || '').slice(0, 240),
+        status: s.interest_level || null,
+        occurredAt: s.created_at,
+      });
+    }
+  }
+
+  let trialsCount = 0;
+  if (hasTable('trial_sessions') && phoneCandidates.length > 0) {
+    const trialRows = db
+      .prepare(
+        `SELECT id, class_name, session_date, session_time, status, payment_status, created_at
+         FROM trial_sessions
+         WHERE customer_id = ? OR phone IN (${phonePlaceholders})
+         ORDER BY created_at DESC LIMIT 15`
+      )
+      .all(customer.id, ...phoneCandidates) as Array<{
+      id: number;
+      class_name: string;
+      session_date: string;
+      session_time: string;
+      status: string;
+      payment_status: string;
+      created_at: string;
+    }>;
+    trialsCount = trialRows.length;
+    for (const t of trialRows) {
+      timeline.push({
+        id: `trial:${t.id}`,
+        type: 'trial',
+        title: `אימון ניסיון: ${t.class_name || 'כללי'}`,
+        detail: `${t.session_date} ${t.session_time} · תשלום: ${t.payment_status}`.trim(),
+        status: t.status,
+        occurredAt: t.created_at,
+      });
+    }
+  }
+
+  let freezeCount = 0;
+  if (hasTable('membership_freeze_requests') && phoneCandidates.length > 0) {
+    const freezeRows = db
+      .prepare(
+        `SELECT id, request_code, action_type, status, start_date, end_date, reason, created_at
+         FROM membership_freeze_requests
+         WHERE customer_phone IN (${phonePlaceholders})
+         ORDER BY created_at DESC LIMIT 15`
+      )
+      .all(...phoneCandidates) as Array<{
+      id: number;
+      request_code: string;
+      action_type: string;
+      status: string;
+      start_date: string | null;
+      end_date: string | null;
+      reason: string | null;
+      created_at: string;
+    }>;
+    freezeCount = freezeRows.length;
+    for (const f of freezeRows) {
+      const label = f.action_type === 'unfreeze' ? 'בקשת החזרה מהקפאה' : 'בקשת הקפאת מנוי';
+      const dates = f.start_date && f.end_date ? `${f.start_date} עד ${f.end_date}` : f.start_date || '';
+      timeline.push({
+        id: `freeze:${f.id}`,
+        type: 'freeze_request',
+        title: `${label} (${f.request_code})`,
+        detail: [dates, f.reason].filter(Boolean).join(' · ') || null,
+        status: f.status,
+        occurredAt: f.created_at,
+      });
+    }
+  }
+
+  let tasksCount = 0;
+  let openTasksCount = 0;
+  if (hasTable('tasks') && conversationId) {
+    const taskRows = db
+      .prepare(
+        `SELECT id, title, assignee, priority, status, due_date, created_at
+         FROM tasks
+         WHERE related_conversation_id = ?
+         ORDER BY created_at DESC LIMIT 15`
+      )
+      .all(conversationId) as Array<{
+      id: number;
+      title: string;
+      assignee: string;
+      priority: string;
+      status: string;
+      due_date: string | null;
+      created_at: string;
+    }>;
+    tasksCount = taskRows.length;
+    openTasksCount = taskRows.filter((t) => t.status !== 'completed').length;
+    for (const t of taskRows) {
+      timeline.push({
+        id: `task:${t.id}`,
+        type: 'task',
+        title: `משימה: ${t.title}`,
+        detail: [t.assignee ? `אחראי: ${t.assignee}` : '', t.due_date ? `יעד: ${t.due_date}` : '']
+          .filter(Boolean)
+          .join(' · ') || null,
+        status: t.status,
+        occurredAt: t.created_at,
+      });
+    }
+  }
+
+  let adminCmdCount = 0;
+  if (hasTable('admin_command_logs') && phoneCandidates.length > 0) {
+    const cmdRows = db
+      .prepare(
+        `SELECT id, command, raw_args, ok, result_summary, created_at
+         FROM admin_command_logs
+         WHERE sender_phone IN (${phonePlaceholders})
+         ORDER BY created_at DESC LIMIT 10`
+      )
+      .all(...phoneCandidates) as Array<{
+      id: number;
+      command: string;
+      raw_args: string;
+      ok: number;
+      result_summary: string;
+      created_at: string;
+    }>;
+    adminCmdCount = cmdRows.length;
+    for (const c of cmdRows) {
+      timeline.push({
+        id: `cmd:${c.id}`,
+        type: 'admin_command',
+        title: `פקודת ניהול: ${c.command}`,
+        detail: (c.result_summary || c.raw_args || '').slice(0, 160) || null,
+        status: c.ok === 1 ? 'ok' : 'error',
+        occurredAt: c.created_at,
+      });
+    }
+  }
+
+  if (hasTable('activity_logs') && conversationId) {
+    const actRows = db
+      .prepare(
+        `SELECT id, category, level, title, details, created_at
+         FROM activity_logs
+         WHERE conversation_id = ? AND category != 'message'
+         ORDER BY created_at DESC LIMIT 15`
+      )
+      .all(conversationId) as Array<{
+      id: number;
+      category: string;
+      level: string;
+      title: string;
+      details: string | null;
+      created_at: string;
+    }>;
+    for (const a of actRows) {
+      timeline.push({
+        id: `act:${a.id}`,
+        type: 'activity',
+        title: a.title,
+        detail: a.details ? a.details.slice(0, 180) : null,
+        status: a.level,
+        occurredAt: a.created_at,
+      });
+    }
+  }
+
+  timeline.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+
+  return {
+    customer,
+    lifecycleStage: lifecycle.lifecycleStage,
+    conversation: convRow
+      ? {
+          id: convRow.id,
+          contactName: convRow.contact_name || customer.fullName,
+          manualTakeover: convRow.manual_takeover === 1,
+          lastMessageAt: convRow.last_message_at,
+          messageCount,
+          inboundCount,
+          outboundCount,
+        }
+      : null,
+    counts: {
+      messages: messageCount,
+      summaries: summariesCount,
+      trials: trialsCount,
+      freezeRequests: freezeCount,
+      tasks: tasksCount,
+      openTasks: openTasksCount,
+      adminCommands: adminCmdCount,
+    },
+    timeline: timeline.slice(0, 80),
+  };
+}
+
+// --- Read-Only SQLite Database Health Diagnostics (cached 60s) ---
+
+export function getDatabaseHealthDiagnostics(): DatabaseHealthDiagnostics {
+  return runtimeCache.getTimed('monitoring:db_health', 60_000, () => {
+    const integrityRow = db.prepare('PRAGMA integrity_check').get() as
+      | Record<string, unknown>
+      | undefined;
+    const integrityCheck = String(
+      integrityRow ? Object.values(integrityRow)[0] ?? 'unknown' : 'unknown'
+    );
+
+    const journalRow = db.prepare('PRAGMA journal_mode').get() as
+      | Record<string, unknown>
+      | undefined;
+    const journalMode = String(
+      journalRow ? Object.values(journalRow)[0] ?? 'unknown' : 'unknown'
+    );
+
+    let fileSizeBytes = 0;
+    try {
+      fileSizeBytes = fs.statSync(DB_PATH).size;
+    } catch {
+      fileSizeBytes = 0;
+    }
+
+    const indexRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'")
+      .get() as { cnt: number } | undefined;
+    const indexCount = indexRow?.cnt ?? 0;
+
+    const existingTables = new Set(
+      (
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all() as Array<{ name: string }>
+      ).map((r) => r.name)
+    );
+
+    const tableCounts: Record<string, number> = {};
+    for (const tbl of CORE_DIAGNOSTIC_TABLES) {
+      if (!existingTables.has(tbl)) continue;
+      // tbl is strictly from the compile-time CORE_DIAGNOSTIC_TABLES allow-list
+      const row = db.prepare(`SELECT COUNT(*) AS cnt FROM ${tbl}`).get() as
+        | { cnt: number }
+        | undefined;
+      tableCounts[tbl] = row?.cnt ?? 0;
+    }
+
+    return {
+      integrityCheck,
+      journalMode,
+      fileSizeBytes,
+      indexCount,
+      checkedAt: new Date().toISOString(),
+      tableCounts,
+    };
+  });
+}
+

@@ -8,12 +8,14 @@ import {
   CheckSquare,
   FileText,
   LayoutDashboard,
+  Lightbulb,
   Link2,
   LogOut,
   MessageSquare,
   SlidersHorizontal,
   UserPlus,
   Users,
+  Workflow,
   X,
 } from 'lucide-react';
 import type { WhatsAppConnectionStatus } from '../../shared/types.ts';
@@ -31,6 +33,8 @@ export type NavSection =
   | 'tasks'
   | 'templates'
   | 'knowledge'
+  | 'insights'
+  | 'automations'
   | 'analytics'
   | 'monitoring'
   | 'settings';
@@ -61,6 +65,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'dashboard', label: 'לוח בקרה', icon: LayoutDashboard },
       { id: 'alerts', label: 'מרכז התראות', icon: Bell },
+      { id: 'insights', label: 'תובנות AI', icon: Lightbulb },
     ],
   },
   {
@@ -84,6 +89,7 @@ const NAV_GROUPS: Array<{
   {
     title: 'בוט ומערכת',
     items: [
+      { id: 'automations', label: 'אוטומציות', icon: Workflow },
       { id: 'knowledge', label: 'ידע של הסטודיו', icon: BookOpen },
       { id: 'analytics', label: 'אנליטיקה ודוחות', icon: BarChart3 },
       { id: 'monitoring', label: 'ניטור וגיבויים', icon: Activity },
@@ -110,11 +116,11 @@ export function Sidebar({
       : waStatus === 'reconnecting' || waStatus === 'qr_required'
         ? 'text-amber-400'
         : waStatus === 'error'
-          ? 'text-red-400'
+          ? 'text-rose-400'
           : 'text-slate-400';
 
   const navContent = (
-    <div className="flex h-full flex-col justify-between bg-[#0B1215] text-slate-200 border-l border-white/[0.07]">
+    <div className="flex h-full flex-col justify-between bg-[#080d17] text-slate-200 border-l border-white/[0.08]">
       <div className="flex flex-col min-h-0 flex-1">
         {/* Brand header */}
         <div className="flex items-center justify-between px-5 py-4 pt-[max(1rem,env(safe-area-inset-top))] border-b border-white/[0.08] shrink-0">
@@ -126,7 +132,7 @@ export function Sidebar({
             }}
             className="flex items-center gap-3 text-right min-w-0 group"
           >
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 flex items-center justify-center shadow-sm shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 via-teal-500 to-violet-600 flex items-center justify-center shadow-sm shrink-0">
               <span className="font-display text-sm font-extrabold tracking-tight text-white">
                 NL
               </span>
@@ -135,7 +141,7 @@ export function Sidebar({
               <span className="block font-display text-[15px] font-bold tracking-tight text-white leading-none truncate">
                 No Limits
               </span>
-              <span className="block text-[10px] font-medium text-teal-300/80 tracking-wider uppercase mt-1 truncate">
+              <span className="block text-[10px] font-medium text-sky-300/80 mt-1 truncate">
                 Studio Admin
               </span>
             </div>
@@ -144,7 +150,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onCloseMobile}
-            className="lg:hidden p-2 -ml-2 text-slate-400 hover:text-white rounded-lg focus-visible:outline-2 focus-visible:outline-teal-400"
+            className="lg:hidden p-2 -ml-2 text-slate-400 hover:text-white rounded-lg focus-visible:outline-2 focus-visible:outline-sky-400"
             aria-label="סגור תפריט"
           >
             <X className="w-5 h-5" />
@@ -158,7 +164,7 @@ export function Sidebar({
         >
           {NAV_GROUPS.map((group) => (
             <div key={group.title} className="space-y-1">
-              <p className="px-3 text-[10px] font-semibold text-slate-500 tracking-wide">
+              <p className="px-3 text-[11px] font-semibold text-slate-500">
                 {group.title}
               </p>
               <div className="space-y-0.5">
@@ -175,11 +181,11 @@ export function Sidebar({
                         : 0;
                   const counterTone =
                     item.id === 'alerts' && alertsCount > 0
-                      ? 'bg-red-500/20 text-red-300'
+                      ? 'text-rose-300 font-bold'
                       : item.id === 'conversations' && waitingHumanCount > 0
-                        ? 'bg-amber-500/20 text-amber-300'
+                        ? 'text-amber-300 font-bold'
                         : isActive
-                          ? 'text-teal-200'
+                          ? 'text-sky-300'
                           : 'text-slate-500';
 
                   return (
@@ -190,24 +196,22 @@ export function Sidebar({
                         onSelectSection(item.id);
                         onCloseMobile();
                       }}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-[13px] font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-teal-400 ${
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-[13px] font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-sky-400 ${
                         isActive
-                          ? 'bg-teal-600/20 text-white ring-1 ring-teal-500/35'
-                          : 'text-slate-300/90 hover:bg-white/[0.06] hover:text-white'
+                          ? 'bg-sky-500/15 text-white ring-1 ring-sky-400/30'
+                          : 'text-slate-300/85 hover:bg-white/[0.05] hover:text-white'
                       }`}
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         <Icon
                           className={`w-4 h-4 shrink-0 ${
-                            isActive ? 'text-teal-300' : 'text-slate-400'
+                            isActive ? 'text-sky-300' : 'text-slate-400'
                           }`}
                         />
                         <span className="truncate">{item.label}</span>
                       </span>
                       {counter > 0 && (
-                        <span
-                          className={`font-mono text-[10px] font-semibold tabular-nums px-1.5 py-0.5 rounded-md ${counterTone}`}
-                        >
+                        <span className={`font-mono text-[11px] tabular-nums ${counterTone}`}>
                           {counter}
                         </span>
                       )}
@@ -221,7 +225,7 @@ export function Sidebar({
       </div>
 
       {/* Live system status footer */}
-      <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-white/[0.08] bg-[#090F11] space-y-2.5 shrink-0">
+      <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-white/[0.08] bg-[#060a12] space-y-2.5 shrink-0">
         <div className="space-y-1.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="text-slate-400">מענה בוט</span>
@@ -240,7 +244,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onLogout}
-            className="w-full pt-2.5 border-t border-white/[0.08] flex items-center justify-center gap-2 text-xs font-medium text-slate-400 hover:text-red-300 transition-colors"
+            className="w-full pt-2.5 border-t border-white/[0.08] flex items-center justify-center gap-2 text-xs font-medium text-slate-400 hover:text-rose-300 transition-colors"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>יציאה מאזור הניהול</span>
@@ -259,7 +263,7 @@ export function Sidebar({
       {mobileOpen && (
         <div className="fixed inset-0 z-50 h-dvh lg:hidden flex nl-fade-in">
           <div
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
             onClick={onCloseMobile}
             aria-hidden="true"
           />

@@ -10,6 +10,8 @@ import {
 } from './auth.ts';
 import { arboxService, getArboxApiCapabilities } from './arboxService.ts';
 import { isAuthorizedManagerPhone } from './adminCommands.ts';
+import { runtimeCache } from './cache.ts';
+import { isValidIsoDate, toIsraelDateKey } from './studioDb.ts';
 import {
   executeManagerFreezeDecision,
   getFreezeRequestByCode,
@@ -18,6 +20,7 @@ import {
   type FreezeActionType,
   type FreezeRequestStatus,
 } from './freezeService.ts';
+import type { DashboardPeriodBucket, DashboardPeriodComparison } from '../shared/types.ts';
 
 const ALLOWED_FREEZE_STATUS_FILTERS = new Set<string>([
   'all',
@@ -56,6 +59,7 @@ import {
 import { isExternalWebhookConfigured } from './externalAlert.ts';
 import {
   addBlockedNumber,
+  db,
   getBotSettings,
   getConversationById,
   getDashboardMetrics,
@@ -72,12 +76,27 @@ import {
   updateBlockedNumberNote,
   updateBotSettings,
 } from './db.ts';
+import {
+  generateAndSaveRealConversationSummary,
+  getAiInsightsReport,
+  getRealStructuredSummaryForConversation,
+} from './insightsService.ts';
+import {
+  listAutomationLogs,
+  listAutomationRules,
+  runAutomationRule,
+  updateAutomationRule,
+} from './automationService.ts';
 import { eventBus } from './eventBus.ts';
 import { formatInternationalPhoneE164, parsePhoneListE164 } from './phone.ts';
 import { whatsappManager } from './whatsappService.ts';
 import type {
   ActivityCategory,
+  DashboardExtendedStats,
   DashboardSummary,
+  GlobalSearchResult,
+  LeadPipelineStage,
+  LeadStatus,
   ManagerAlertQueueStatus,
   ManagerAlertType,
 } from '../shared/types.ts';
@@ -268,6 +287,211 @@ apiRouter.get('/dashboard', (_req: Request, res: Response) => {
   const metrics = getDashboardMetrics();
   const recentLogs = listActivityLogs({ limit: 8 });
   const recentConversations = listConversations().slice(0, 6);
+  const arboxStatus = arboxService.getStatusSummary();
+
+  const tableExists = (name: string): boolean =>
+    Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+
+  let customersContactedCount = metrics.activeConversations;
+  let existingCustomersCount = 0;
+  let newLeadsCount = 0;
+  let openLeadsCount = 0;
+  let interestedCount = 0;
+  let completedRegistrationsCount = 0;
+  let trialsBookedCount = 0;
+  let openTasksCount = 0;
+  let overdueTasksCount = 0;
+  let pendingFreezeCount = 0;
+  let pendingUnfreezeCount = 0;
+  let failedMessagesCount = 0;
+
+  const todayYmd = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jerusalem',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+
+  try {
+    const convTotal = db.prepare('SELECT COUNT(*) AS cnt FROM conversations').get() as { cnt: number };
+    customersContactedCount = convTotal?.cnt ?? metrics.activeConversations;
+    if (tableExists('customers')) {
+      const r = db.prepare('SELECT COUNT(*) AS cnt FROM customers').get() as { cnt: number };
+      existingCustomersCount = r?.cnt ?? 0;
+    }
+    if (tableExists('leads')) {
+      const newR = db.prepare("SELECT COUNT(*) AS cnt FROM leads WHERE status = 'new'").get() as { cnt: number };
+      const openR = db
+        .prepare("SELECT COUNT(*) AS cnt FROM leads WHERE status NOT IN ('converted', 'lost')")
+        .get() as { cnt: number };
+      const convR = db.prepare("SELECT COUNT(*) AS cnt FROM leads WHERE status = 'converted'").get() as { cnt: number };
+      const leadCols = db.prepare('PRAGMA table_info(leads)').all() as Array<{ name: string }>;
+      const hasPipelineStage = leadCols.some((c) => c.name === 'pipeline_stage');
+      const intR = hasPipelineStage
+        ? (db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM leads
+               WHERE status IN ('contacted', 'trial_offered')
+                  OR pipeline_stage IN ('interested', 'in_conversation', 'awaiting_decision')`
+            )
+            .get() as { cnt: number })
+        : (db
+            .prepare("SELECT COUNT(*) AS cnt FROM leads WHERE status IN ('contacted', 'trial_offered')")
+            .get() as { cnt: number });
+      newLeadsCount = newR?.cnt ?? 0;
+      openLeadsCount = openR?.cnt ?? 0;
+      interestedCount = intR?.cnt ?? 0;
+      completedRegistrationsCount = convR?.cnt ?? 0;
+    }
+    if (tableExists('trial_sessions')) {
+      const tr = db
+        .prepare("SELECT COUNT(*) AS cnt FROM trial_sessions WHERE status IN ('requested', 'scheduled', 'completed')")
+        .get() as { cnt: number };
+      trialsBookedCount = tr?.cnt ?? 0;
+    }
+    if (tableExists('tasks')) {
+      const ot = db
+        .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'completed'")
+        .get() as { cnt: number };
+      const od = db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'completed' AND due_date IS NOT NULL AND substr(due_date, 1, 10) < ?"
+        )
+        .get(todayYmd) as { cnt: number };
+      openTasksCount = ot?.cnt ?? 0;
+      overdueTasksCount = od?.cnt ?? 0;
+    }
+    if (tableExists('membership_freeze_requests')) {
+      const fr = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM membership_freeze_requests
+           WHERE action_type = 'freeze' AND status IN ('pending_approval', 'approved_pending_manual_action', 'needs_review')`
+        )
+        .get() as { cnt: number };
+      const ufr = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM membership_freeze_requests
+           WHERE action_type = 'unfreeze' AND status IN ('pending_approval', 'approved_pending_manual_action', 'needs_review')`
+        )
+        .get() as { cnt: number };
+      pendingFreezeCount = fr?.cnt ?? 0;
+      pendingUnfreezeCount = ufr?.cnt ?? 0;
+    }
+    const msgCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
+    if (msgCols.some((c) => c.name === 'processing_status')) {
+      const fm = db
+        .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE processing_status = 'failed'")
+        .get() as { cnt: number };
+      failedMessagesCount = fm?.cnt ?? 0;
+    }
+  } catch {
+    // Keep safe zero defaults if optional table missing
+  }
+
+  // Real Today vs Week vs Month comparison (cached 15s for lightweight polling)
+  const periodComparison: DashboardPeriodComparison = runtimeCache.getTimed(
+    `dashboard-periods:${todayYmd}`,
+    15_000,
+    () => {
+      const shiftYmd = (ymd: string, delta: number): string => {
+        const dt = new Date(`${ymd}T00:00:00Z`);
+        dt.setUTCDate(dt.getUTCDate() + delta);
+        return dt.toISOString().slice(0, 10);
+      };
+      const weekFrom = shiftYmd(todayYmd, -6);
+      const monthFrom = `${todayYmd.slice(0, 7)}-01`;
+      const earliest = weekFrom < monthFrom ? weekFrom : monthFrom;
+      const sinceIso = `${shiftYmd(earliest, -1)}T00:00:00.000Z`;
+
+      const emptyBucket = (label: string, fromDate: string): DashboardPeriodBucket => ({
+        label,
+        fromDate,
+        toDate: todayYmd,
+        newLeads: 0,
+        conversions: 0,
+        trials: 0,
+        inboundMessages: 0,
+        outboundMessages: 0,
+        newConversations: 0,
+      });
+
+      const todayB = emptyBucket('היום', todayYmd);
+      const weekB = emptyBucket('7 ימים אחרונים', weekFrom);
+      const monthB = emptyBucket('החודש הנוכחי', monthFrom);
+
+      const bump = (dateKey: string, field: keyof Omit<DashboardPeriodBucket, 'label' | 'fromDate' | 'toDate'>) => {
+        if (!dateKey) return;
+        if (dateKey === todayYmd) todayB[field] += 1;
+        if (dateKey >= weekFrom && dateKey <= todayYmd) weekB[field] += 1;
+        if (dateKey >= monthFrom && dateKey <= todayYmd) monthB[field] += 1;
+      };
+
+      try {
+        const msgs = db
+          .prepare('SELECT direction, created_at FROM messages WHERE created_at >= ?')
+          .all(sinceIso) as Array<{ direction: string; created_at: string }>;
+        for (const m of msgs) {
+          bump(toIsraelDateKey(m.created_at), m.direction === 'inbound' ? 'inboundMessages' : 'outboundMessages');
+        }
+        const convs = db
+          .prepare('SELECT created_at FROM conversations WHERE created_at >= ?')
+          .all(sinceIso) as Array<{ created_at: string }>;
+        for (const c of convs) {
+          bump(toIsraelDateKey(c.created_at), 'newConversations');
+        }
+        if (tableExists('leads')) {
+          const lds = db
+            .prepare('SELECT status, created_at FROM leads WHERE created_at >= ?')
+            .all(sinceIso) as Array<{ status: string; created_at: string }>;
+          for (const l of lds) {
+            const dk = toIsraelDateKey(l.created_at);
+            bump(dk, 'newLeads');
+            if (l.status === 'converted') bump(dk, 'conversions');
+          }
+        }
+        if (tableExists('trial_sessions')) {
+          const trs = db
+            .prepare('SELECT created_at FROM trial_sessions WHERE created_at >= ?')
+            .all(sinceIso) as Array<{ created_at: string }>;
+          for (const t of trs) {
+            bump(toIsraelDateKey(t.created_at), 'trials');
+          }
+        }
+      } catch {
+        // Keep honest zeros if optional table missing
+      }
+
+      return { today: todayB, week: weekB, month: monthB };
+    }
+  );
+
+  const extendedStats: DashboardExtendedStats = {
+    customersContactedCount,
+    newLeadsCount,
+    openLeadsCount,
+    interestedCount,
+    completedRegistrationsCount,
+    existingCustomersCount,
+    trialsBookedCount,
+    openTasksCount,
+    overdueTasksCount,
+    activeMembershipsCount: null, // Never fabricate; Arbox bulk active membership count is not verified
+    pendingFreezeCount,
+    pendingUnfreezeCount,
+    sentMessagesCount: metrics.sentMessages,
+    failedMessagesCount,
+    handoffConversationsCount: metrics.manualTakeoverCount,
+    arboxStatus: arboxStatus.connectionStatus,
+    arboxLastSyncAt: arboxStatus.lastSyncAt,
+    arboxIsDataFresh: arboxStatus.isDataFresh,
+    arboxDataAgeSeconds: arboxStatus.dataAgeSeconds,
+    arboxLastErrorMessage: arboxStatus.lastErrorMessage,
+    arboxSyncedSessionsCount: arboxStatus.syncedSessionsCount,
+    arboxErrorCount: arboxStatus.errorCount,
+    serverUptimeSeconds: Math.floor(process.uptime()),
+    memoryHeapUsedMb: Math.round((process.memoryUsage().heapUsed / (1024 * 1024)) * 10) / 10,
+    periodComparison,
+  };
 
   const summary: DashboardSummary = {
     botActive: settings.isActive,
@@ -276,6 +500,7 @@ apiRouter.get('/dashboard', (_req: Request, res: Response) => {
     geminiConfigured: isGeminiConfigured(),
     health: whatsappManager.getHealthSnapshot(),
     metrics,
+    extendedStats,
     recentLogs,
     recentConversations,
   };
@@ -1124,6 +1349,512 @@ apiRouter.post('/arbox/payments/:id/retry-confirmation', async (req: Request, re
     error: result.error ?? null,
     summary: getArboxPaymentSummary(40),
   });
+});
+
+// --- AI Insights, Smart Automations, Global Search, Summaries & Export ---
+
+const utilityRateLimit = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 40,
+  message: 'יותר מדי בקשות בדקה. המתן מעט ונסה שוב.',
+});
+
+apiRouter.get('/insights', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const days = Number(req.query.days) || 30;
+  try {
+    const report = getAiInsightsReport(days);
+    res.json(report);
+  } catch {
+    res.status(500).json({ error: 'שגיאה בהפקת תובנות מבוססות נתונים.' });
+  }
+});
+
+apiRouter.get('/automations', (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  res.json({
+    rules: listAutomationRules(),
+    logs: listAutomationLogs(60),
+  });
+});
+
+apiRouter.get('/automations/logs', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const limit = Number(req.query.limit) || 60;
+  res.json({ logs: listAutomationLogs(limit) });
+});
+
+apiRouter.patch('/automations/:key', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const key = String(req.params.key || '').trim();
+  const updated = updateAutomationRule(key, {
+    ...(typeof req.body?.enabled === 'boolean' ? { enabled: req.body.enabled } : {}),
+    ...(typeof req.body?.thresholdValue === 'number' ? { thresholdValue: req.body.thresholdValue } : {}),
+    ...(typeof req.body?.cooldownHours === 'number' ? { cooldownHours: req.body.cooldownHours } : {}),
+  });
+  if (!updated) {
+    res.status(404).json({ error: 'חוק האוטומציה לא נמצא.' });
+    return;
+  }
+  logActivity({
+    category: 'bot_action',
+    level: 'info',
+    title: `עודכנה אוטומציה: ${updated.title}`,
+    details: `מצב: ${updated.enabled ? 'פעיל' : 'מושבת'} · סף: ${updated.thresholdValue} ${updated.thresholdUnit}`,
+  });
+  res.json({ rule: updated });
+});
+
+apiRouter.post('/automations/:key/run', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const key = String(req.params.key || '').trim();
+  const dryRun = req.body?.dryRun === true;
+  const result = runAutomationRule(key, {
+    enqueueAlerts: !dryRun,
+    allowDisabled: true,
+  });
+  if (!result) {
+    res.status(404).json({ error: 'חוק האוטומציה לא נמצא.' });
+    return;
+  }
+  res.json(result);
+});
+
+apiRouter.get('/conversations/:id/summary', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const id = safeDecodeId(String(req.params.id || ''));
+  if (!id) {
+    res.status(400).json({ error: 'מזהה שיחה אינו תקין.' });
+    return;
+  }
+  const conv = getConversationById(id);
+  if (!conv) {
+    res.status(404).json({ error: 'השיחה לא נמצאה.' });
+    return;
+  }
+  res.json({ insight: getRealStructuredSummaryForConversation(id) });
+});
+
+apiRouter.post('/conversations/:id/summary', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const id = safeDecodeId(String(req.params.id || ''));
+  if (!id) {
+    res.status(400).json({ error: 'מזהה שיחה אינו תקין.' });
+    return;
+  }
+  const insight = generateAndSaveRealConversationSummary(id);
+  if (!insight) {
+    res.status(404).json({ error: 'אין מספיק הודעות בשיחה זו להפקת סיכום.' });
+    return;
+  }
+  res.status(201).json({ insight });
+});
+
+apiRouter.get('/search', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+  const empty: GlobalSearchResult = {
+    query: q,
+    conversations: [],
+    customers: [],
+    leads: [],
+    freezeRequests: [],
+    tasks: [],
+    activityLogs: [],
+  };
+  if (q.length < 2) {
+    res.json(empty);
+    return;
+  }
+
+  const like = `%${q}%`;
+  const hasTable = (name: string) =>
+    Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+
+  const conversations = db
+    .prepare(
+      `SELECT c.id, c.contact_name, c.phone, c.manual_takeover,
+              (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_message_text
+       FROM conversations c
+       WHERE c.contact_name LIKE ? OR c.phone LIKE ?
+       ORDER BY c.last_message_at DESC
+       LIMIT 8`
+    )
+    .all(like, like) as Array<{
+    id: string;
+    contact_name: string;
+    phone: string;
+    manual_takeover: number;
+    last_message_text: string | null;
+  }>;
+
+  const customers = hasTable('customers')
+    ? (db
+        .prepare(
+          `SELECT id, full_name, phone, status FROM customers
+           WHERE full_name LIKE ? OR phone LIKE ? OR COALESCE(notes, '') LIKE ?
+           ORDER BY updated_at DESC LIMIT 8`
+        )
+        .all(like, like, like) as Array<{
+        id: number;
+        full_name: string;
+        phone: string;
+        status: GlobalSearchResult['customers'][number]['status'];
+      }>)
+    : [];
+
+  const leads = hasTable('leads')
+    ? (db
+        .prepare(
+          `SELECT id, full_name, phone, status, pipeline_stage FROM leads
+           WHERE full_name LIKE ? OR phone LIKE ? OR COALESCE(interest_note, '') LIKE ?
+           ORDER BY updated_at DESC LIMIT 8`
+        )
+        .all(like, like, like) as Array<{
+        id: number;
+        full_name: string;
+        phone: string;
+        status: LeadStatus;
+        pipeline_stage: string | null;
+      }>)
+    : [];
+
+  const freezeRequests = hasTable('membership_freeze_requests')
+    ? (db
+        .prepare(
+          `SELECT request_code, action_type, customer_name, customer_phone, status, start_date, end_date
+           FROM membership_freeze_requests
+           WHERE request_code LIKE ? OR COALESCE(customer_name, '') LIKE ? OR customer_phone LIKE ?
+           ORDER BY updated_at DESC LIMIT 8`
+        )
+        .all(like, like, like) as Array<{
+        request_code: string;
+        action_type: 'freeze' | 'unfreeze';
+        customer_name: string | null;
+        customer_phone: string;
+        status: string;
+        start_date: string | null;
+        end_date: string | null;
+      }>)
+    : [];
+
+  const tasks = hasTable('tasks')
+    ? (db
+        .prepare(
+          `SELECT id, title, status, priority, assignee, due_date FROM tasks
+           WHERE title LIKE ? OR COALESCE(description, '') LIKE ? OR COALESCE(assignee, '') LIKE ?
+           ORDER BY updated_at DESC LIMIT 8`
+        )
+        .all(like, like, like) as Array<{
+        id: number;
+        title: string;
+        status: NonNullable<GlobalSearchResult['tasks']>[number]['status'];
+        priority: NonNullable<GlobalSearchResult['tasks']>[number]['priority'];
+        assignee: string;
+        due_date: string | null;
+      }>)
+    : [];
+
+  const activityLogs = hasTable('activity_logs')
+    ? (db
+        .prepare(
+          `SELECT id, category, level, title, created_at FROM activity_logs
+           WHERE title LIKE ? OR COALESCE(details, '') LIKE ?
+           ORDER BY created_at DESC, id DESC LIMIT 8`
+        )
+        .all(like, like) as Array<{
+        id: number;
+        category: NonNullable<GlobalSearchResult['activityLogs']>[number]['category'];
+        level: NonNullable<GlobalSearchResult['activityLogs']>[number]['level'];
+        title: string;
+        created_at: string;
+      }>)
+    : [];
+
+  const result: GlobalSearchResult = {
+    query: q,
+    conversations: conversations.map((c) => ({
+      id: c.id,
+      contactName: c.contact_name || c.phone,
+      phone: formatInternationalPhoneE164(c.phone) ?? c.phone,
+      lastMessageText: c.last_message_text,
+      manualTakeover: c.manual_takeover === 1,
+    })),
+    customers: customers.map((c) => ({
+      id: c.id,
+      fullName: c.full_name,
+      phone: c.phone,
+      status: c.status,
+    })),
+    leads: leads.map((l) => ({
+      id: l.id,
+      fullName: l.full_name,
+      phone: l.phone,
+      status: l.status,
+      pipelineStage: (l.pipeline_stage as LeadPipelineStage) || (l.status as LeadPipelineStage) || 'new',
+    })),
+    freezeRequests: freezeRequests.map((f) => ({
+      requestCode: f.request_code,
+      actionType: f.action_type,
+      customerName: f.customer_name,
+      customerPhone: f.customer_phone,
+      status: f.status,
+      startDate: f.start_date,
+      endDate: f.end_date,
+    })),
+    tasks: tasks.map((t) => ({
+      id: t.id,
+      title: t.title,
+      status: t.status,
+      priority: t.priority,
+      assignee: t.assignee,
+      dueDate: t.due_date,
+    })),
+    activityLogs: activityLogs.map((a) => ({
+      id: a.id,
+      category: a.category,
+      level: a.level,
+      title: a.title,
+      createdAt: a.created_at,
+    })),
+  };
+
+  res.json(result);
+});
+
+function escapeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  // Neutralize spreadsheet formula injection (=, +, -, @, tab, CR)
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function maskPhoneTail(phone: unknown): string {
+  const digits = String(phone ?? '').replace(/\D/g, '');
+  if (digits.length < 4) return '****';
+  return `***-${digits.slice(-4)}`;
+}
+
+function tableExistsForExport(name: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
+  );
+}
+
+apiRouter.get('/export/:type', utilityRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const rawType = String(req.params.type || '').trim();
+  const exportType = rawType === 'activity' ? 'logs' : rawType;
+  const format = req.query.format === 'json' ? 'json' : 'csv';
+
+  const fromDateParam =
+    typeof req.query.fromDate === 'string' && req.query.fromDate.trim()
+      ? req.query.fromDate.trim()
+      : undefined;
+  const toDateParam =
+    typeof req.query.toDate === 'string' && req.query.toDate.trim()
+      ? req.query.toDate.trim()
+      : undefined;
+
+  if (fromDateParam !== undefined && !isValidIsoDate(fromDateParam)) {
+    res.status(400).json({ error: 'תאריך ההתחלה אינו תקין (נדרש פורמט YYYY-MM-DD).' });
+    return;
+  }
+  if (toDateParam !== undefined && !isValidIsoDate(toDateParam)) {
+    res.status(400).json({ error: 'תאריך הסיום אינו תקין (נדרש פורמט YYYY-MM-DD).' });
+    return;
+  }
+  if (fromDateParam && toDateParam && fromDateParam > toDateParam) {
+    res.status(400).json({ error: 'תאריך ההתחלה חייב להיות מוקדם או שווה לתאריך הסיום.' });
+    return;
+  }
+
+  const inExportRange = (iso: unknown): boolean => {
+    if (!fromDateParam && !toDateParam) return true;
+    const dk = toIsraelDateKey(String(iso ?? ''));
+    if (!dk) return false;
+    if (fromDateParam && dk < fromDateParam) return false;
+    if (toDateParam && dk > toDateParam) return false;
+    return true;
+  };
+
+  let rows: Array<Record<string, unknown>> = [];
+  let fileBase = rawType;
+
+  if (exportType === 'leads') {
+    const rawRows = tableExistsForExport('leads')
+      ? (db
+          .prepare(
+            `SELECT id, full_name, phone, source, status, COALESCE(pipeline_stage, status) AS pipeline_stage, assigned_to, follow_up_at, interest_note, created_at, updated_at
+             FROM leads ORDER BY updated_at DESC LIMIT 2000`
+          )
+          .all() as Array<Record<string, unknown>>)
+      : [];
+    rows = rawRows.filter((r) => inExportRange(r.created_at));
+    fileBase = 'no-limits-leads';
+  } else if (exportType === 'conversions') {
+    const rawRows = tableExistsForExport('leads')
+      ? (db
+          .prepare(
+            `SELECT id, full_name, phone, source, status, COALESCE(pipeline_stage, status) AS pipeline_stage, converted_customer_id, created_at, updated_at
+             FROM leads WHERE status = 'converted' ORDER BY updated_at DESC LIMIT 2000`
+          )
+          .all() as Array<Record<string, unknown>>)
+      : [];
+    rows = rawRows.filter((r) => inExportRange(r.created_at));
+    fileBase = 'no-limits-conversions';
+  } else if (exportType === 'customers') {
+    const rawRows = tableExistsForExport('customers')
+      ? (db
+          .prepare(
+            `SELECT id, full_name, phone, email, status, notes, tags_json, created_at, updated_at
+             FROM customers ORDER BY updated_at DESC LIMIT 2000`
+          )
+          .all() as Array<Record<string, unknown>>)
+      : [];
+    rows = rawRows.filter((r) => inExportRange(r.created_at));
+    fileBase = 'no-limits-customers';
+  } else if (exportType === 'tasks') {
+    const rawRows = tableExistsForExport('tasks')
+      ? (db
+          .prepare(
+            `SELECT id, title, description, assignee, due_date, priority, status, related_conversation_id, created_at, updated_at
+             FROM tasks ORDER BY created_at DESC LIMIT 2000`
+          )
+          .all() as Array<Record<string, unknown>>)
+      : [];
+    rows = rawRows.filter((r) => inExportRange(r.created_at));
+    fileBase = 'no-limits-tasks';
+  } else if (exportType === 'conversations') {
+    // Privacy-preserving summary export (masked phone tail, NO raw message transcript dumps)
+    const rawRows = db
+      .prepare(
+        `SELECT c.id,
+                c.phone,
+                c.manual_takeover,
+                c.created_at,
+                c.last_message_at,
+                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.direction = 'inbound') AS inbound_count,
+                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.direction = 'outbound') AS outbound_count,
+                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.sender_type = 'bot') AS bot_replies,
+                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.sender_type = 'trainer') AS manual_replies
+         FROM conversations c
+         ORDER BY c.last_message_at DESC
+         LIMIT 2000`
+      )
+      .all() as Array<Record<string, unknown>>;
+    rows = rawRows
+      .filter((r) => inExportRange(r.last_message_at || r.created_at))
+      .map((r) => ({
+        conversation_id: r.id,
+        phone_masked: maskPhoneTail(r.phone),
+        manual_takeover: Number(r.manual_takeover) === 1 ? 'כן' : 'לא',
+        inbound_count: r.inbound_count,
+        outbound_count: r.outbound_count,
+        bot_replies: r.bot_replies,
+        manual_replies: r.manual_replies,
+        created_at: r.created_at,
+        last_message_at: r.last_message_at,
+      }));
+    fileBase = 'no-limits-conversations-summary';
+  } else if (exportType === 'automations') {
+    const ruleRows = tableExistsForExport('automation_rules')
+      ? (db
+          .prepare(
+            `SELECT rule_key, title, enabled, threshold_value, threshold_unit, last_run_at, last_triggered_count, total_triggered_count, updated_at
+             FROM automation_rules ORDER BY rule_key ASC`
+          )
+          .all() as Array<Record<string, unknown>>)
+      : [];
+    const logRows = tableExistsForExport('automation_logs')
+      ? (db
+          .prepare(
+            `SELECT rule_key, severity, summary, matched_count, alert_enqueued, created_at
+             FROM automation_logs ORDER BY created_at DESC LIMIT 1000`
+          )
+          .all() as Array<Record<string, unknown>>)
+      : [];
+    const filteredLogs = logRows.filter((l) => inExportRange(l.created_at));
+    rows = [
+      ...ruleRows.map((r) => ({
+        record_type: 'rule',
+        rule_key: r.rule_key,
+        title_or_summary: r.title,
+        status_or_severity: Number(r.enabled) === 1 ? 'enabled' : 'disabled',
+        count: r.total_triggered_count,
+        alert_enqueued: '',
+        timestamp: r.last_run_at || r.updated_at,
+      })),
+      ...filteredLogs.map((l) => ({
+        record_type: 'log',
+        rule_key: l.rule_key,
+        title_or_summary: l.summary,
+        status_or_severity: l.severity,
+        count: l.matched_count,
+        alert_enqueued: Number(l.alert_enqueued) === 1 ? 'כן' : 'לא',
+        timestamp: l.created_at,
+      })),
+    ];
+    fileBase = 'no-limits-automations';
+  } else if (exportType === 'freeze_requests') {
+    const rawRows = tableExistsForExport('membership_freeze_requests')
+      ? (db
+          .prepare(
+            `SELECT request_code, action_type, customer_name, customer_phone, status, start_date, end_date, duration_days, hold_reason_id, approved_by_name, executed_at, created_at
+             FROM membership_freeze_requests ORDER BY created_at DESC LIMIT 1000`
+          )
+          .all() as Array<Record<string, unknown>>)
+      : [];
+    rows = rawRows.filter((r) => inExportRange(r.created_at));
+    fileBase = 'no-limits-freeze-requests';
+  } else if (exportType === 'logs') {
+    const rawRows = db
+      .prepare(
+        `SELECT id, category, level, title, details, created_at
+         FROM activity_logs ORDER BY created_at DESC LIMIT 1000`
+      )
+      .all() as Array<Record<string, unknown>>;
+    rows = rawRows.filter((r) => inExportRange(r.created_at));
+    fileBase = rawType === 'activity' ? 'no-limits-activity-report' : 'no-limits-activity-logs';
+  } else {
+    res.status(400).json({ error: 'סוג ייצוא אינו נתמך.' });
+    return;
+  }
+
+  logActivity({
+    category: 'bot_action',
+    level: 'info',
+    title: `בוצע ייצוא נתונים מורשה (${rawType})`,
+    details: `פורמט: ${format.toUpperCase()} · שורות: ${rows.length}${fromDateParam || toDateParam ? ` · טווח: ${fromDateParam ?? 'התחלה'}–${toDateParam ?? 'היום'}` : ''}`,
+  });
+
+  if (format === 'json') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileBase}.json"`);
+    res.send(
+      JSON.stringify(
+        {
+          exportedAt: new Date().toISOString(),
+          reportType: rawType,
+          range: { fromDate: fromDateParam ?? null, toDate: toDateParam ?? null },
+          count: rows.length,
+          rows,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  const headers = rows.length > 0 ? Object.keys(rows[0]) : [];
+  const csvLines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((r) => headers.map((h) => escapeCsvCell(r[h])).join(',')),
+  ];
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${fileBase}.csv"`);
+  res.send(`\uFEFF${csvLines.join('\n')}`);
 });
 
 apiRouter.get('/events', (req: Request, res: Response) => {

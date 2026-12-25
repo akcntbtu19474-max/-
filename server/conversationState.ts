@@ -2,6 +2,7 @@ import { TRIAL_PAYMENT_URL, WEEKLY_SCHEDULE, type StudioInfoSubType } from './st
 import type {
   ConversationQuestionType,
   ConversationStateRecord,
+  CustomerLifecycleStage,
   CustomerSegment,
   ObjectionType,
   SalesStage,
@@ -126,6 +127,25 @@ export function normalizeForIntentMatching(raw: string): string {
     .replace(/ישמקום/g, 'יש מקום')
     .replace(/מתיפתוח/g, 'מתי פתוח')
     .replace(/איפהאתם/g, 'איפה אתם')
+    .replace(/מהלוז|מהלו"ז|מלוז/g, 'מה לוח שעות')
+    .replace(/כממה/g, 'כמה')
+    .replace(/אייך(?![א-ת])/g, 'איך')
+    .replace(/תשלחלי|שלחילי|שלחלי/g, 'שלח לי')
+    .replace(/להקפא(?![א-ת])/g, 'להקפיא')
+    .replace(/מהקפא|(?<![א-ת])הקפא(?![א-ת])/g, 'הקפאה')
+    .replace(/מחכיםלי|מחיריםלי/g, 'מחירים')
+    .replace(/מחרי(?=\s|$|[?!.])/g, 'מחיר')
+    .replace(/נסייון|אימונניסיון|אימוןנסיוני/g, 'אימון ניסיון')
+    .replace(/חצישנתי/g, 'חצי שנתי')
+    .replace(/תמנוי(?![א-ת])/g, 'את המנוי')
+    .replace(/תבקשה(?![א-ת])/g, 'את הבקשה')
+    .replace(/תאימון(?![א-ת])/g, 'את האימון')
+    .replace(/תההקפאה|תהקפאה(?![א-ת])/g, 'את ההקפאה')
+    .replace(/באלי|באלי\s+/g, 'בא לי ')
+    .replace(/ד["']?א(?=\s|$|[,.:])/g, 'אגב')
+    .replace(/תכל'?ס/g, 'תכלס')
+    .replace(/סבבוש|סבב(?=\s|$|[!.])/g, 'סבבה')
+    .replace(/סטאטוס/g, 'סטטוס')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -198,6 +218,7 @@ export type RankedIntentCategory =
   | 'trial_payment_link'
   | 'discount_honest'
   | 'existing_service'
+  | 'request_status'
   | 'reschedule_empathy'
   | 'objection_hesitation'
   | 'arbox_live_query'
@@ -235,6 +256,10 @@ export interface ResolvedTurnContext {
   topicSwitched: boolean;
   isExistingMember: boolean;
   existingServiceTopic: ExistingServiceTopic | null;
+  isRequestStatusQuery: boolean;
+  isComplaint: boolean;
+  isMultiQuestion: boolean;
+  detectedGoal: string | null;
   isAffirmative: boolean;
   isNegative: boolean;
   detectedPlan: PricingPlanKey | null;
@@ -260,6 +285,7 @@ export interface ResolvedTurnContext {
   allowArboxLookup: boolean;
   primaryIntent: RankedIntentCategory;
   rankedIntents: RankedIntentCategory[];
+  detectedSubstantiveIntents: RankedIntentCategory[];
 }
 
 const NAME_STOP_WORDS = new Set([
@@ -552,6 +578,7 @@ export function rankTurnIntent(signals: {
   isTrialPaymentLinkRequest: boolean;
   isDiscountRequest: boolean;
   existingServiceTopic: ExistingServiceTopic | null;
+  isRequestStatusQuery: boolean;
   isRescheduleRequest: boolean;
   detectedObjection: ObjectionType | null;
   isBackgroundClassMention: boolean;
@@ -577,6 +604,7 @@ export function rankTurnIntent(signals: {
   if (signals.toneHint === 'frustrated') ranked.push('frustrated_complaint');
   if (signals.isTrialPaymentLinkRequest) ranked.push('trial_payment_link');
   if (signals.isDiscountRequest) ranked.push('discount_honest');
+  if (signals.isRequestStatusQuery) ranked.push('request_status');
   if (signals.existingServiceTopic) ranked.push('existing_service');
   if (signals.isRescheduleRequest) ranked.push('reschedule_empathy');
   if (signals.detectedObjection) ranked.push('objection_hesitation');
@@ -590,6 +618,7 @@ export function rankTurnIntent(signals: {
     !signals.isPromptInjectionSuspected &&
     !signals.isTrialPaymentLinkRequest &&
     !signals.isDiscountRequest &&
+    !signals.isRequestStatusQuery &&
     !signals.existingServiceTopic &&
     !signals.isRescheduleRequest &&
     !signals.isStudioInfoTopic &&
@@ -618,6 +647,7 @@ export function rankTurnIntent(signals: {
     'frustrated_complaint',
     'trial_payment_link',
     'discount_honest',
+    'request_status',
     'existing_service',
     'reschedule_empathy',
     'objection_hesitation',
@@ -632,6 +662,7 @@ export function rankTurnIntent(signals: {
     !signals.isBotErrorComplaint &&
     !signals.isPromptInjectionSuspected &&
     !signals.isTrialPaymentLinkRequest &&
+    !signals.isRequestStatusQuery &&
     !signals.existingServiceTopic &&
     !signals.isRescheduleRequest &&
     !signals.isStudioInfoTopic &&
@@ -809,18 +840,50 @@ export function detectInterestedClassTypes(text: string): string[] {
   return found;
 }
 
+export function detectRequestStatusIntent(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return false;
+  return /(?:מה\s+(?:ה)?סטטוס|סטטוס\s+(?:ה)?בקשה|מה\s+קורה\s+עם\s+(?:הבקשה|ההקפאה|המנוי|הפנייה)|אישרו\s+(?:לי\s+)?(?:את\s+)?(?:הבקשה|ההקפאה|ההחזרה)|הבקשה\s+(?:שלי\s+)?אושרה|יש\s+עדכון\s+(?:לגבי|על|עם)\s+(?:הבקשה|ההקפאה|ההחזרה|הפנייה)|מתי\s+(?:ההקפאה|הבקשה)\s+(?:תאושר|מאושרת|מטופלת)|איפה\s+עומדת?\s+(?:הבקשה|ההקפאה|הפנייה)|עדכון\s+בקשה|בדקתם\s+(?:את\s+)?(?:הבקשה|ההקפאה)|קיבלתם\s+(?:את\s+)?(?:הבקשה|ההקפאה))/i.test(
+    clean
+  );
+}
+
+export function detectCustomerGoal(text: string): string | null {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return null;
+  if (/(?:לרדת\s+במשקל|ירידה\s+במשקל|להרזות|הרזיה|דיאטה|שריפת\s+שומן)/.test(clean)) {
+    return 'ירידה במשקל';
+  }
+  if (/(?:חיטוב|להתחטב|עיצוב\s+הגוף|לעצב)/.test(clean)) {
+    return 'חיטוב ועיצוב';
+  }
+  if (/(?:לחזור\s+לכושר|חזרה\s+לכושר|לשפר\s+כושר|להיכנס\s+לכושר|לבנות\s+כושר|להתחיל\s+לזוז)/.test(clean)) {
+    return 'חזרה לכושר';
+  }
+  if (/(?:להתחזק|בניית\s+שריר|מסת\s+שריר|להוסיף\s+כוח|לשפר\s+כוח|כוח\s+פיזי)/.test(clean)) {
+    return 'חיזוק ובניית כוח';
+  }
+  if (/(?:סיבולת|כושר\s+אירובי|לרוץ\s+יותר|לא\s+להתנשף)/.test(clean)) {
+    return 'שיפור סיבולת';
+  }
+  if (/(?:להרגיש\s+יותר\s+טוב|אנרגיה|בריאות|להפחית\s+סטרס|לשמור\s+על\s+הגוף)/.test(clean)) {
+    return 'בריאות ואנרגיה';
+  }
+  return null;
+}
+
 export function detectExistingServiceTopic(text: string): ExistingServiceTopic | null {
   const clean = normalizeForIntentMatching(text);
-  // Check unfreeze BEFORE freeze/cancel so "לבטל את ההקפאה" / "לחזור מההקפאה" never misroute
+  // Check unfreeze BEFORE freeze/cancel so "תבטלו לי את ההקפאה" / "לחזור מההקפאה" never misroute
   if (
-    /(?:להחזיר\s+(?:את\s+)?המנוי|החזרת\s+מנוי|להחזיר\s+מנוי|לחזור\s+מההקפאה|חזרה\s+מההקפאה|להסיר\s+(?:את\s+)?ההקפאה|לבטל\s+(?:לי\s+)?(?:את\s+)?ההקפאה|ביטול\s+הקפאה|להפשיר\s+(?:את\s+)?המנוי|להפסיק\s+(?:את\s+)?ההקפאה|לסיים\s+(?:את\s+)?ההקפאה|מתי\s+המנוי\s+חוזר\s+לפעילות|מתי\s+נגמרת\s+ההקפאה|מתי\s+ההקפאה\s+מסתיימת)/i.test(
+    /(?:להחזיר\s+(?:את\s+)?המנוי|החזרת\s+מנוי|להחזיר\s+מנוי|לחזור\s+מההקפאה|חזרה\s+מההקפאה|להסיר\s+(?:את\s+)?ההקפאה|לבטל\s+(?:לי\s+)?(?:את\s+)?ההקפאה|תבטל(?:ו|י)?\s+(?:לי\s+)?(?:את\s+)?ההקפאה|בטל(?:ו)?\s+(?:לי\s+)?(?:את\s+)?ההקפאה|ביטול\s+הקפאה|להפשיר\s+(?:את\s+)?המנוי|להפסיק\s+(?:את\s+)?ההקפאה|לסיים\s+(?:את\s+)?ההקפאה|מתי\s+המנוי\s+חוזר\s+לפעילות|מתי\s+נגמרת\s+ההקפאה|מתי\s+ההקפאה\s+מסתיימת)/i.test(
       clean
     )
   ) {
     return 'unfreeze';
   }
   if (/(?:הקפאה|להקפיא|מקפיאים|להקפיא\s+מנוי|רוצה\s+להקפיא|אפשר\s+להקפיא)/i.test(clean)) return 'freeze';
-  if (/(?:ביטול|לבטל|מבטלים|הפסקת\s+מנוי|להפסיק\s+מנוי|סיים\s+מנוי)/i.test(clean)) return 'cancel';
+  if (/(?:ביטול|לבטל|תבטל(?:ו|י)?|בטל(?:ו)?(?:\s+לי)?\s+(?:את\s+)?ה?מנוי|מבטלים|הפסקת\s+מנוי|להפסיק\s+מנוי|סיים\s+מנוי)/i.test(clean)) return 'cancel';
   if (
     /(?:תשלום\s+לא\s+עבר|חיוב\s+כפול|כפל\s+חיוב|חויבתי\s+(?:פעמיים|בטעות|יותר\s+מדי|עוד\s+פעם)|חייבו\s+אותי\s+(?:פעמיים|בטעות)|גבו\s+ממני\s+(?:פעמיים|בטעות)|בעיה\s+בתשלום|החזר|זיכוי|חשבונית|קבלה|להחליף\s+אשראי|לעדכן\s+אשראי|הוראת\s+קבע\s+נכשלה)/i.test(
       clean
@@ -1440,7 +1503,7 @@ function computeSalesStage(params: {
   if (params.detectedObjection && params.detectedObjection !== 'beginner_new') {
     return 'hesitating';
   }
-  if (/רוצה\s+להצטרף|מעוניין(?:ת)?\s+להצטרף|איך\s+מצטרפים|להירשם\s+למנוי|להרשם\s+למנוי|תרשום\s+אותי/.test(params.userText)) {
+  if (/(?:רוצה|אפשר|בא\s+לי|מעוניין(?:ת)?|איך)\s+(?:להצטרף|להירשם|להרשם)|תרשום\s+אותי|תרשמי\s+אותי/.test(params.userText)) {
     return 'joining_request';
   }
   if (params.detectedPlan === 'trial' || /אימון\s+ניסיון|אימון\s+נסיון|לבוא\s+להתנסות|לקבוע\s+ניסיון/.test(params.userText)) {
@@ -1510,9 +1573,12 @@ export function resolveTurnContext(
       ? detectStudioInfoIntent(clean)
       : null;
   const isStudioInfoTopic = Boolean(studioInfoSubType) && !isLocationTopic;
+  const isRequestStatusQuery = healthPain.level === 'none' && !isBotErrorComplaint && detectRequestStatusIntent(clean);
   const existingServiceTopic = detectExistingServiceTopic(clean);
+  const detectedGoal = healthPain.level === 'none' ? detectCustomerGoal(clean) : null;
   const isExistingMemberSignal =
     detectExistingMemberIntent(clean) ||
+    isRequestStatusQuery ||
     existingServiceTopic === 'freeze' ||
     existingServiceTopic === 'unfreeze' ||
     existingServiceTopic === 'cancel' ||
@@ -1547,12 +1613,14 @@ export function resolveTurnContext(
   const detectedName = detectCustomerName(clean);
   const isPromptInjectionSuspected = detectPromptInjectionAttempt(clean);
   const toneHint = detectToneHint(clean);
+  const isComplaint = toneHint === 'frustrated' || isBotErrorComplaint;
   const isUnclearMessage =
     !explicitHandoffRequested &&
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isOutOfScope &&
     !isStudioInfoTopic &&
+    !isRequestStatusQuery &&
     !isTrialPaymentLinkRequest &&
     detectedPriceAmount === null &&
     !isPricingTopic &&
@@ -1566,6 +1634,7 @@ export function resolveTurnContext(
     !reschedule.isReschedule &&
     !detectedObjection &&
     !existingServiceTopic &&
+    !detectedGoal &&
     detectUnclearMessage(clean);
 
   const prevQuestionType = isStaleContextReset ? null : (prevState.lastQuestionType ?? null);
@@ -1749,6 +1818,48 @@ export function resolveTurnContext(
     userText: clean,
   });
 
+  const nextLifecycleStage: CustomerLifecycleStage =
+    prevState.customerLifecycleStage === 'existing_customer' || isExistingMember
+      ? 'existing_customer'
+      : prevState.customerLifecycleStage === 'returning_customer'
+        ? 'returning_customer'
+        : isTrialPaymentLinkRequest ||
+            prevState.trialLinkSent ||
+            nextSalesStage === 'booking_trial' ||
+            nextSalesStage === 'joining_request' ||
+            nextSalesStage === 'ready_to_start'
+          ? 'in_registration'
+          : (prevState.turnCount ?? 0) > 0 || isReturningAfterGap
+            ? 'returning_lead'
+            : prevState.customerLifecycleStage ?? 'new_lead';
+
+  const substantiveIntents: RankedIntentCategory[] = [];
+  if (isPricingTopic || isPlanComparison) substantiveIntents.push('pricing_query');
+  if (isLocationTopic) substantiveIntents.push('location_query');
+  if (isScheduleTopic && !isBackgroundClassMention) substantiveIntents.push('schedule_query');
+  if (isRequestStatusQuery) substantiveIntents.push('request_status');
+  if (existingServiceTopic && !(isRequestStatusQuery && existingServiceTopic === 'freeze')) {
+    substantiveIntents.push('existing_service');
+  }
+  if (isTrialOrBooking && !isPricingTopic && !isExistingMember) {
+    substantiveIntents.push('trial_payment_link');
+  }
+  if (isStudioInfoTopic || Boolean(studioInfoSubType && isLocationTopic)) {
+    substantiveIntents.push('studio_info');
+  }
+  if (isDiscountRequest) substantiveIntents.push('discount_honest');
+
+  const questionMarkCount = (clean.match(/[?？]+/g) ?? []).length;
+  const isMultiQuestion =
+    !isPromptInjectionSuspected &&
+    healthPain.level === 'none' &&
+    (substantiveIntents.length >= 2 ||
+      (questionMarkCount >= 2 && substantiveIntents.length >= 1));
+
+  const nextOpenQuestions = isMultiQuestion
+    ? mergeUnique(prevState.openQuestions, substantiveIntents.map(String), 6)
+    : prevState.openQuestions ?? [];
+
   const nextState: ConversationStateRecord = {
     ...prevState,
     greeted: true,
@@ -1760,6 +1871,8 @@ export function resolveTurnContext(
     updatedAt: nowIso,
     customerName: detectedName ?? prevState.customerName ?? null,
     customerSegment: nextSegment,
+    customerLifecycleStage: nextLifecycleStage,
+    customerGoal: detectedGoal ?? prevState.customerGoal ?? null,
     salesStage: nextSalesStage,
     interestedClassTypes: mergeUnique(prevState.interestedClassTypes, detectedClassTypes, 8),
     shownPlans: prevState.shownPlans ?? [],
@@ -1778,6 +1891,7 @@ export function resolveTurnContext(
     trialLinkSentAt: prevState.trialLinkSentAt ?? null,
     lastBotReplies: prevState.lastBotReplies ?? [],
     answeredTopics: prevState.answeredTopics ?? [],
+    openQuestions: nextOpenQuestions,
   };
 
   const hasExplicitArboxIntent =
@@ -1797,6 +1911,7 @@ export function resolveTurnContext(
     isTrialPaymentLinkRequest,
     isDiscountRequest,
     existingServiceTopic,
+    isRequestStatusQuery,
     isRescheduleRequest: reschedule.isReschedule,
     detectedObjection,
     isBackgroundClassMention,
@@ -1837,6 +1952,10 @@ export function resolveTurnContext(
     topicSwitched,
     isExistingMember,
     existingServiceTopic,
+    isRequestStatusQuery,
+    isComplaint,
+    isMultiQuestion,
+    detectedGoal,
     isAffirmative,
     isNegative,
     detectedPlan,
@@ -1862,6 +1981,7 @@ export function resolveTurnContext(
     allowArboxLookup: intentRanking.allowArboxLookup,
     primaryIntent: intentRanking.primaryIntent,
     rankedIntents: intentRanking.rankedIntents,
+    detectedSubstantiveIntents: substantiveIntents,
   };
 }
 

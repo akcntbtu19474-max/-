@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import type {
   AnalyticsDailyPoint,
+  AnalyticsFunnelStep,
   AnalyticsHourlyPoint,
+  AnalyticsPipelineStageMetric,
+  AnalyticsResponseSourceMetric,
+  AnalyticsTaskProgress,
   AnalyticsTopicCount,
 } from '../../shared/types.ts';
 
@@ -22,7 +26,7 @@ export function DailyMessagesChart({ data }: { data: AnalyticsDailyPoint[] }) {
 
   if (data.length === 0) {
     return (
-      <div className="h-48 flex items-center justify-center text-xs text-slate-400">
+      <div className="h-48 flex items-center justify-center text-xs text-slate-500">
         אין נתוני הודעות בטווח הנבחר.
       </div>
     );
@@ -33,19 +37,19 @@ export function DailyMessagesChart({ data }: { data: AnalyticsDailyPoint[] }) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-4 text-slate-600">
+        <div className="flex items-center gap-4 text-slate-400">
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-teal-700" />
-            נכנסות (<strong className="font-mono tabular-nums text-slate-900">{totalIn}</strong>)
+            <span className="w-2.5 h-2.5 rounded-sm bg-sky-400" />
+            נכנסות (<strong className="font-mono tabular-nums text-slate-100">{totalIn}</strong>)
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-slate-300" />
-            יוצאות (<strong className="font-mono tabular-nums text-slate-900">{totalOut}</strong>)
+            <span className="w-2.5 h-2.5 rounded-sm bg-violet-400" />
+            יוצאות (<strong className="font-mono tabular-nums text-slate-100">{totalOut}</strong>)
           </span>
         </div>
-        <div className="font-mono text-[11px] text-slate-500 tabular-nums min-h-[16px]">
+        <div className="font-mono text-[11px] text-slate-400 tabular-nums min-h-[16px]">
           {activePoint ? (
-            <span className="text-slate-900 font-medium">
+            <span className="text-sky-300 font-medium">
               {shortDate(activePoint.date)} · נכנסות {activePoint.inboundMessages} · יוצאות {activePoint.outboundMessages}
             </span>
           ) : (
@@ -54,7 +58,7 @@ export function DailyMessagesChart({ data }: { data: AnalyticsDailyPoint[] }) {
         </div>
       </div>
 
-      <div className="relative h-48 flex items-end gap-1 pt-4 pb-1 border-b border-slate-200 overflow-x-auto">
+      <div className="relative h-48 flex items-end gap-1 pt-4 pb-1 border-b border-white/[0.08] overflow-x-auto">
         {data.map((pt, idx) => {
           const inPct = pt.inboundMessages > 0 ? Math.max(6, (pt.inboundMessages / maxVal) * 100) : 2;
           const outPct = pt.outboundMessages > 0 ? Math.max(6, (pt.outboundMessages / maxVal) * 100) : 2;
@@ -69,18 +73,18 @@ export function DailyMessagesChart({ data }: { data: AnalyticsDailyPoint[] }) {
               onBlur={() => setHovered(null)}
               aria-label={`${pt.date}: ${pt.inboundMessages} נכנסות, ${pt.outboundMessages} יוצאות`}
               className={`flex-1 min-w-[10px] h-full flex items-end justify-center gap-[2px] rounded-t-md px-[1px] transition-colors ${
-                isActive ? 'bg-slate-100' : 'hover:bg-slate-50'
+                isActive ? 'bg-white/[0.06]' : 'hover:bg-white/[0.03]'
               }`}
             >
               <span
                 className={`w-1.5 sm:w-2 rounded-t transition-opacity ${
-                  pt.inboundMessages > 0 ? 'bg-teal-700' : 'bg-slate-200/70'
+                  pt.inboundMessages > 0 ? 'bg-sky-400' : 'bg-slate-800'
                 }`}
                 style={{ height: `${inPct}%` }}
               />
               <span
                 className={`w-1.5 sm:w-2 rounded-t transition-opacity ${
-                  pt.outboundMessages > 0 ? 'bg-slate-400' : 'bg-slate-200/50'
+                  pt.outboundMessages > 0 ? 'bg-violet-400/85' : 'bg-slate-800/70'
                 }`}
                 style={{ height: `${outPct}%` }}
               />
@@ -89,7 +93,7 @@ export function DailyMessagesChart({ data }: { data: AnalyticsDailyPoint[] }) {
         })}
       </div>
 
-      <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 tabular-nums">
+      <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 tabular-nums">
         <span>{shortDate(data[0].date)}</span>
         {data.length > 2 && <span>{shortDate(data[Math.floor(data.length / 2)].date)}</span>}
         <span>{shortDate(data[data.length - 1].date)}</span>
@@ -102,7 +106,7 @@ export function NewConversationsChart({ data }: { data: AnalyticsDailyPoint[] })
   const [hovered, setHovered] = useState<number | null>(null);
   if (data.length === 0) {
     return (
-      <div className="h-44 flex items-center justify-center text-xs text-slate-400">
+      <div className="h-44 flex items-center justify-center text-xs text-slate-500">
         אין שיחות חדשות בטווח הנבחר.
       </div>
     );
@@ -135,10 +139,10 @@ export function NewConversationsChart({ data }: { data: AnalyticsDailyPoint[] })
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between text-xs">
-        <span className="text-slate-600">
-          סה״כ בטווח: <strong className="font-mono tabular-nums text-slate-900">{totalNew}</strong> שיחות חדשות
+        <span className="text-slate-400">
+          סה״כ בטווח: <strong className="font-mono tabular-nums text-slate-100">{totalNew}</strong> שיחות חדשות
         </span>
-        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+        <span className="font-mono text-[11px] text-teal-300 tabular-nums">
           {active ? `${shortDate(active.pt.date)} · ${active.pt.newConversations} שיחות` : 'מגמה יומית'}
         </span>
       </div>
@@ -146,9 +150,9 @@ export function NewConversationsChart({ data }: { data: AnalyticsDailyPoint[] })
       <div className="w-full" dir="ltr">
         <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-40 overflow-visible" role="img" aria-label="שיחות חדשות לאורך זמן">
           <defs>
-            <linearGradient id="nlConvGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#0f766e" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#0f766e" stopOpacity="0.01" />
+            <linearGradient id="nlConvGradDark" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#14b8a6" stopOpacity="0.34" />
+              <stop offset="100%" stopColor="#14b8a6" stopOpacity="0.01" />
             </linearGradient>
           </defs>
           {[0.25, 0.5, 0.75, 1].map((t) => {
@@ -160,22 +164,22 @@ export function NewConversationsChart({ data }: { data: AnalyticsDailyPoint[] })
                 x2={W - padX}
                 y1={gy}
                 y2={gy}
-                stroke="#e2e8f0"
+                stroke="rgba(148,163,184,0.14)"
                 strokeWidth="1"
                 strokeDasharray="3 3"
               />
             );
           })}
-          <path d={areaPath} fill="url(#nlConvGrad)" />
-          <path d={linePath} fill="none" stroke="#0f766e" strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
+          <path d={areaPath} fill="url(#nlConvGradDark)" />
+          <path d={linePath} fill="none" stroke="#2dd4bf" strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
           {points.map((p, idx) => (
             <g key={p.pt.date}>
               <circle
                 cx={p.x}
                 cy={p.y}
                 r={hovered === idx ? 5 : p.pt.newConversations > 0 ? 2.5 : 0}
-                fill={hovered === idx ? '#0b1215' : '#0f766e'}
-                stroke="#ffffff"
+                fill={hovered === idx ? '#38bdf8' : '#2dd4bf'}
+                stroke="#0c1322"
                 strokeWidth="1.5"
               />
               <rect
@@ -192,7 +196,7 @@ export function NewConversationsChart({ data }: { data: AnalyticsDailyPoint[] })
         </svg>
       </div>
 
-      <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 tabular-nums border-t border-slate-100 pt-1.5">
+      <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 tabular-nums border-t border-white/[0.06] pt-1.5">
         <span>{shortDate(data[0].date)}</span>
         <span>{shortDate(data[data.length - 1].date)}</span>
       </div>
@@ -212,11 +216,11 @@ export function HourlyActivityChart({ data }: { data: AnalyticsHourlyPoint[] }) 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between text-xs">
-        <span className="text-slate-600">
+        <span className="text-slate-400">
           {peak && peak.inboundCount > 0 ? (
             <>
               שעת שיא:{' '}
-              <strong className="font-mono tabular-nums text-teal-800">
+              <strong className="font-mono tabular-nums text-sky-300">
                 {String(peak.hour).padStart(2, '0')}:00
               </strong>{' '}
               ({peak.inboundCount} הודעות)
@@ -225,12 +229,12 @@ export function HourlyActivityChart({ data }: { data: AnalyticsHourlyPoint[] }) 
             <span>אין פעילות נכנסת בטווח</span>
           )}
         </span>
-        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+        <span className="font-mono text-[11px] text-slate-400 tabular-nums">
           {active ? `${String(active.hour).padStart(2, '0')}:00 · ${active.inboundCount}` : '00:00–23:00'}
         </span>
       </div>
 
-      <div className="h-36 flex items-end gap-[3px] border-b border-slate-200 pb-1" dir="ltr">
+      <div className="h-36 flex items-end gap-[3px] border-b border-white/[0.08] pb-1" dir="ltr">
         {data.map((h, idx) => {
           const pct = h.inboundCount > 0 ? Math.max(10, (h.inboundCount / maxCount) * 100) : 4;
           const isPeak = peak && peak.inboundCount > 0 && h.hour === peak.hour;
@@ -247,12 +251,12 @@ export function HourlyActivityChart({ data }: { data: AnalyticsHourlyPoint[] }) 
               <span
                 className={`w-full rounded-t transition-colors ${
                   isHovered
-                    ? 'bg-obsidian'
+                    ? 'bg-violet-400'
                     : isPeak
-                      ? 'bg-teal-700'
+                      ? 'bg-sky-400'
                       : h.inboundCount > 0
-                        ? 'bg-teal-500/75'
-                        : 'bg-slate-200/70'
+                        ? 'bg-teal-400/70'
+                        : 'bg-slate-800/80'
                 }`}
                 style={{ height: `${pct}%` }}
               />
@@ -261,7 +265,7 @@ export function HourlyActivityChart({ data }: { data: AnalyticsHourlyPoint[] }) 
         })}
       </div>
 
-      <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums" dir="ltr">
+      <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 tabular-nums" dir="ltr">
         <span>00</span>
         <span>04</span>
         <span>08</span>
@@ -284,27 +288,27 @@ export function WeeklyActivityChart({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between text-xs text-slate-500">
+      <div className="flex items-center justify-between text-xs text-slate-400">
         <span>התפלגות לפי ימי השבוע</span>
-        <span className="font-mono tabular-nums text-slate-800 font-medium">{total} פניות</span>
+        <span className="font-mono tabular-nums text-slate-200 font-medium">{total} פניות</span>
       </div>
       <div className="space-y-2.5">
         {data.map((d) => {
           const pct = d.inboundCount > 0 ? Math.max(4, (d.inboundCount / maxVal) * 100) : 0;
           return (
             <div key={d.dayOfWeek} className="grid grid-cols-12 items-center gap-2.5 text-xs">
-              <span className="col-span-3 sm:col-span-2 text-slate-700 font-medium truncate">
+              <span className="col-span-3 sm:col-span-2 text-slate-300 font-medium truncate">
                 {d.label}
               </span>
-              <div className="col-span-7 sm:col-span-8 h-2.5 rounded-full bg-slate-100 overflow-hidden">
+              <div className="col-span-7 sm:col-span-8 h-2.5 rounded-full bg-slate-800/80 overflow-hidden">
                 <div
                   className={`h-full rounded-full transition-all duration-500 ${
-                    d.inboundCount === maxVal && maxVal > 0 ? 'bg-teal-700' : 'bg-teal-500/75'
+                    d.inboundCount === maxVal && maxVal > 0 ? 'bg-sky-400' : 'bg-teal-400/75'
                   }`}
                   style={{ width: `${pct}%` }}
                 />
               </div>
-              <span className="col-span-2 font-mono text-[11px] font-semibold text-slate-700 tabular-nums text-left">
+              <span className="col-span-2 font-mono text-[11px] font-semibold text-slate-200 tabular-nums text-left">
                 {d.inboundCount}
               </span>
             </div>
@@ -318,7 +322,7 @@ export function WeeklyActivityChart({
 export function TopicsBreakdownChart({ data }: { data: AnalyticsTopicCount[] }) {
   if (data.length === 0) {
     return (
-      <p className="text-xs text-slate-400 py-6 text-center">
+      <p className="text-xs text-slate-500 py-6 text-center">
         אין מספיק פניות בטווח זה להצגת התפלגות נושאים.
       </p>
     );
@@ -338,18 +342,289 @@ export function TopicsBreakdownChart({ data }: { data: AnalyticsTopicCount[] }) 
         return (
           <div key={t.topic} className="space-y-1">
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-slate-800 font-medium truncate">{t.topic}</span>
-              <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
-                <strong className="text-slate-900">{t.count}</strong> · {share}%
+              <span className="text-slate-200 font-medium truncate">{t.topic}</span>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                <strong className="text-slate-100">{t.count}</strong> · {share}%
               </span>
             </div>
-            <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div className="h-2 rounded-full bg-slate-800/80 overflow-hidden">
               <div
                 className={`h-full rounded-full ${
-                  idx === 0 ? 'bg-obsidian' : idx === 1 ? 'bg-teal-700' : 'bg-teal-500/70'
+                  idx === 0 ? 'bg-sky-400' : idx === 1 ? 'bg-violet-400' : 'bg-teal-400/80'
                 }`}
                 style={{ width: `${pct}%` }}
               />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function ComparisonDeltaText({
+  current,
+  previous,
+  higherIsBetter = true,
+}: {
+  current: number;
+  previous: number;
+  higherIsBetter?: boolean;
+}) {
+  const delta = current - previous;
+  if (previous === 0 && current === 0) {
+    return <span className="font-mono text-[11px] text-slate-500 tabular-nums">ללא שינוי (0)</span>;
+  }
+  if (previous === 0) {
+    return (
+      <span className={`font-mono text-[11px] tabular-nums ${higherIsBetter ? 'text-emerald-400' : 'text-amber-400'}`}>
+        +{current} (ללא בסיס קודם)
+      </span>
+    );
+  }
+  const pct = Math.round((delta / previous) * 100);
+  const sign = delta > 0 ? '+' : '';
+  const good = delta === 0 ? null : delta > 0 ? higherIsBetter : !higherIsBetter;
+  const cls =
+    good === null ? 'text-slate-400' : good ? 'text-emerald-400' : 'text-rose-400';
+  return (
+    <span className={`font-mono text-[11px] tabular-nums ${cls}`}>
+      {sign}{pct}% ({sign}{delta})
+    </span>
+  );
+}
+
+export function LeadsAndTrialsChart({ data }: { data: AnalyticsDailyPoint[] }) {
+  const [hovered, setHovered] = useState<number | null>(null);
+  if (data.length === 0) {
+    return <p className="text-xs text-slate-500 py-8 text-center">אין נתוני לידים בטווח הנבחר.</p>;
+  }
+  const maxVal = Math.max(
+    1,
+    ...data.map((d) => Math.max(d.leads, d.trials, d.convertedLeads ?? 0))
+  );
+  const totalLeads = data.reduce((s, d) => s + d.leads, 0);
+  const totalTrials = data.reduce((s, d) => s + d.trials, 0);
+  const totalConv = data.reduce((s, d) => s + (d.convertedLeads ?? 0), 0);
+  const active = hovered !== null ? data[hovered] : null;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-3 text-slate-400">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-violet-400" />
+            לידים ({totalLeads})
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-teal-400" />
+            ניסיונות ({totalTrials})
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
+            הרשמות ({totalConv})
+          </span>
+        </div>
+        <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+          {active
+            ? `${active.date.slice(5)} · לידים ${active.leads} · ניסיון ${active.trials} · הצטרפו ${active.convertedLeads ?? 0}`
+            : `${data.length} ימים`}
+        </span>
+      </div>
+
+      <div className="h-44 flex items-end gap-1 border-b border-white/[0.08] pb-1" dir="ltr">
+        {data.map((d, idx) => {
+          const conv = d.convertedLeads ?? 0;
+          const lh = d.leads > 0 ? Math.max(8, (d.leads / maxVal) * 100) : 2;
+          const th = d.trials > 0 ? Math.max(8, (d.trials / maxVal) * 100) : 2;
+          const ch = conv > 0 ? Math.max(8, (conv / maxVal) * 100) : 2;
+          const isH = hovered === idx;
+          return (
+            <button
+              key={d.date}
+              type="button"
+              onMouseEnter={() => setHovered(idx)}
+              onMouseLeave={() => setHovered(null)}
+              aria-label={`${d.date}: ${d.leads} לידים, ${d.trials} ניסיונות, ${conv} הצטרפו`}
+              className={`flex-1 h-full flex items-end justify-center gap-[1px] rounded-t transition-colors ${
+                isH ? 'bg-white/[0.06]' : ''
+              }`}
+            >
+              <span
+                className={`w-1.5 sm:w-2 rounded-t ${d.leads > 0 ? 'bg-violet-400' : 'bg-slate-800/70'}`}
+                style={{ height: `${lh}%` }}
+              />
+              <span
+                className={`w-1.5 sm:w-2 rounded-t ${d.trials > 0 ? 'bg-teal-400' : 'bg-slate-800/70'}`}
+                style={{ height: `${th}%` }}
+              />
+              <span
+                className={`w-1.5 sm:w-2 rounded-t ${conv > 0 ? 'bg-emerald-400' : 'bg-slate-800/70'}`}
+                style={{ height: `${ch}%` }}
+              />
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 tabular-nums" dir="ltr">
+        <span>{data[0]?.date.slice(5)}</span>
+        <span>{data[Math.floor(data.length / 2)]?.date.slice(5)}</span>
+        <span>{data[data.length - 1]?.date.slice(5)}</span>
+      </div>
+    </div>
+  );
+}
+
+export function ConversionFunnelChart({ steps }: { steps: AnalyticsFunnelStep[] }) {
+  if (steps.length === 0) {
+    return <p className="text-xs text-slate-500 py-6 text-center">אין נתוני משפך בטווח הנבחר.</p>;
+  }
+  const maxCount = Math.max(1, ...steps.map((s) => s.count));
+  const barColors = ['bg-sky-400', 'bg-violet-400', 'bg-teal-400', 'bg-emerald-400'];
+
+  return (
+    <div className="space-y-3">
+      {steps.map((step, idx) => {
+        const pct = step.count > 0 ? Math.max(6, (step.count / maxCount) * 100) : 0;
+        return (
+          <div key={step.id} className="space-y-1">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-slate-200 font-medium truncate">{step.label}</span>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                <strong className="text-slate-100">{step.count}</strong>
+                {step.rateFromStartPercent !== null ? ` · ${step.rateFromStartPercent}%` : ' · אין בסיס'}
+              </span>
+            </div>
+            <div className="h-2.5 rounded-full bg-slate-800/80 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${barColors[idx % barColors.length]}`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function PipelineBreakdownChart({ stages }: { stages: AnalyticsPipelineStageMetric[] }) {
+  const maxVal = Math.max(1, ...stages.map((s) => s.count));
+  const total = stages.reduce((sum, s) => sum + s.count, 0);
+  if (total === 0) {
+    return (
+      <p className="text-xs text-slate-500 py-6 text-center">
+        אין עדיין לידים בפייפליין — הנתונים יוצגו אוטומטית עם פתיחת לידים.
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-2.5">
+      {stages.map((st) => {
+        const pct = st.count > 0 ? Math.max(5, (st.count / maxVal) * 100) : 0;
+        const share = Math.round((st.count / total) * 100);
+        const color =
+          st.stage === 'joined'
+            ? 'bg-emerald-400'
+            : st.stage === 'not_interested'
+              ? 'bg-rose-400/80'
+              : st.stage === 'awaiting_reply'
+                ? 'bg-amber-400'
+                : 'bg-sky-400/85';
+        return (
+          <div key={st.stage} className="grid grid-cols-12 items-center gap-2 text-xs">
+            <span className="col-span-4 text-slate-300 font-medium truncate">{st.label}</span>
+            <div className="col-span-6 h-2 rounded-full bg-slate-800/80 overflow-hidden">
+              <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
+            </div>
+            <span className="col-span-2 font-mono text-[11px] text-slate-300 tabular-nums text-left">
+              {st.count} · {share}%
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function TaskProgressBar({ progress }: { progress: AnalyticsTaskProgress }) {
+  const total = progress.open + progress.inProgress + progress.completed;
+  if (total === 0) {
+    return (
+      <p className="text-xs text-slate-500 py-4 text-center">
+        אין עדיין משימות רשומות במערכת.
+      </p>
+    );
+  }
+  const donePct = Math.round((progress.completed / total) * 100);
+  const inProgPct = Math.round((progress.inProgress / total) * 100);
+  const openPct = Math.max(0, 100 - donePct - inProgPct);
+
+  return (
+    <div className="space-y-3">
+      <div className="h-3 w-full rounded-full bg-slate-800/80 overflow-hidden flex">
+        {donePct > 0 && <div className="bg-emerald-400 h-full" style={{ width: `${donePct}%` }} />}
+        {inProgPct > 0 && <div className="bg-sky-400 h-full" style={{ width: `${inProgPct}%` }} />}
+        {openPct > 0 && <div className="bg-slate-500/70 h-full" style={{ width: `${openPct}%` }} />}
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+        <div className="bg-white/[0.03] border border-white/[0.07] rounded-lg px-3 py-2">
+          <p className="text-slate-400">פתוחות</p>
+          <p className="font-mono text-base font-bold text-slate-100 tabular-nums">{progress.open}</p>
+        </div>
+        <div className="bg-white/[0.03] border border-white/[0.07] rounded-lg px-3 py-2">
+          <p className="text-slate-400">בביצוע</p>
+          <p className="font-mono text-base font-bold text-sky-300 tabular-nums">{progress.inProgress}</p>
+        </div>
+        <div className="bg-white/[0.03] border border-white/[0.07] rounded-lg px-3 py-2">
+          <p className="text-slate-400">הושלמו</p>
+          <p className="font-mono text-base font-bold text-emerald-300 tabular-nums">{progress.completed}</p>
+        </div>
+        <div className="bg-white/[0.03] border border-white/[0.07] rounded-lg px-3 py-2">
+          <p className="text-slate-400">באיחור</p>
+          <p className={`font-mono text-base font-bold tabular-nums ${progress.overdue > 0 ? 'text-rose-400' : 'text-slate-200'}`}>
+            {progress.overdue}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ResponseSourceBreakdownChart({ items }: { items: AnalyticsResponseSourceMetric[] }) {
+  if (items.length === 0) {
+    return (
+      <p className="text-xs text-slate-500 py-6 text-center">
+        אין עדיין מדידות מקור מענה בטווח הנבחר.
+      </p>
+    );
+  }
+  const total = Math.max(1, items.reduce((s, i) => s + i.count, 0));
+  const maxVal = Math.max(1, ...items.map((i) => i.count));
+  return (
+    <div className="space-y-2.5">
+      {items.map((item) => {
+        const pct = Math.max(4, (item.count / maxVal) * 100);
+        const share = Math.round((item.count / total) * 100);
+        const cls =
+          item.source === 'fallback'
+            ? 'bg-amber-400'
+            : item.source === 'gemini' || item.source === 'ai'
+              ? 'bg-violet-400'
+              : item.source === 'manual'
+                ? 'bg-sky-400'
+                : 'bg-teal-400';
+        return (
+          <div key={item.source} className="space-y-1">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <span className="text-slate-200 font-medium truncate">{item.label}</span>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                <strong className="text-slate-100">{item.count}</strong> · {share}%
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-800/80 overflow-hidden">
+              <div className={`h-full rounded-full ${cls}`} style={{ width: `${pct}%` }} />
             </div>
           </div>
         );

@@ -1,7 +1,5 @@
 import { useState } from 'react';
 import {
-  AlertCircle,
-  CheckCircle2,
   Pencil,
   PhoneOff,
   Plus,
@@ -11,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { BlockedNumberEntry } from '../../shared/types.ts';
 import { formatDateTime } from '../lib/formatters.ts';
+import { EmptyState, InlineBanner, PageHeader, SkeletonRows } from './ui.tsx';
 
 interface BlockedNumbersViewProps {
   items: BlockedNumberEntry[];
@@ -110,41 +109,24 @@ export function BlockedNumbersView({
 
   return (
     <div className="space-y-6 nl-fade-up">
-      <section className="nl-card p-5 sm:p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2.5">
-              <PhoneOff className="w-5 h-5 text-red-600 shrink-0" />
-              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
-                מספרים בטיפול אנושי · הבוט מושבת
-              </h2>
-            </div>
-            <p className="text-xs sm:text-sm text-slate-500 max-w-2xl leading-relaxed">
-              מספרים ברשימה זו חסומים לחלוטין למענה אוטומטי: הבוט לא ישלח להם הודעת פתיחה, תשובת AI או הודעות המשך. רק נציג אנושי יכול להסיר מספר מהרשימה.
-            </p>
+      <PageHeader
+        title="מספרים בטיפול אנושי · הבוט מושבת"
+        description="מספרים ברשימה זו חסומים לחלוטין למענה אוטומטי: הבוט לא ישלח להם הודעת פתיחה, תשובת AI או הודעות המשך. רק נציג אנושי יכול להסיר מספר מהרשימה."
+        icon={PhoneOff}
+        actions={
+          <div className="text-xs font-medium text-slate-300 tabular-nums bg-white/[0.04] border border-white/10 rounded-xl px-3.5 py-2 shrink-0">
+            סה״כ ברשימה: <span className="font-mono font-bold text-white">{items.length}</span>
           </div>
-          <div className="text-xs font-medium text-slate-600 tabular-nums bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 shrink-0">
-            סה״כ ברשימה: <span className="font-mono font-bold text-slate-900">{items.length}</span>
-          </div>
-        </div>
+        }
+      />
 
-        {errorMsg && (
-          <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 text-sm text-red-700 flex items-center gap-2.5">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        {successMsg && (
-          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-sm text-emerald-800 flex items-center gap-2.5">
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-            <span>{successMsg}</span>
-          </div>
-        )}
+      <section className="nl-card p-5 sm:p-6 space-y-4">
+        {errorMsg && <InlineBanner type="error" text={errorMsg} onDismiss={() => setErrorMsg(null)} />}
+        {successMsg && <InlineBanner type="success" text={successMsg} onDismiss={() => setSuccessMsg(null)} />}
 
         <form onSubmit={handleAdd} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
           <div className="md:col-span-4 space-y-1.5">
-            <label htmlFor="blocked-phone" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="blocked-phone" className="block text-xs font-medium text-slate-300">
               מספר טלפון (לדוגמה: 050-1234567 או 972501234567)
             </label>
             <input
@@ -154,12 +136,12 @@ export function BlockedNumbersView({
               value={phoneInput}
               onChange={(e) => setPhoneInput(e.target.value)}
               placeholder="050-1234567"
-              className="w-full px-3.5 py-2.5 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white"
+              className="nl-input w-full px-3.5 py-2.5 text-sm font-mono"
             />
           </div>
 
           <div className="md:col-span-5 space-y-1.5">
-            <label htmlFor="blocked-note" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="blocked-note" className="block text-xs font-medium text-slate-300">
               הערה פנימית (אופציונלי)
             </label>
             <input
@@ -168,7 +150,7 @@ export function BlockedNumbersView({
               value={noteInput}
               onChange={(e) => setNoteInput(e.target.value)}
               placeholder="לדוגמה: בטיפול של נציג / שיחת מכירה פתוחה"
-              className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white"
+              className="nl-input w-full px-3.5 py-2.5 text-sm"
             />
           </div>
 
@@ -176,7 +158,7 @@ export function BlockedNumbersView({
             <button
               type="submit"
               disabled={submitting || !phoneInput.trim()}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#060a12] bg-sky-400 rounded-xl hover:bg-sky-300 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4 shrink-0" />
               <span>{submitting ? 'מוסיף...' : 'הוסף לרשימה'}</span>
@@ -185,9 +167,9 @@ export function BlockedNumbersView({
         </form>
       </section>
 
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <h3 className="font-display text-base font-semibold text-slate-900">
+      <section className="nl-card overflow-hidden">
+        <div className="px-5 py-4 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+          <h3 className="font-display text-base font-semibold text-slate-100">
             רשימת מספרים חסומים למענה אוטומטי
           </h3>
           <div className="relative w-full sm:w-72">
@@ -197,62 +179,54 @@ export function BlockedNumbersView({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="חיפוש מספר או הערה..."
-              className="w-full pr-9 pl-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white"
+              className="nl-input w-full pr-9 pl-3 py-2 text-sm"
             />
           </div>
         </div>
 
         {loading && items.length === 0 ? (
-          <div className="p-6 space-y-3">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <div key={i} className="h-14 bg-slate-100 rounded-lg animate-pulse" />
-            ))}
-          </div>
+          <SkeletonRows rows={3} />
         ) : filteredItems.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <PhoneOff className="w-8 h-8 text-slate-300 mx-auto" />
-            <p className="text-sm font-medium text-slate-900">
-              {items.length === 0
+          <EmptyState
+            icon={PhoneOff}
+            title={
+              items.length === 0
                 ? 'אין כרגע מספרים ברשימת הטיפול האנושי'
-                : 'לא נמצאו מספרים התואמים לחיפוש'}
-            </p>
-            <p className="text-xs text-slate-500">
-              {items.length === 0
+                : 'לא נמצאו מספרים התואמים לחיפוש'
+            }
+            description={
+              items.length === 0
                 ? 'הוסף מספר טלפון למעלה כדי למנוע מהבוט לענות לו אוטומטית.'
-                : 'נסה לחפש מספר אחר או לנקות את שדה החיפוש.'}
-            </p>
-          </div>
+                : 'נסה לחפש מספר אחר או לנקות את שדה החיפוש.'
+            }
+          />
         ) : (
-          <div className="divide-y divide-slate-200">
+          <div className="divide-y divide-white/[0.06]">
             {filteredItems.map((item) => {
               const isEditing = editingId === item.id;
               return (
                 <div
                   key={item.id}
-                  className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                  className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-white/[0.03] transition-colors"
                 >
                   <div className="min-w-0 space-y-1 flex-1">
                     <div className="flex flex-wrap items-center gap-2.5">
                       <span
-                        className="font-mono text-sm font-semibold text-slate-900 tabular-nums"
+                        className="font-mono text-sm font-semibold text-slate-100 tabular-nums"
                         dir="ltr"
                       >
                         {item.normalizedPhone}
                       </span>
                       {item.rawPhone && item.rawPhone !== item.normalizedPhone && (
                         <>
-                          <span className="text-slate-300" aria-hidden="true">
-                            ·
-                          </span>
-                          <span className="font-mono text-xs text-slate-500 tabular-nums" dir="ltr">
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span className="font-mono text-xs text-slate-400 tabular-nums" dir="ltr">
                             קלט: {item.rawPhone}
                           </span>
                         </>
                       )}
-                      <span className="text-slate-300" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="text-xs font-medium text-red-700">
+                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span className="text-xs font-medium text-red-400">
                         טיפול אנושי – הבוט מושבת
                       </span>
                     </div>
@@ -264,13 +238,13 @@ export function BlockedNumbersView({
                           value={editingNote}
                           onChange={(e) => setEditingNote(e.target.value)}
                           placeholder="הזן הערה..."
-                          className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
+                          className="nl-input flex-1 px-3 py-1.5 text-xs"
                         />
                         <button
                           type="button"
                           disabled={savingNote}
                           onClick={() => void handleSaveNote(item.id)}
-                          className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
+                          className="px-3 py-1.5 text-xs font-semibold text-[#060a12] bg-sky-400 rounded-lg hover:bg-sky-300 cursor-pointer disabled:opacity-50"
                         >
                           {savingNote ? 'שומר...' : 'שמור'}
                         </button>
@@ -280,14 +254,14 @@ export function BlockedNumbersView({
                             setEditingId(null);
                             setEditingNote('');
                           }}
-                          className="p-1.5 text-slate-500 hover:text-slate-800 rounded-lg cursor-pointer"
+                          className="p-1.5 text-slate-400 hover:text-slate-100 rounded-lg cursor-pointer"
                           aria-label="ביטול עריכה"
                         >
                           <X className="w-4 h-4" />
                         </button>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-2 text-xs text-slate-600">
+                      <div className="flex items-center gap-2 text-xs text-slate-400">
                         <span>{item.note || 'ללא הערה'}</span>
                         <button
                           type="button"
@@ -295,7 +269,7 @@ export function BlockedNumbersView({
                             setEditingId(item.id);
                             setEditingNote(item.note);
                           }}
-                          className="text-slate-400 hover:text-teal-700 p-1 rounded cursor-pointer"
+                          className="text-slate-500 hover:text-sky-400 p-1 rounded cursor-pointer"
                           aria-label="ערוך הערה"
                         >
                           <Pencil className="w-3 h-3" />
@@ -305,14 +279,14 @@ export function BlockedNumbersView({
                   </div>
 
                   <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
-                    <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    <span className="font-mono text-xs text-slate-400 tabular-nums">
                       נוסף: {formatDateTime(item.createdAt)}
                     </span>
                     <button
                       type="button"
                       disabled={removingId === item.id}
                       onClick={() => void handleRemove(item)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-300 bg-red-500/15 border border-red-400/30 rounded-lg hover:bg-red-500/25 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>{removingId === item.id ? 'מסיר...' : 'הסר'}</span>

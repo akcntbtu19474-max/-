@@ -49,32 +49,32 @@ export function AuthGate({ authStatus, onAuthenticated }: AuthGateProps) {
 
   return (
     <div className="min-h-screen nl-obsidian-mesh flex items-center justify-center p-4 sm:p-6">
-      <div className="nl-scale-in w-full max-w-md bg-white border border-slate-200/80 rounded-2xl shadow-2xl overflow-hidden">
-        <div className="px-6 sm:px-8 pt-8 pb-6 bg-[#0B1215] text-white text-center space-y-3 border-b border-white/10">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-teal-500 to-teal-700 flex items-center justify-center mx-auto shadow-md">
+      <div className="nl-scale-in w-full max-w-md bg-[#0c1322]/95 border border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden">
+        <div className="px-6 sm:px-8 pt-8 pb-6 text-center space-y-3 border-b border-white/[0.08]">
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-500 via-teal-500 to-violet-600 flex items-center justify-center mx-auto shadow-lg">
             <span className="font-display text-lg font-extrabold tracking-tight text-white">
               NL
             </span>
           </div>
           <div className="space-y-1">
-            <h1 className="font-display text-xl font-bold tracking-tight">
+            <h1 className="font-display text-xl font-bold tracking-tight text-white">
               No Limits Studio
             </h1>
-            <p className="text-xs text-slate-300/90">
+            <p className="text-xs text-slate-400">
               {isSetup
                 ? 'הגדרת סיסמת מנהל ראשונית לאבטחת המערכת'
-                : 'מרכז הניהול המאובטח · בוט, שיחות ולקוחות'}
+                : 'מרכז הניהול המאובטח · AI, WhatsApp ולקוחות'}
             </p>
           </div>
         </div>
 
         <div className="p-6 sm:p-8 space-y-5">
           {isSetup && (
-            <div className="bg-teal-50/70 border border-teal-200 rounded-xl p-3.5 text-xs text-teal-950 flex items-start gap-2.5 leading-relaxed">
-              <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+            <div className="bg-sky-500/10 border border-sky-400/25 rounded-xl p-3.5 text-xs text-sky-200 flex items-start gap-2.5 leading-relaxed">
+              <ShieldCheck className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
               <span>
                 בחר סיסמת מנהל שתישמר בצורה מוצפנת בשרת כדי להגן על השיחות, ההגדרות ופרטי הסטודיו. ניתן גם להגדיר משתנה סביבה{' '}
-                <code className="font-mono text-teal-900 font-semibold" dir="ltr">
+                <code className="font-mono text-white font-semibold" dir="ltr">
                   ADMIN_PASSCODE
                 </code>
                 .
@@ -83,7 +83,7 @@ export function AuthGate({ authStatus, onAuthenticated }: AuthGateProps) {
           )}
 
           {error && (
-            <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-700 flex items-center gap-2">
+            <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl p-3 text-xs text-rose-200 flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -91,14 +91,14 @@ export function AuthGate({ authStatus, onAuthenticated }: AuthGateProps) {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label htmlFor="admin-passcode" className="block text-xs font-semibold text-slate-700">
+              <label htmlFor="admin-passcode" className="block text-xs font-semibold text-slate-300">
                 {isSetup ? 'סיסמת מנהל חדשה' : 'סיסמת מנהל'}
               </label>
               <div className="relative">
                 {isSetup ? (
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <KeyRound className="w-4 h-4 text-slate-500 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 ) : (
-                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Lock className="w-4 h-4 text-slate-500 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 )}
                 <input
                   id="admin-passcode"
@@ -108,14 +108,14 @@ export function AuthGate({ authStatus, onAuthenticated }: AuthGateProps) {
                   value={passcode}
                   onChange={(e) => setPasscode(e.target.value)}
                   placeholder="הזן לפחות 4 תווים..."
-                  className="w-full pr-10 pl-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700 focus:bg-white transition-colors"
+                  className="nl-input w-full pr-10 pl-3.5 py-2.5 text-sm"
                 />
               </div>
             </div>
 
             {isSetup && (
               <div className="space-y-1.5">
-                <label htmlFor="admin-passcode-confirm" className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="admin-passcode-confirm" className="block text-xs font-semibold text-slate-300">
                   אימות סיסמת מנהל
                 </label>
                 <input
@@ -125,7 +125,7 @@ export function AuthGate({ authStatus, onAuthenticated }: AuthGateProps) {
                   value={confirmPasscode}
                   onChange={(e) => setConfirmPasscode(e.target.value)}
                   placeholder="הזן שוב לאימות..."
-                  className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700 focus:bg-white transition-colors"
+                  className="nl-input w-full px-3.5 py-2.5 text-sm"
                 />
               </div>
             )}
@@ -133,7 +133,7 @@ export function AuthGate({ authStatus, onAuthenticated }: AuthGateProps) {
             <button
               type="submit"
               disabled={busy || !passcode.trim()}
-              className="w-full py-3 px-4 text-sm font-semibold text-white bg-teal-700 rounded-xl hover:bg-teal-800 active:scale-[0.99] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full py-3 px-4 text-sm font-semibold text-slate-950 bg-sky-400 rounded-xl hover:bg-sky-300 active:scale-[0.99] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {busy
                 ? 'מאמת גישה...'

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Bell, Menu, QrCode } from 'lucide-react';
+import { Bell, Menu, QrCode, Search } from 'lucide-react';
 import type {
   ActivityCategory,
   ActivityLogEntry,
@@ -43,12 +43,16 @@ import { BotKnowledgeView } from './components/BotKnowledgeView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { MonitoringView } from './components/MonitoringView.tsx';
 import { AlertsCenterView } from './components/AlertsCenterView.tsx';
+import { AiInsightsView } from './components/AiInsightsView.tsx';
+import { AutomationsView } from './components/AutomationsView.tsx';
+import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import { ToastContainer, type ToastItem } from './components/ui.tsx';
 
 const SECTION_TITLES: Record<NavSection, string> = {
   dashboard: 'לוח בקרה',
   alerts: 'מרכז התראות',
+  insights: 'תובנות AI',
   conversations: 'שיחות WhatsApp',
   customers: 'לקוחות (CRM)',
   leads: 'לידים ומשפך מכירות',
@@ -57,6 +61,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   trials: 'אימוני ניסיון',
   tasks: 'משימות צוות',
   templates: 'תבניות הודעות',
+  automations: 'אוטומציות חכמות',
   knowledge: 'ידע של הסטודיו',
   analytics: 'אנליטיקה ודוחות',
   monitoring: 'ניטור וגיבויים',
@@ -91,10 +96,19 @@ export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authenticated, setAuthenticated] = useState(false);
 
-  const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+  const [activeSection, setActiveSection] = useState<NavSection>(() => {
+    try {
+      const saved = localStorage.getItem('nl_active_section') as NavSection | null;
+      if (saved && saved in SECTION_TITLES) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'dashboard';
+  });
   const [waSubTab, setWaSubTab] = useState<'inbox' | 'connect' | 'blocked'>('inbox');
   const [monitoringSubTab, setMonitoringSubTab] = useState<'overview' | 'logs'>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
   const [loadingDashboard, setLoadingDashboard] = useState(true);
@@ -169,6 +183,25 @@ export default function App() {
       setAuthenticated(false);
     }
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nl_active_section', activeSection);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeSection]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (authenticated) setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authenticated]);
 
   useEffect(() => {
     void refreshAuthStatus();
@@ -818,8 +851,8 @@ export default function App() {
 
   if (!authStatus) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="text-sm text-slate-500">טוען מערכת...</div>
+      <div className="min-h-screen bg-[#060a12] flex items-center justify-center p-4">
+        <div className="text-sm text-slate-400">טוען מערכת...</div>
       </div>
     );
   }
@@ -841,7 +874,7 @@ export default function App() {
   const totalAlertsBadge = waitingHumanCount + failedAlertsCount + unackManagerAlertsCount;
 
   return (
-    <div className="min-h-screen flex bg-[#F4F6F5] text-slate-900">
+    <div className="min-h-screen flex bg-[#060a12] text-slate-100">
       <Sidebar
         activeSection={activeSection}
         onSelectSection={(sec) => setActiveSection(sec)}
@@ -856,17 +889,17 @@ export default function App() {
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 nl-glass border-b border-white/[0.08] px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 -mr-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl focus-visible:outline-2 focus-visible:outline-teal-700"
+              className="lg:hidden p-2 -mr-2 text-slate-400 hover:text-white hover:bg-white/[0.06] rounded-xl focus-visible:outline-2 focus-visible:outline-sky-400"
               aria-label="פתח תפריט ניווט"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">
+            <h1 className="font-display text-base sm:text-lg font-bold text-slate-100 truncate">
               {SECTION_TITLES[activeSection]}
             </h1>
           </div>
@@ -874,14 +907,24 @@ export default function App() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setSearchOpen(true)}
+              className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 bg-[#0c1322] hover:bg-[#131d33] border border-white/[0.08] rounded-xl transition-colors whitespace-nowrap"
+              aria-label="חיפוש גלובלי"
+            >
+              <Search className="w-3.5 h-3.5 text-slate-400" />
+              <span className="hidden md:inline">חיפוש מהיר</span>
+              <span className="hidden md:inline font-mono text-[10px] text-slate-500">Ctrl+K</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveSection('alerts')}
-              className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 rounded-xl transition-colors whitespace-nowrap"
+              className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#0c1322] hover:bg-[#131d33] border border-white/[0.08] rounded-xl transition-colors whitespace-nowrap"
               aria-label="מרכז התראות"
             >
               <Bell className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">התראות</span>
               {totalAlertsBadge > 0 && (
-                <span className="font-mono text-[10px] font-bold bg-red-600 text-white px-1.5 py-0.5 rounded-md tabular-nums leading-none">
+                <span className="font-mono text-[10px] font-bold bg-rose-500 text-white px-1.5 py-0.5 rounded-md tabular-nums leading-none">
                   {totalAlertsBadge}
                 </span>
               )}
@@ -894,12 +937,12 @@ export default function App() {
               }}
               className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
                 waState.status === 'connected'
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
-                  : 'bg-teal-700 text-white hover:bg-teal-800'
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25'
+                  : 'bg-sky-400 text-slate-950 hover:bg-sky-300'
               }`}
             >
               <QrCode className="w-3.5 h-3.5" />
-              <span>{waState.status === 'connected' ? 'WhatsApp מחובר' : 'חבר WhatsApp'}</span>
+              <span className="hidden sm:inline">{waState.status === 'connected' ? 'WhatsApp מחובר' : 'חבר WhatsApp'}</span>
             </button>
           </div>
         </header>
@@ -947,14 +990,32 @@ export default function App() {
             />
           )}
 
+          {activeSection === 'insights' && (
+            <AiInsightsView
+              onOpenConversation={(convId) => {
+                setSelectedConversationId(convId);
+                setWaSubTab('inbox');
+                setActiveSection('conversations');
+              }}
+              onOpenLeads={() => setActiveSection('leads')}
+              onOpenKnowledge={() => setActiveSection('knowledge')}
+              onOpenMonitoringLogs={() => {
+                setMonitoringSubTab('logs');
+                setActiveSection('monitoring');
+              }}
+            />
+          )}
+
+          {activeSection === 'automations' && <AutomationsView />}
+
           {activeSection === 'conversations' && (
             <div className="space-y-4">
-              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200/80 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#0c1322] border border-white/[0.08] rounded-xl">
                 <button
                   type="button"
                   onClick={() => setWaSubTab('inbox')}
                   className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    waSubTab === 'inbox' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    waSubTab === 'inbox' ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   שיחות מתאמנים ({conversations.length})
@@ -963,7 +1024,7 @@ export default function App() {
                   type="button"
                   onClick={() => setWaSubTab('connect')}
                   className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    waSubTab === 'connect' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    waSubTab === 'connect' ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   מרכז WhatsApp
@@ -972,7 +1033,7 @@ export default function App() {
                   type="button"
                   onClick={() => setWaSubTab('blocked')}
                   className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    waSubTab === 'blocked' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    waSubTab === 'blocked' ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   חסומים / אנושי ({blockedNumbers.length})
@@ -1086,12 +1147,12 @@ export default function App() {
 
           {activeSection === 'monitoring' && (
             <div className="space-y-4">
-              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200/80 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#0c1322] border border-white/[0.08] rounded-xl">
                 <button
                   type="button"
                   onClick={() => setMonitoringSubTab('overview')}
                   className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    monitoringSubTab === 'overview' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    monitoringSubTab === 'overview' ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   סטטוס אמינות וגיבויים
@@ -1100,7 +1161,7 @@ export default function App() {
                   type="button"
                   onClick={() => setMonitoringSubTab('logs')}
                   className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    monitoringSubTab === 'logs' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    monitoringSubTab === 'logs' ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   היסטוריית פעילות מלאה
@@ -1149,6 +1210,27 @@ export default function App() {
           )}
         </main>
       </div>
+      {searchOpen && (
+        <GlobalSearchModal
+          onClose={() => setSearchOpen(false)}
+          onOpenConversation={(convId) => {
+            setSelectedConversationId(convId);
+            setWaSubTab('inbox');
+            setActiveSection('conversations');
+          }}
+          onOpenCustomers={() => setActiveSection('customers')}
+          onOpenLeads={() => setActiveSection('leads')}
+          onOpenArbox={() => setActiveSection('arbox')}
+          onNavigate={(section) => {
+            if (section === 'monitoring') setMonitoringSubTab('overview');
+            setActiveSection(section);
+          }}
+          onOpenLogs={() => {
+            setMonitoringSubTab('logs');
+            setActiveSection('monitoring');
+          }}
+        />
+      )}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

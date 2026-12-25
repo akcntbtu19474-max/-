@@ -234,10 +234,19 @@ const STAGE_LABEL_HE: Record<SalesStage, string> = {
   existing_member: 'לקוח קיים',
 };
 
+const LIFECYCLE_LABEL_HE = {
+  new_lead: 'מתעניין חדש (שיחה ראשונה)',
+  returning_lead: 'ליד חוזר (כבר דיבר איתנו בעבר)',
+  existing_customer: 'לקוח קיים רשום',
+  returning_customer: 'לקוח עבר שחוזר להתעניין',
+  in_registration: 'בתהליך הרשמה / תיאום ניסיון',
+} as const;
+
 function buildCompactSystemInstruction(params: {
   botName: string;
   resolved: ResolvedTurnContext;
   focusedKnowledge: string;
+  freezeStatusSummary?: string | null;
 }): string {
   const name = params.botName.trim() || `הנציג הדיגיטלי של ${STUDIO_NAME}`;
   const state = params.resolved.nextState;
@@ -294,11 +303,23 @@ function buildCompactSystemInstruction(params: {
     ? `שינוי יום: הלקוח לא יוכל להגיע${params.resolved.missedDay ? ` ב${params.resolved.missedDay}` : ''}${params.resolved.mentionedDay ? ` ושואל על ${params.resolved.mentionedDay}` : ''}. פתח באמפתיה קצרה ("אין בעיה בכלל!", "מבאס שזה לא מסתדר") והצג רק את לוח האימונים של יום היעד — לעולם אל תבטיח שיש מקום פנוי ואל תשריין!`
     : '';
 
+  const lifecycleStage = state.customerLifecycleStage ?? 'new_lead';
+  const multiQuestionHint = params.resolved.isMultiQuestion
+    ? `ריבוי שאלות בהודעה אחת (${params.resolved.detectedSubstantiveIntents.join(', ')}) — ענה על כל חלק בקצרה ובסדר ברור, אל תדלג על אף שאלה.`
+    : null;
+  const requestStatusHint = params.resolved.isRequestStatusQuery
+    ? params.freezeStatusSummary
+      ? `סטטוס בקשה מאומת של הלקוח הנוכחי בלבד: ${params.freezeStatusSummary}`
+      : 'הלקוח שאל על סטטוס בקשה ואין בקשת הקפאה/החזרה פתוחה תחת המספר שלו — אמור זאת בכנות והצע בדיקה מול נציג.'
+    : null;
+
   const memoryParts = [
     state.customerName
       ? `שם הלקוח: ${state.customerName} (השתמש בשם רק מדי פעם כשזה טבעי — לא בכל הודעה!)`
       : null,
     `סוג לקוח: ${state.customerSegment === 'existing' ? 'לקוח קיים' : state.customerSegment === 'new' ? 'לקוח חדש' : 'לא ידוע (ברירת מחדל: חדש)'}`,
+    `סטטוס מסלול לקוח: ${LIFECYCLE_LABEL_HE[lifecycleStage]}`,
+    state.customerGoal ? `מטרת אימון שהלקוח ציין: ${state.customerGoal}` : null,
     `שלב בשיחה: ${STAGE_LABEL_HE[stage]}`,
     `נושא: ${state.currentTopic}`,
     state.activePlan ? `מסלול ממוקד כרגע: ${state.activePlan}` : null,
@@ -311,6 +332,8 @@ function buildCompactSystemInstruction(params: {
     state.objectionsRaised?.length ? `התנגדויות שעלו: ${state.objectionsRaised.join(', ')}` : null,
     state.lastBotQuestion ? `שאלה קודמת של הבוט: "${state.lastBotQuestion}"` : null,
     params.resolved.prevQuestionType ? `סוג שאלה קודמת: ${params.resolved.prevQuestionType}` : null,
+    multiQuestionHint,
+    requestStatusHint,
     answeredTopicsHint,
     recentRepliesHint,
   ]
@@ -587,10 +610,12 @@ const MISSING_FACT_PATTERN =
  */
 export function buildSafeContextualFallback(
   resolved: ResolvedTurnContext,
-  latestIncomingText = ''
+  latestIncomingText = '',
+  options?: { freezeStatusSummary?: string | null }
 ): { reply: string; questionType: ConversationQuestionType | null } {
   const clean = latestIncomingText.trim();
   const greetPrefix = resolved.allowGreeting ? 'היי! ' : '';
+  const freezeStatusSummary = options?.freezeStatusSummary ?? null;
 
   if (resolved.isPromptInjectionSuspected) {
     return {
@@ -646,6 +671,52 @@ export function buildSafeContextualFallback(
       reply: `מדובר ב${name} ב${day} בשעה ${time}. תיאום מקום נעשה מול נציג אנושי של הסטודיו — תרצה שאעביר אליו את הבקשה שלך?`,
       questionType: 'explicit_handoff',
     };
+  }
+
+  if (resolved.isRequestStatusQuery && !resolved.isMultiQuestion) {
+    return {
+      reply: freezeStatusSummary
+        ? freezeStatusSummary
+        : 'כרגע לא מופיעה אצלי בקשת הקפאה או החזרה פתוחה תחת המספר הזה. תרצה שאעביר לנציג אנושי שיבדוק?',
+      questionType: freezeStatusSummary ? 'general' : 'explicit_handoff',
+    };
+  }
+
+  if (resolved.isMultiQuestion) {
+    const parts: string[] = [];
+    if (resolved.isRequestStatusQuery) {
+      parts.push(
+        freezeStatusSummary || 'לא מצאתי בקשת הקפאה/החזרה פתוחה תחת המספר הזה.'
+      );
+    }
+    if (resolved.isPricingTopic) {
+      parts.push(
+        resolved.nextState.shownFullPricing
+          ? 'מחירים בקצרה: חודשי 410 ₪, תלת-חודשי 385 ₪, חצי-שנתי 360 ₪, שנתי 335 ₪, כרטיסיית 10 כניסות 450 ₪, ניסיון 50 ₪.'
+          : 'אלו המסלולים שלנו (UNLIMITED, הוראת קבע שלא תופסת מסגרת אשראי): חודשי 410 ₪, תלת-חודשי 385 ₪, חצי-שנתי 360 ₪, שנתי 335 ₪, כרטיסיית 10 כניסות 450 ₪ (תוקף 3 חודשים), ניסיון 50 ₪.'
+      );
+    }
+    if (resolved.isLocationTopic) {
+      parts.push(
+        `כתובת: ${STUDIO_LOCATION.streetAndNumber}, ${STUDIO_LOCATION.city} (${STUDIO_LOCATION.googleMapsUrl}).`
+      );
+    }
+    if (resolved.isScheduleTopic) {
+      parts.push(
+        resolved.mentionedDay
+          ? `כדי לבדוק שעות מדויקות ב${resolved.mentionedDay}, כתוב לי רק את היום או סוג האימון ואשלח.`
+          : 'יש אימונים לאורך השבוע (ראשון–שישי). כתוב איזה יום או סוג אימון מעניין אותך ואשלח שעות.'
+      );
+    }
+    if (resolved.isStudioInfoTopic && resolved.studioInfoSubType && resolved.studioInfoSubType !== 'missing_facility') {
+      parts.push(buildStudioInfoAnswer(resolved.studioInfoSubType, resolved.nextState.turnCount ?? 0));
+    }
+    if (parts.length >= 2) {
+      return {
+        reply: `${greetPrefix}${parts.join('\n')}`,
+        questionType: resolved.isPricingTopic ? 'pricing_menu' : 'general',
+      };
+    }
   }
 
   if (resolved.existingServiceTopic) {
@@ -964,9 +1035,12 @@ export async function generateTrainerBotReply(params: {
   resolved: ResolvedTurnContext;
   currentMessageId?: string;
   signal?: AbortSignal;
+  freezeStatusSummary?: string | null;
 }): Promise<GenerateReplyResult> {
   if (params.resolved.isPromptInjectionSuspected) {
-    const fb = buildSafeContextualFallback(params.resolved, params.latestIncomingText);
+    const fb = buildSafeContextualFallback(params.resolved, params.latestIncomingText, {
+      freezeStatusSummary: params.freezeStatusSummary,
+    });
     return {
       reply: fb.reply,
       questionType: fb.questionType,
@@ -986,7 +1060,9 @@ export async function generateTrainerBotReply(params: {
       details: errMsg,
       conversationId: params.conversationId,
     });
-    const fb = buildSafeContextualFallback(params.resolved, params.latestIncomingText);
+    const fb = buildSafeContextualFallback(params.resolved, params.latestIncomingText, {
+      freezeStatusSummary: params.freezeStatusSummary,
+    });
     return {
       reply: fb.reply,
       questionType: fb.questionType,
@@ -1006,7 +1082,9 @@ export async function generateTrainerBotReply(params: {
       details: errMsg,
       conversationId: params.conversationId,
     });
-    const fb = buildSafeContextualFallback(params.resolved, params.latestIncomingText);
+    const fb = buildSafeContextualFallback(params.resolved, params.latestIncomingText, {
+      freezeStatusSummary: params.freezeStatusSummary,
+    });
     return {
       reply: fb.reply,
       questionType: fb.questionType,
@@ -1028,6 +1106,7 @@ export async function generateTrainerBotReply(params: {
     botName: settings.botName,
     resolved: params.resolved,
     focusedKnowledge,
+    freezeStatusSummary: params.freezeStatusSummary,
   });
 
   const history = getRecentMessagesForContext(params.conversationId, 12);
@@ -1149,7 +1228,9 @@ export async function generateTrainerBotReply(params: {
     conversationId: params.conversationId,
   });
 
-  const fb = buildSafeContextualFallback(params.resolved, params.latestIncomingText);
+  const fb = buildSafeContextualFallback(params.resolved, params.latestIncomingText, {
+    freezeStatusSummary: params.freezeStatusSummary,
+  });
   return {
     reply: fb.reply,
     questionType: fb.questionType,

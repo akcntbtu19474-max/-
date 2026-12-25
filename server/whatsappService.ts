@@ -14,6 +14,7 @@ import makeWASocket, {
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { tryHandleAdminCommand } from './adminCommands.ts';
+import { TypingPresenceController } from './typingPresence.ts';
 import {
   dispatchToAllManagers,
   flushPendingManagerAlerts,
@@ -25,7 +26,10 @@ import {
   setManagerAlertTransportProvider,
 } from './alertService.ts';
 import { tryHandleArboxQuery } from './arboxQuery.ts';
-import { tryHandleFreezeConversationTurn } from './freezeService.ts';
+import {
+  getLatestFreezeStatusSummaryForPhone,
+  tryHandleFreezeConversationTurn,
+} from './freezeService.ts';
 import { setArboxPaymentTransportProvider } from './arboxPaymentService.ts';
 import { arboxService } from './arboxService.ts';
 import { runtimeCache } from './cache.ts';
@@ -92,6 +96,7 @@ import {
 import { getDatabaseHealthInfo, listBackups } from './backupService.ts';
 import { listActivityLogs } from './db.ts';
 import {
+  classifyCustomerLifecycleByPhone,
   findTemplateSendLogByKey,
   getFailedOperationalCounts,
   getLastOutboundMessageAt,
@@ -593,6 +598,7 @@ function removeAuthDatabaseFiles(authDbPath = WA_AUTH_DB_PATH): void {
 export interface WhatsAppTransport {
   ownJid?: string | null;
   sendText: (jid: string, text: string) => Promise<{ key?: { id?: string | null } } | undefined>;
+  sendPresence?: (jid: string, presence: 'composing' | 'paused') => Promise<void>;
   downloadAudio: (msg: WAMessage) => Promise<Buffer>;
 }
 
@@ -722,6 +728,8 @@ export class WhatsAppManager {
   private pendingBatches = new Map<string, PendingBatchState>();
   private conversationEpochs = new Map<string, number>();
   private activeAbortControllers = new Map<string, AbortController>();
+  private inFlightMessageIds = new Set<string>();
+  private typingPresence = new TypingPresenceController();
   private watchdogInFlight = false;
   private recoveryInFlight = false;
   private handoffRetryInFlight = false;
@@ -1421,6 +1429,7 @@ export class WhatsAppManager {
     // Bump generation immediately so any in-flight events/probes for the dying socket become no-ops
     this.socketGeneration += 1;
     this.detachWsListeners();
+    void this.typingPresence.clearAll();
 
     const sockToClose = this.sock;
     this.sock = null;
@@ -2404,6 +2413,14 @@ export class WhatsAppManager {
           'WA_SEND_MESSAGE'
         );
       },
+      sendPresence: async (jid: string, presence: 'composing' | 'paused') => {
+        if (typeof sock.sendPresenceUpdate !== 'function') return;
+        await withTimeout(
+          sock.sendPresenceUpdate(presence, jid),
+          2500,
+          'WA_SEND_PRESENCE'
+        );
+      },
       downloadAudio: async (msg: WAMessage) => {
         const result = await withTimeout(
           downloadMediaMessage(
@@ -2425,7 +2442,26 @@ export class WhatsAppManager {
 
   private enqueueIncomingMessage(msg: WAMessage, receivedAtMs = Date.now()): void {
     const remoteJid = msg.key.remoteJid;
-    if (!remoteJid) return;
+    const waMessageId = msg.key.id;
+    if (!remoteJid || !waMessageId) return;
+
+    // Pre-check BEFORE aborting any in-flight reply so duplicates, fromMe echoes,
+    // groups, broadcasts, or ignored events never cancel a legitimate bot response!
+    if (
+      msg.key.fromMe ||
+      remoteJid === 'status@broadcast' ||
+      remoteJid.endsWith('@g.us') ||
+      remoteJid.endsWith('@newsletter')
+    ) {
+      return;
+    }
+
+    if (this.inFlightMessageIds.has(waMessageId) || hasProcessedWaMessage(waMessageId)) {
+      return;
+    }
+
+    const preClassified = classifyIncomingMessage(msg);
+    if (preClassified.kind === 'ignore') return;
 
     const inFlightController = this.activeAbortControllers.get(remoteJid);
     if (inFlightController) {
@@ -2450,6 +2486,26 @@ export class WhatsAppManager {
   }
 
   private async ingestAndBatchMessage(
+    msg: WAMessage,
+    receivedAtMs: number,
+    overrideTransport?: WhatsAppTransport
+  ): Promise<AutoReplyPerformanceMetrics | void> {
+    const remoteJid = msg.key.remoteJid;
+    const waMessageId = msg.key.id;
+    if (!remoteJid || !waMessageId) return;
+
+    if (this.inFlightMessageIds.has(waMessageId) || hasProcessedWaMessage(waMessageId)) {
+      return;
+    }
+    this.inFlightMessageIds.add(waMessageId);
+    try {
+      return await this.ingestAndBatchMessageInner(msg, receivedAtMs, overrideTransport);
+    } finally {
+      this.inFlightMessageIds.delete(waMessageId);
+    }
+  }
+
+  private async ingestAndBatchMessageInner(
     msg: WAMessage,
     receivedAtMs: number,
     overrideTransport?: WhatsAppTransport
@@ -3094,11 +3150,41 @@ export class WhatsAppManager {
     const lastSavedMsgId = batch.items[batch.items.length - 1]?.savedMessageId;
 
     const prevState = getConversationState(batch.conversationId, batch.phone);
+    // Read-only customer lifecycle & scoped request status lookup (strictly isolated to this phone!)
+    let lifecycleInfo: ReturnType<typeof classifyCustomerLifecycleByPhone> | null = null;
+    try {
+      lifecycleInfo = classifyCustomerLifecycleByPhone({
+        phone: batch.phone,
+        conversationId: batch.conversationId,
+        priorTurnCount: prevState.turnCount ?? 0,
+      });
+    } catch {
+      lifecycleInfo = null;
+    }
+    const enrichedPrevState = lifecycleInfo
+      ? {
+          ...prevState,
+          customerSegment: lifecycleInfo.isExistingMemberFromDb
+            ? ('existing' as const)
+            : prevState.customerSegment,
+          customerLifecycleStage: lifecycleInfo.lifecycleStage,
+          customerName: prevState.customerName ?? lifecycleInfo.crmCustomerName ?? null,
+        }
+      : prevState;
     dbReadMs = Date.now() - dbReadT0;
 
     const ctxT0 = Date.now();
-    const resolved = resolveTurnContext(prevState, combinedText);
+    const resolved = resolveTurnContext(enrichedPrevState, combinedText);
     contextBuildMs = Date.now() - ctxT0;
+
+    let freezeStatusSummary: string | null = null;
+    if (resolved.isRequestStatusQuery) {
+      try {
+        freezeStatusSummary = getLatestFreezeStatusSummaryForPhone(batch.phone);
+      } catch {
+        freezeStatusSummary = null;
+      }
+    }
 
     const writeStateT0 = Date.now();
     saveConversationState(resolved.nextState);
@@ -3439,6 +3525,7 @@ export class WhatsAppManager {
       userText: combinedText,
       resolved,
       settings: settingsBefore,
+      freezeStatusSummary,
     });
 
     if (fastMatch) {
@@ -3456,7 +3543,23 @@ export class WhatsAppManager {
 
       this.setBatchMessagesStatus(batch.items, 'send_pending');
       const sendStartMs = Date.now();
-      const sent = await transport.sendText(batch.conversationId, reply);
+      let sent: { key?: { id?: string | null } } | undefined;
+      await this.typingPresence.start(batch.conversationId, transport.sendPresence);
+      try {
+        const isUrgentReply =
+          fastMatch.intent === 'bot_error_apology' ||
+          fastMatch.intent === 'security_boundary' ||
+          fastMatch.intent === 'request_status' ||
+          fastMatch.intent === 'health_pain_guidance';
+        await this.typingPresence.waitRemainingTypingTime({
+          jid: batch.conversationId,
+          replyLength: reply.length,
+          urgent: isUrgentReply,
+        });
+        sent = await transport.sendText(batch.conversationId, reply);
+      } finally {
+        await this.typingPresence.stop(batch.conversationId, transport.sendPresence);
+      }
       whatsappSendMs = Date.now() - sendStartMs;
 
       const sentWaId = sent?.key?.id || null;
@@ -3528,6 +3631,7 @@ export class WhatsAppManager {
     this.activeAbortControllers.set(batch.conversationId, abortController);
 
     try {
+      await this.typingPresence.start(batch.conversationId, transport.sendPresence);
       const geminiStartMs = Date.now();
       const genResult = await generateTrainerBotReply({
         conversationId: batch.conversationId,
@@ -3535,6 +3639,7 @@ export class WhatsAppManager {
         resolved,
         currentMessageId: lastSavedMsgId,
         signal: abortController.signal,
+        freezeStatusSummary,
       });
       geminiMs = Date.now() - geminiStartMs;
 
@@ -3549,6 +3654,15 @@ export class WhatsAppManager {
       if (!getBotSettings().isActive) return makeSkipped('bot_disabled_during_generation');
 
       const safeAiReply = sanitizeCustomerFacingReply(genResult.reply);
+      await this.typingPresence.waitRemainingTypingTime({
+        jid: batch.conversationId,
+        replyLength: safeAiReply.length,
+        urgent: Boolean(genResult.isFallback),
+        signal: abortController.signal,
+      });
+      if (abortController.signal.aborted) {
+        return makeSkipped('aborted_after_typing_delay');
+      }
       this.setBatchMessagesStatus(batch.items, 'send_pending');
       const sendStartMs = Date.now();
       const sent = await transport.sendText(batch.conversationId, safeAiReply);
@@ -3637,6 +3751,7 @@ export class WhatsAppManager {
       }
       return makeSkipped(abortController.signal.aborted ? 'superseded_or_aborted' : 'error');
     } finally {
+      await this.typingPresence.stop(batch.conversationId, transport.sendPresence);
       if (this.activeAbortControllers.get(batch.conversationId) === abortController) {
         this.activeAbortControllers.delete(batch.conversationId);
       }

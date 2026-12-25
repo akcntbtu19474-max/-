@@ -1,25 +1,52 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-display: "Rubik", "Heebo", system-ui, sans-serif;
   --font-sans: "Heebo", "Rubik", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --color-obsidian: #0b1215;
-  --color-obsidian-soft: #131e22;
-  --color-canvas: #f4f6f5;
-  --color-brand-teal: #0f766e;
-  --color-brand-teal-hover: #115e59;
-  --color-brand-mint: #14b8a6;
+  --color-obsidian: #060a12;
+  --color-obsidian-soft: #0b1120;
+  --color-surface: #0c1322;
+  --color-surface-elevated: #111a2e;
+  --color-canvas: #060a12;
+  --color-brand-teal: #14b8a6;
+  --color-brand-teal-hover: #0d9488;
+  --color-brand-mint: #2dd4bf;
+  --color-brand-blue: #38bdf8;
+  --color-brand-violet: #8b5cf6;
 }
 
 @layer base {
+  :root {
+    color-scheme: dark;
+    --nl-bg: #060a12;
+    --nl-sidebar: #080d17;
+    --nl-surface: #0c1322;
+    --nl-surface-alt: #0f172a;
+    --nl-border: rgba(148, 163, 184, 0.14);
+    --nl-border-strong: rgba(148, 163, 184, 0.24);
+    --nl-text: #f1f5f9;
+    --nl-text-muted: #94a3b8;
+    --nl-accent-teal: #14b8a6;
+    --nl-accent-blue: #38bdf8;
+    --nl-accent-violet: #8b5cf6;
+  }
+
   html {
     font-family: var(--font-sans);
-    background-color: #f4f6f5;
-    color: #0f172a;
+    background-color: var(--nl-bg);
+    color: var(--nl-text);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+  }
+
+  body {
+    background-color: var(--nl-bg);
+    color: var(--nl-text);
+    overflow-x: hidden;
   }
 
   h1, h2, h3, .font-display {
@@ -35,7 +62,16 @@
     cursor: pointer;
   }
 
-  /* Subtle custom scrollbars for split panes & tables */
+  input, select, textarea {
+    color-scheme: dark;
+  }
+
+  select option {
+    background-color: #0c1322;
+    color: #f1f5f9;
+  }
+
+  /* Subtle dark scrollbars for split panes & tables */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -44,20 +80,20 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background-color: rgba(100, 116, 139, 0.28);
+    background-color: rgba(148, 163, 184, 0.22);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(71, 85, 105, 0.45);
+    background-color: rgba(148, 163, 184, 0.4);
   }
 }
 
 /* Dark sidebar scrollbar */
 .nl-sidebar-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(148, 163, 184, 0.22);
+  background-color: rgba(148, 163, 184, 0.18);
 }
 .nl-sidebar-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(148, 163, 184, 0.38);
+  background-color: rgba(148, 163, 184, 0.34);
 }
 
 /* Compositor-only micro-animations */
@@ -105,57 +141,80 @@
 }
 
 .nl-fade-in {
-  animation: nl-fade-in 0.22s ease-out both;
+  animation: nl-fade-in 0.2s ease-out both;
 }
 
 .nl-fade-up {
-  animation: nl-fade-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nl-fade-up 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .nl-scale-in {
-  animation: nl-scale-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nl-scale-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .nl-toast-in {
-  animation: nl-toast-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nl-toast-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .nl-skeleton {
-  background: linear-gradient(90deg, #e8ecea 25%, #f1f4f3 50%, #e8ecea 75%);
+  background: linear-gradient(90deg, #0c1322 25%, #162238 50%, #0c1322 75%);
   background-size: 200% 100%;
   animation: nl-shimmer 1.4s ease-in-out infinite;
 }
 
-/* Unified surface utility */
+/* Unified Dark Mode SaaS surface utility */
 .nl-card {
-  background-color: #ffffff;
-  border: 1px solid rgba(203, 213, 225, 0.72);
+  background-color: var(--nl-surface);
+  border: 1px solid var(--nl-border);
   border-radius: 0.875rem;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
 }
 
 .nl-card-interactive {
-  background-color: #ffffff;
-  border: 1px solid rgba(203, 213, 225, 0.72);
+  background-color: var(--nl-surface);
+  border: 1px solid var(--nl-border);
   border-radius: 0.875rem;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
               border-color 0.18s ease,
-              box-shadow 0.18s ease;
+              background-color 0.18s ease;
 }
 
 .nl-card-interactive:hover {
-  border-color: rgba(15, 118, 110, 0.35);
-  box-shadow: 0 6px 18px -8px rgba(15, 23, 42, 0.12);
+  background-color: #10192b;
+  border-color: rgba(56, 189, 248, 0.36);
   transform: translateY(-1px);
 }
 
-/* Subtle athletic grid texture for hero & login panels */
+.nl-glass {
+  background-color: rgba(8, 13, 23, 0.84);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.nl-input {
+  background-color: #080d17;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: #f1f5f9;
+  border-radius: 0.75rem;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.nl-input::placeholder {
+  color: #64748b;
+}
+
+.nl-input:focus {
+  outline: none;
+  border-color: rgba(56, 189, 248, 0.65);
+  background-color: #0b1120;
+}
+
+/* Subtle luxury atmospheric mesh for hero & login panels */
 .nl-obsidian-mesh {
-  background-color: #0b1215;
+  background-color: #080d17;
   background-image:
-    radial-gradient(ellipse 80% 70% at 15% 0%, rgba(20, 184, 166, 0.18), transparent 60%),
-    radial-gradient(ellipse 60% 50% at 90% 100%, rgba(15, 118, 110, 0.16), transparent 65%);
+    radial-gradient(ellipse 75% 65% at 12% 0%, rgba(20, 184, 166, 0.16), transparent 60%),
+    radial-gradient(ellipse 65% 55% at 88% 10%, rgba(56, 189, 248, 0.14), transparent 60%),
+    radial-gradient(ellipse 55% 45% at 50% 100%, rgba(139, 92, 246, 0.1), transparent 65%);
 }
 
 @media (prefers-reduced-motion: reduce) {

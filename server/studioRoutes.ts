@@ -24,7 +24,10 @@ import {
   deleteTemplate,
   deleteTrialSession,
   duplicateTemplate,
+  AnalyticsRangeError,
   getAnalyticsSummary,
+  getCustomer360Timeline,
+  getDatabaseHealthDiagnostics,
   getTemplateById,
   importCustomersFromConversations,
   listCustomers,
@@ -51,18 +54,31 @@ import { whatsappManager } from './whatsappService.ts';
 import type {
   BotKnowledgeSummary,
   CustomerStatus,
+  LeadPipelineStage,
   LeadStatus,
+  MonitoringServerMetrics,
   TaskPriority,
   TaskStatus,
   TemplateCategory,
   TrialPaymentStatus,
   TrialStatus,
 } from '../shared/types.ts';
+import { db } from './db.ts';
 
 export const studioRouter = Router();
 
 const VALID_CUSTOMER_STATUSES = new Set<CustomerStatus>(['active', 'inactive', 'trial', 'vip', 'paused']);
 const VALID_LEAD_STATUSES = new Set<LeadStatus>(['new', 'contacted', 'trial_offered', 'trial_booked', 'converted', 'lost']);
+const VALID_PIPELINE_STAGES = new Set<LeadPipelineStage>([
+  'new',
+  'in_conversation',
+  'interested',
+  'awaiting_reply',
+  'trial',
+  'awaiting_decision',
+  'joined',
+  'not_interested',
+]);
 const VALID_TRIAL_STATUSES = new Set<TrialStatus>(['requested', 'scheduled', 'completed', 'no_show', 'cancelled']);
 const VALID_TRIAL_PAYMENTS = new Set<TrialPaymentStatus>(['unpaid', 'paid', 'waived', 'refunded']);
 const VALID_TASK_PRIORITIES = new Set<TaskPriority>(['low', 'medium', 'high', 'urgent']);
@@ -183,6 +199,21 @@ studioRouter.patch('/customers/:id', (req: Request, res: Response) => {
   }
 });
 
+studioRouter.get('/customers/:id/timeline', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const id = parseIdParam(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'מזהה לקוח לא תקין.' });
+    return;
+  }
+  const summary = getCustomer360Timeline(id);
+  if (!summary) {
+    res.status(404).json({ error: 'הלקוח לא נמצא.' });
+    return;
+  }
+  res.json(summary);
+});
+
 studioRouter.delete('/customers/:id', (req: Request, res: Response) => {
   const id = parseIdParam(req.params.id);
   if (!id) {
@@ -212,11 +243,15 @@ studioRouter.get('/leads', (req: Request, res: Response) => {
 studioRouter.post('/leads', (req: Request, res: Response) => {
   try {
     const rawStatus = String(req.body?.status || 'new') as LeadStatus;
+    const rawStage = typeof req.body?.pipelineStage === 'string' ? req.body.pipelineStage.trim() : '';
     const lead = createLead({
       fullName: String(req.body?.fullName || ''),
       phone: String(req.body?.phone || ''),
       source: typeof req.body?.source === 'string' ? req.body.source : 'WhatsApp',
       status: VALID_LEAD_STATUSES.has(rawStatus) ? rawStatus : 'new',
+      ...(VALID_PIPELINE_STAGES.has(rawStage as LeadPipelineStage)
+        ? { pipelineStage: rawStage as LeadPipelineStage }
+        : {}),
       interestNote: typeof req.body?.interestNote === 'string' ? req.body.interestNote : '',
       assignedTo: typeof req.body?.assignedTo === 'string' ? req.body.assignedTo : '',
       followUpAt: typeof req.body?.followUpAt === 'string' ? req.body.followUpAt : null,
@@ -224,7 +259,8 @@ studioRouter.post('/leads', (req: Request, res: Response) => {
     });
     res.status(201).json({ lead });
   } catch (err: unknown) {
-    res.status(400).json({ error: asErrorMessage(err, 'שגיאה ביצירת ליד.') });
+    const msg = asErrorMessage(err, 'שגיאה ביצירת ליד.');
+    res.status(msg.includes('כבר קיים') ? 409 : 400).json({ error: msg });
   }
 });
 
@@ -236,12 +272,16 @@ studioRouter.patch('/leads/:id', (req: Request, res: Response) => {
   }
   try {
     const rawStatus = req.body?.status;
+    const rawStage = typeof req.body?.pipelineStage === 'string' ? req.body.pipelineStage.trim() : '';
     const lead = updateLead(id, {
       ...(req.body?.fullName !== undefined ? { fullName: String(req.body.fullName) } : {}),
       ...(req.body?.phone !== undefined ? { phone: String(req.body.phone) } : {}),
       ...(req.body?.source !== undefined ? { source: String(req.body.source) } : {}),
       ...(typeof rawStatus === 'string' && VALID_LEAD_STATUSES.has(rawStatus as LeadStatus)
         ? { status: rawStatus as LeadStatus }
+        : {}),
+      ...(VALID_PIPELINE_STAGES.has(rawStage as LeadPipelineStage)
+        ? { pipelineStage: rawStage as LeadPipelineStage }
         : {}),
       ...(req.body?.interestNote !== undefined ? { interestNote: String(req.body.interestNote) } : {}),
       ...(req.body?.assignedTo !== undefined ? { assignedTo: String(req.body.assignedTo) } : {}),
@@ -651,15 +691,94 @@ studioRouter.get('/knowledge', (_req: Request, res: Response) => {
 // --- Analytics & Reports (Real DB aggregations only) ---
 
 studioRouter.get('/analytics', (req: Request, res: Response) => {
-  const fromDate = typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined;
-  const toDate = typeof req.query.toDate === 'string' ? req.query.toDate : undefined;
-  res.json(getAnalyticsSummary({ fromDate, toDate }));
+  res.setHeader('Cache-Control', 'no-store');
+  const fromDate = typeof req.query.fromDate === 'string' && req.query.fromDate.trim() ? req.query.fromDate.trim() : undefined;
+  const toDate = typeof req.query.toDate === 'string' && req.query.toDate.trim() ? req.query.toDate.trim() : undefined;
+  try {
+    res.json(getAnalyticsSummary({ fromDate, toDate, strictValidation: true }));
+  } catch (err) {
+    if (err instanceof AnalyticsRangeError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    throw err;
+  }
 });
 
 // --- Monitoring & Reliability ---
 
 studioRouter.get('/monitoring', (_req: Request, res: Response) => {
-  res.json(whatsappManager.getMonitoringSnapshot());
+  res.setHeader('Cache-Control', 'no-store');
+  const snapshot = whatsappManager.getMonitoringSnapshot();
+  const waState = whatsappManager.getState();
+  const arboxStatus = arboxService.getStatusSummary();
+  const mem = process.memoryUsage();
+
+  let geminiTotalRequests = 0;
+  let geminiAvgLatencyMs: number | null = null;
+  let geminiFallbackCount = 0;
+  try {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt,
+                AVG(CASE WHEN gemini_ms > 0 THEN gemini_ms ELSE NULL END) AS avg_ms,
+                COALESCE(SUM(CASE WHEN fallback_used = 1 THEN 1 ELSE 0 END), 0) AS fb
+         FROM bot_response_metrics`
+      )
+      .get() as { cnt: number; avg_ms: number | null; fb: number } | undefined;
+    geminiTotalRequests = row?.cnt ?? 0;
+    geminiAvgLatencyMs = row?.avg_ms ? Math.round(row.avg_ms) : null;
+    geminiFallbackCount = row?.fb ?? 0;
+  } catch {
+    // Non-fatal
+  }
+
+  let arboxPendingFreezeCount = 0;
+  try {
+    const hasFreeze = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'membership_freeze_requests'")
+      .get();
+    if (hasFreeze) {
+      const fRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM membership_freeze_requests
+           WHERE status IN ('pending_approval', 'approved_pending_manual_action', 'needs_review')`
+        )
+        .get() as { cnt: number };
+      arboxPendingFreezeCount = fRow?.cnt ?? 0;
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  const serverMetrics: MonitoringServerMetrics = {
+    uptimeSeconds: Math.floor(process.uptime()),
+    memoryRssMb: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
+    memoryHeapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,
+    memoryHeapTotalMb: Math.round((mem.heapTotal / (1024 * 1024)) * 10) / 10,
+    nodeVersion: process.version,
+    geminiTotalRequests,
+    geminiAvgLatencyMs,
+    geminiFallbackCount,
+    arboxConnectionStatus: arboxStatus.connectionStatus,
+    arboxLastSyncAt: arboxStatus.lastSyncAt,
+    arboxErrorCount: arboxStatus.errorCount,
+    arboxPendingFreezeCount,
+    arboxSyncedSessionsCount: arboxStatus.syncedSessionsCount,
+    waLastConnectedAt: waState.lastConnectedAt,
+    waReconnectAttemptsRecent: waState.reconnectAttempts,
+  };
+
+  res.json({ ...snapshot, serverMetrics });
+});
+
+studioRouter.get('/monitoring/db-health', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json(getDatabaseHealthDiagnostics());
+  } catch (err: unknown) {
+    res.status(500).json({ error: asErrorMessage(err, 'שגיאה בבדיקת תקינות מסד הנתונים.') });
+  }
 });
 
 // --- Secure SQLite Database Backup & Restore ---

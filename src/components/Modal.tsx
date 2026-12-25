@@ -66,7 +66,7 @@ export function Modal({
   }, [onClose]);
 
   const panelClassName = [
-    'nl-scale-in relative w-full min-w-0 flex flex-col bg-white rounded-2xl border border-slate-200/80 shadow-2xl overflow-hidden',
+    'nl-scale-in relative w-full min-w-0 flex flex-col bg-[#0c1322] text-slate-100 rounded-2xl border border-slate-700/60 shadow-2xl overflow-hidden',
     'max-h-[calc(100dvh-1.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))]',
     'sm:max-h-[calc(100dvh-3rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))]',
     SIZE_CLASSES[size],
@@ -74,10 +74,10 @@ export function Modal({
 
   const innerContent = (
     <>
-      <div className="shrink-0 sticky top-0 z-10 flex items-start justify-between gap-3 bg-white border-b border-slate-200/80 px-4 py-3.5 sm:px-6 sm:py-4">
+      <div className="shrink-0 sticky top-0 z-10 flex items-start justify-between gap-3 bg-[#0c1322] border-b border-white/[0.08] px-4 py-3.5 sm:px-6 sm:py-4">
         <h3
           id={titleId}
-          className="font-display text-base font-bold text-slate-900 leading-snug min-w-0 flex-1 break-words pt-1"
+          className="font-display text-base font-bold text-slate-100 leading-snug min-w-0 flex-1 break-words pt-1"
         >
           {title}
         </h3>
@@ -85,7 +85,7 @@ export function Modal({
           type="button"
           onClick={onClose}
           aria-label={closeLabel}
-          className="shrink-0 inline-flex items-center justify-center w-9 h-9 -ml-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-teal-700"
+          className="shrink-0 inline-flex items-center justify-center w-9 h-9 -ml-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-400"
         >
           <X className="w-5 h-5" />
         </button>
@@ -96,7 +96,7 @@ export function Modal({
       </div>
 
       {footer && (
-        <div className="shrink-0 sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 bg-slate-50/70 border-t border-slate-200/80 px-4 py-3 sm:px-6 sm:py-3.5">
+        <div className="shrink-0 sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 bg-[#080d17] border-t border-white/[0.08] px-4 py-3 sm:px-6 sm:py-3.5">
           {footer}
         </div>
       )}
@@ -105,7 +105,7 @@ export function Modal({
 
   const modalNode = (
     <div
-      className="nl-fade-in fixed inset-0 z-50 h-dvh w-full bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center overflow-hidden pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pt-[max(1.5rem,env(safe-area-inset-top))] sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]"
+      className="nl-fade-in fixed inset-0 z-50 h-dvh w-full bg-black/70 backdrop-blur-xs flex items-center justify-center overflow-hidden pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:pt-[max(1.5rem,env(safe-area-inset-top))] sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();

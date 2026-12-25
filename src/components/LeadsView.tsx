@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Calendar,
+  Download,
   LayoutGrid,
   List,
   Pencil,
@@ -10,7 +12,7 @@ import {
   Trash2,
   UserPlus,
 } from 'lucide-react';
-import type { LeadRecord, LeadStatus } from '../../shared/types.ts';
+import type { LeadPipelineStage, LeadRecord } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { formatDateTime } from '../lib/formatters.ts';
 import { Modal } from './Modal.tsx';
@@ -24,81 +26,107 @@ import {
   SkeletonRows,
 } from './ui.tsx';
 
-const LEAD_STATUS_ORDER: LeadStatus[] = [
+const PIPELINE_ORDER: LeadPipelineStage[] = [
   'new',
-  'contacted',
-  'trial_offered',
-  'trial_booked',
-  'converted',
-  'lost',
+  'in_conversation',
+  'interested',
+  'awaiting_reply',
+  'trial',
+  'awaiting_decision',
+  'joined',
+  'not_interested',
 ];
 
-const LEAD_STATUS_LABELS: Record<LeadStatus, string> = {
+const PIPELINE_LABELS: Record<LeadPipelineStage, string> = {
   new: 'חדש',
-  contacted: 'נוצר קשר',
-  trial_offered: 'הוצע ניסיון',
-  trial_booked: 'נקבע ניסיון',
-  converted: 'נסגר / לקוח',
-  lost: 'לא רלוונטי',
+  in_conversation: 'בשיחה',
+  interested: 'מתעניין',
+  awaiting_reply: 'ממתין למענה',
+  trial: 'אימון ניסיון',
+  awaiting_decision: 'ממתין להחלטה',
+  joined: 'הצטרף',
+  not_interested: 'לא מעוניין',
 };
 
-const LEAD_STATUS_COLORS: Record<LeadStatus, string> = {
-  new: 'bg-sky-50 text-sky-800 border-sky-200',
-  contacted: 'bg-indigo-50 text-indigo-800 border-indigo-200',
-  trial_offered: 'bg-teal-50 text-teal-800 border-teal-200',
-  trial_booked: 'bg-amber-50 text-amber-800 border-amber-200',
-  converted: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-  lost: 'bg-slate-100 text-slate-600 border-slate-200',
-};
+function getLeadStage(l: LeadRecord): LeadPipelineStage {
+  if (l.pipelineStage && PIPELINE_ORDER.includes(l.pipelineStage)) {
+    return l.pipelineStage;
+  }
+  switch (l.status) {
+    case 'contacted':
+      return 'in_conversation';
+    case 'trial_offered':
+    case 'trial_booked':
+      return 'trial';
+    case 'converted':
+      return 'joined';
+    case 'lost':
+      return 'not_interested';
+    default:
+      return 'new';
+  }
+}
 
 export function LeadsView() {
   const [leads, setLeads] = useState<LeadRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
+  const [viewMode, setViewMode] = useState<'kanban' | 'list'>(() => {
+    try {
+      return localStorage.getItem('nl_leads_view') === 'list' ? 'list' : 'kanban';
+    } catch {
+      return 'kanban';
+    }
+  });
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<LeadStatus | 'all'>('all');
+  const [stageFilter, setStageFilter] = useState<LeadPipelineStage | 'all' | 'stale'>('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'name'>('newest');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const [draggingId, setDraggingId] = useState<number | null>(null);
-  const [dragOverCol, setDragOverCol] = useState<LeadStatus | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<LeadPipelineStage | null>(null);
 
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<LeadRecord | null>(null);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [source, setSource] = useState('WhatsApp');
-  const [status, setStatus] = useState<LeadStatus>('new');
+  const [pipelineStage, setPipelineStage] = useState<LeadPipelineStage>('new');
   const [assignedTo, setAssignedTo] = useState('');
   const [followUpAt, setFollowUpAt] = useState('');
   const [interestNote, setInterestNote] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<LeadRecord | null>(null);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('nl_leads_view', viewMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [viewMode]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.listLeads({
-        search,
-        status: viewMode === 'kanban' ? 'all' : statusFilter,
-      });
+      const res = await api.listLeads({ search });
       setLeads(res.leads);
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'שגיאה בטעינת לידים.' });
     } finally {
       setLoading(false);
     }
-  }, [search, statusFilter, viewMode]);
+  }, [search]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  function openCreate(defaultStatus: LeadStatus = 'new') {
+  function openCreate(defaultStage: LeadPipelineStage = 'new') {
     setEditing(null);
     setFullName('');
     setPhone('');
     setSource('WhatsApp');
-    setStatus(defaultStatus);
+    setPipelineStage(defaultStage);
     setAssignedTo('');
     setFollowUpAt('');
     setInterestNote('');
@@ -110,7 +138,7 @@ export function LeadsView() {
     setFullName(l.fullName);
     setPhone(l.phone);
     setSource(l.source);
-    setStatus(l.status);
+    setPipelineStage(getLeadStage(l));
     setAssignedTo(l.assignedTo);
     setFollowUpAt(l.followUpAt ?? '');
     setInterestNote(l.interestNote);
@@ -127,7 +155,7 @@ export function LeadsView() {
           fullName,
           phone,
           source,
-          status,
+          pipelineStage,
           assignedTo,
           followUpAt: followUpAt || null,
           interestNote,
@@ -138,7 +166,7 @@ export function LeadsView() {
           fullName,
           phone,
           source,
-          status,
+          pipelineStage,
           assignedTo,
           followUpAt: followUpAt || null,
           interestNote,
@@ -168,12 +196,12 @@ export function LeadsView() {
     }
   }
 
-  async function handleMoveStatus(leadId: number, next: LeadStatus) {
+  async function handleMoveStage(leadId: number, next: LeadPipelineStage) {
     const existing = leads.find((l) => l.id === leadId);
-    if (!existing || existing.status === next) return;
-    setLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, status: next } : l)));
+    if (!existing || getLeadStage(existing) === next) return;
+    setLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, pipelineStage: next } : l)));
     try {
-      await api.updateLead(leadId, { status: next });
+      await api.updateLead(leadId, { pipelineStage: next });
       await load();
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'שגיאה בעדכון שלב.' });
@@ -196,24 +224,63 @@ export function LeadsView() {
     }
   }
 
-  const newCount = leads.filter((l) => l.status === 'new').length;
-  const trialCount = leads.filter((l) => l.status === 'trial_offered' || l.status === 'trial_booked').length;
-  const convertedCount = leads.filter((l) => l.status === 'converted').length;
+  async function handleExport(format: 'csv' | 'json') {
+    try {
+      await api.exportData('leads', format);
+      setFeedback({ type: 'success', text: `קובץ ${format.toUpperCase()} יוצא בהצלחה.` });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'שגיאה בייצוא.' });
+    }
+  }
+
+  const visibleLeads = leads
+    .filter((l) => {
+      if (stageFilter === 'all') return true;
+      if (stageFilter === 'stale') return Boolean(l.stale);
+      return getLeadStage(l) === stageFilter;
+    })
+    .slice()
+    .sort((a, b) => {
+      if (sortBy === 'name') return a.fullName.localeCompare(b.fullName, 'he');
+      if (sortBy === 'oldest') return a.updatedAt.localeCompare(b.updatedAt);
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+
+  const newCount = leads.filter((l) => getLeadStage(l) === 'new').length;
+  const staleCount = leads.filter((l) => Boolean(l.stale)).length;
+  const trialCount = leads.filter((l) => getLeadStage(l) === 'trial').length;
+  const joinedCount = leads.filter((l) => getLeadStage(l) === 'joined').length;
 
   return (
     <div className="space-y-5 nl-fade-up">
       <PageHeader
-        title="לידים ומשפך מכירות"
-        description="מעקב חזותי (Kanban או טבלה) אחר פניות חדשות, אימוני ניסיון והמרה ללקוחות."
+        title="לידים ומשפך מכירות (8 שלבים)"
+        description="ניהול CRM מתקדם עם מניעת כפילויות טלפון, זיהוי לידים ללא מענה (48+ שעות) וייצוא מורשה."
         icon={UserPlus}
         actions={
           <>
-            <div className="flex items-center p-1 bg-slate-100 rounded-xl">
+            <button
+              type="button"
+              onClick={() => void handleExport('csv')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-white/[0.08] rounded-xl"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExport('json')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-white/[0.08] rounded-xl"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>JSON</span>
+            </button>
+            <div className="flex items-center p-1 bg-[#080d17] border border-white/[0.08] rounded-xl">
               <button
                 type="button"
                 onClick={() => setViewMode('kanban')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
-                  viewMode === 'kanban' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  viewMode === 'kanban' ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
@@ -223,7 +290,7 @@ export function LeadsView() {
                 type="button"
                 onClick={() => setViewMode('list')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
-                  viewMode === 'list' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  viewMode === 'list' ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 <List className="w-3.5 h-3.5" />
@@ -233,7 +300,7 @@ export function LeadsView() {
             <button
               type="button"
               onClick={() => openCreate('new')}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-xl transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>ליד חדש</span>
@@ -251,38 +318,48 @@ export function LeadsView() {
       )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <KpiCard label="סה״כ לידים" value={leads.length} icon={UserPlus} tone="teal" />
-        <KpiCard label="חדשים לטיפול" value={newCount} icon={Calendar} tone={newCount > 0 ? 'amber' : 'default'} />
-        <KpiCard label="בתהליך ניסיון" value={trialCount} icon={ArrowRightLeft} />
-        <KpiCard label="נסגרו / הפכו ללקוח" value={convertedCount} icon={UserPlus} tone="emerald" />
+        <KpiCard label="סה״כ לידים" value={leads.length} icon={UserPlus} tone="blue" />
+        <KpiCard label="חדשים / דורשי טיפול" value={newCount} sublabel={`${staleCount} מעל 48 ש׳ ללא עדכון`} icon={AlertTriangle} tone={staleCount > 0 ? 'amber' : 'default'} onClick={() => setStageFilter(stageFilter === 'stale' ? 'all' : 'stale')} />
+        <KpiCard label="אימון ניסיון" value={trialCount} icon={Calendar} tone="violet" />
+        <KpiCard label="הצטרפו / הפכו ללקוח" value={joinedCount} icon={ArrowRightLeft} tone="emerald" />
       </div>
 
       {/* Filters */}
       <div className="nl-card p-4 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="חיפוש ליד לפי שם, טלפון או מקור..."
-            className="w-full pr-9 pl-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700 focus:bg-white transition-colors"
+            className="nl-input w-full pr-9 pl-3 py-2 text-sm"
           />
         </div>
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as 'newest' | 'oldest' | 'name')}
+          className="nl-input px-3 py-2 text-xs"
+          aria-label="מיון לידים"
+        >
+          <option value="newest">חדשים / עודכנו לאחרונה</option>
+          <option value="oldest">ממתינים הכי הרבה זמן</option>
+          <option value="name">שם (א-ת)</option>
+        </select>
         {viewMode === 'list' && (
           <div className="flex flex-wrap items-center gap-1.5">
-            {(['all', ...LEAD_STATUS_ORDER] as const).map((st) => (
+            {(['all', 'stale', ...PIPELINE_ORDER] as const).map((st) => (
               <button
                 key={st}
                 type="button"
-                onClick={() => setStatusFilter(st)}
+                onClick={() => setStageFilter(st)}
                 className={`px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  statusFilter === st
-                    ? 'bg-obsidian text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                  stageFilter === st
+                    ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35'
+                    : 'bg-slate-800/80 text-slate-400 hover:text-white'
                 }`}
               >
-                {st === 'all' ? 'הכול' : LEAD_STATUS_LABELS[st]}
+                {st === 'all' ? 'הכול' : st === 'stale' ? `ממתינים 48+ ש׳ (${staleCount})` : PIPELINE_LABELS[st]}
               </button>
             ))}
           </div>
@@ -295,19 +372,19 @@ export function LeadsView() {
         </div>
       ) : viewMode === 'kanban' ? (
         <div className="overflow-x-auto pb-2 -mx-1 px-1">
-          <div className="grid grid-flow-col auto-cols-[268px] lg:auto-cols-[minmax(240px,1fr)] gap-3.5 min-w-max lg:min-w-0">
-            {LEAD_STATUS_ORDER.map((colStatus) => {
-              const colLeads = leads.filter((l) => l.status === colStatus);
-              const isOver = dragOverCol === colStatus;
+          <div className="grid grid-flow-col auto-cols-[256px] gap-3.5 min-w-max">
+            {PIPELINE_ORDER.map((colStage) => {
+              const colLeads = visibleLeads.filter((l) => getLeadStage(l) === colStage);
+              const isOver = dragOverCol === colStage;
               return (
                 <section
-                  key={colStatus}
+                  key={colStage}
                   onDragOver={(e) => {
                     e.preventDefault();
-                    setDragOverCol(colStatus);
+                    setDragOverCol(colStage);
                   }}
                   onDragLeave={() => {
-                    if (dragOverCol === colStatus) setDragOverCol(null);
+                    if (dragOverCol === colStage) setDragOverCol(null);
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
@@ -315,31 +392,31 @@ export function LeadsView() {
                     const idStr = e.dataTransfer.getData('text/plain');
                     const parsed = Number(idStr) || draggingId;
                     setDraggingId(null);
-                    if (parsed) void handleMoveStatus(parsed, colStatus);
+                    if (parsed) void handleMoveStage(parsed, colStage);
                   }}
                   className={`rounded-2xl border p-3 flex flex-col gap-2.5 min-h-[300px] transition-colors ${
                     isOver
-                      ? 'bg-teal-50/70 border-teal-400'
-                      : 'bg-slate-100/80 border-slate-200/80'
+                      ? 'bg-sky-500/10 border-sky-400/50'
+                      : 'bg-[#080d17] border-white/[0.08]'
                   }`}
                 >
                   <div className="flex items-center justify-between px-1 pb-1">
-                    <h3 className="font-display text-xs font-bold text-slate-800">
-                      {LEAD_STATUS_LABELS[colStatus]}
+                    <h3 className="font-display text-xs font-bold text-slate-200">
+                      {PIPELINE_LABELS[colStage]}
                     </h3>
-                    <span className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums">
+                    <span className="font-mono text-[11px] font-semibold text-slate-400 tabular-nums">
                       {colLeads.length}
                     </span>
                   </div>
 
                   {colLeads.length === 0 ? (
-                    <div className="flex-1 flex flex-col items-center justify-center border border-dashed border-slate-300/80 rounded-xl p-4 text-center text-[11px] text-slate-400 gap-2">
+                    <div className="flex-1 flex flex-col items-center justify-center border border-dashed border-white/[0.1] rounded-xl p-4 text-center text-[11px] text-slate-500 gap-2">
                       <span>גרור לכאן ליד</span>
-                      {colStatus === 'new' && (
+                      {colStage === 'new' && (
                         <button
                           type="button"
                           onClick={() => openCreate('new')}
-                          className="text-teal-700 font-semibold hover:underline"
+                          className="text-sky-300 font-semibold hover:underline"
                         >
                           + הוסף ליד
                         </button>
@@ -358,20 +435,26 @@ export function LeadsView() {
                           setDraggingId(null);
                           setDragOverCol(null);
                         }}
-                        className="bg-white border border-slate-200/90 rounded-xl p-3.5 space-y-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] cursor-grab active:cursor-grabbing hover:border-teal-300 transition-colors"
+                        className="bg-[#0c1322] border border-white/[0.08] rounded-xl p-3.5 space-y-2.5 cursor-grab active:cursor-grabbing hover:border-sky-400/40 transition-colors"
                       >
                         <div className="flex items-start gap-2.5">
                           <InitialsAvatar name={l.fullName} seed={l.phone} size="sm" />
                           <div className="min-w-0 flex-1">
-                            <p className="text-sm font-semibold text-slate-900 truncate">{l.fullName}</p>
-                            <p className="font-mono text-[11px] text-slate-500 tabular-nums" dir="ltr">
+                            <p className="text-sm font-semibold text-slate-100 truncate">{l.fullName}</p>
+                            <p className="font-mono text-[11px] text-slate-400 tabular-nums" dir="ltr">
                               {l.phone}
                             </p>
                           </div>
                         </div>
 
+                        {l.stale && (
+                          <p className="text-[11px] font-semibold text-amber-300">
+                            ללא עדכון {l.hoursSinceUpdate ?? 48}+ שעות
+                          </p>
+                        )}
+
                         {l.interestNote && (
-                          <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                          <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
                             {l.interestNote}
                           </p>
                         )}
@@ -383,26 +466,26 @@ export function LeadsView() {
                           </span>
                         </div>
 
-                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                        <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-1.5">
                           <select
                             aria-label="העבר שלב"
-                            value={l.status}
-                            onChange={(e) => void handleMoveStatus(l.id, e.target.value as LeadStatus)}
-                            className="text-[11px] font-medium bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:outline-none focus:border-teal-700 max-w-[125px]"
+                            value={getLeadStage(l)}
+                            onChange={(e) => void handleMoveStage(l.id, e.target.value as LeadPipelineStage)}
+                            className="nl-input text-[11px] px-2 py-1 max-w-[125px]"
                           >
-                            {LEAD_STATUS_ORDER.map((k) => (
+                            {PIPELINE_ORDER.map((k) => (
                               <option key={k} value={k}>
-                                {LEAD_STATUS_LABELS[k]}
+                                {PIPELINE_LABELS[k]}
                               </option>
                             ))}
                           </select>
                           <div className="flex items-center gap-0.5 shrink-0">
-                            {l.status !== 'converted' && (
+                            {getLeadStage(l) !== 'joined' && (
                               <button
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void handleConvert(l)}
-                                className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg"
+                                className="p-1.5 text-emerald-300 hover:bg-emerald-500/15 rounded-lg"
                                 title="המר ללקוח"
                               >
                                 <ArrowRightLeft className="w-3.5 h-3.5" />
@@ -411,7 +494,7 @@ export function LeadsView() {
                             <button
                               type="button"
                               onClick={() => openEdit(l)}
-                              className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
+                              className="p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] rounded-lg"
                               title="ערוך"
                             >
                               <Pencil className="w-3.5 h-3.5" />
@@ -419,7 +502,7 @@ export function LeadsView() {
                             <button
                               type="button"
                               onClick={() => setConfirmDelete(l)}
-                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
+                              className="p-1.5 text-rose-300 hover:bg-rose-500/15 rounded-lg"
                               title="מחק"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -436,7 +519,7 @@ export function LeadsView() {
         </div>
       ) : (
         <div className="nl-card overflow-hidden">
-          {leads.length === 0 ? (
+          {visibleLeads.length === 0 ? (
             <EmptyState
               icon={UserPlus}
               title="אין לידים להצגה בסטטוס הנבחר"
@@ -445,70 +528,71 @@ export function LeadsView() {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-right">
-                <thead className="bg-slate-50/80 border-b border-slate-200/80 text-xs text-slate-500">
+                <thead className="bg-[#080d17] border-b border-white/[0.08] text-xs text-slate-400">
                   <tr>
                     <th className="px-4 py-3 font-semibold">ליד</th>
                     <th className="px-4 py-3 font-semibold">טלפון</th>
                     <th className="px-4 py-3 font-semibold">מקור</th>
-                    <th className="px-4 py-3 font-semibold">סטטוס</th>
+                    <th className="px-4 py-3 font-semibold">שלב במשפך</th>
                     <th className="px-4 py-3 font-semibold">אחראי</th>
-                    <th className="px-4 py-3 font-semibold">מעקב הבא</th>
+                    <th className="px-4 py-3 font-semibold">עודכן</th>
                     <th className="px-4 py-3 font-semibold">פעולות</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {leads.map((l) => (
-                    <tr key={l.id} className="hover:bg-slate-50/80 transition-colors">
+                <tbody className="divide-y divide-white/[0.06]">
+                  {visibleLeads.map((l) => (
+                    <tr key={l.id} className="hover:bg-white/[0.02] transition-colors">
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3 min-w-[150px]">
                           <InitialsAvatar name={l.fullName} seed={l.phone} size="sm" />
                           <div className="min-w-0">
-                            <p className="font-semibold text-slate-900">{l.fullName}</p>
-                            {l.interestNote && (
-                              <p className="text-xs text-slate-500 truncate max-w-xs">{l.interestNote}</p>
+                            <p className="font-semibold text-slate-100">{l.fullName}</p>
+                            {l.stale && (
+                              <p className="text-[11px] text-amber-300 font-medium">
+                                ממתין {l.hoursSinceUpdate ?? 48}+ שעות
+                              </p>
                             )}
                           </div>
                         </div>
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap" dir="ltr">
+                      <td className="px-4 py-3 font-mono text-xs text-slate-300 tabular-nums whitespace-nowrap" dir="ltr">
                         {l.phone}
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-600">{l.source}</td>
+                      <td className="px-4 py-3 text-xs text-slate-400">{l.source}</td>
                       <td className="px-4 py-3">
                         <select
-                          value={l.status}
-                          onChange={(e) => void handleMoveStatus(l.id, e.target.value as LeadStatus)}
-                          className={`text-xs font-semibold px-2.5 py-1 rounded-lg border ${LEAD_STATUS_COLORS[l.status]}`}
+                          value={getLeadStage(l)}
+                          onChange={(e) => void handleMoveStage(l.id, e.target.value as LeadPipelineStage)}
+                          className="nl-input text-xs font-medium px-2.5 py-1"
                         >
-                          {LEAD_STATUS_ORDER.map((k) => (
+                          {PIPELINE_ORDER.map((k) => (
                             <option key={k} value={k}>
-                              {LEAD_STATUS_LABELS[k]}
+                              {PIPELINE_LABELS[k]}
                             </option>
                           ))}
                         </select>
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-600">{l.assignedTo || '—'}</td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
-                        {l.followUpAt ? l.followUpAt : formatDateTime(l.createdAt)}
+                      <td className="px-4 py-3 text-xs text-slate-400">{l.assignedTo || '—'}</td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                        {l.followUpAt ? l.followUpAt : formatDateTime(l.updatedAt)}
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-1.5">
-                          {l.status !== 'converted' && (
+                          {getLeadStage(l) !== 'joined' && (
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => void handleConvert(l)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg"
-                              title="המר ללקוח"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 rounded-lg"
                             >
                               <ArrowRightLeft className="w-3 h-3" />
                               <span>המר</span>
                             </button>
                           )}
-                          <button type="button" onClick={() => openEdit(l)} className="p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg" title="ערוך">
+                          <button type="button" onClick={() => openEdit(l)} className="p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] rounded-lg" title="ערוך">
                             <Pencil className="w-4 h-4" />
                           </button>
-                          <button type="button" onClick={() => setConfirmDelete(l)} className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg" title="מחק">
+                          <button type="button" onClick={() => setConfirmDelete(l)} className="p-1.5 text-rose-300 hover:bg-rose-500/15 rounded-lg" title="מחק">
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
@@ -532,14 +616,14 @@ export function LeadsView() {
               <button
                 type="button"
                 onClick={() => setShowForm(false)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl"
+                className="px-4 py-2 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-white/[0.08] rounded-xl"
               >
                 ביטול
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl disabled:opacity-50"
+                className="px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-xl disabled:opacity-50"
               >
                 שמור ליד
               </button>
@@ -548,37 +632,37 @@ export function LeadsView() {
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">שם מלא *</label>
-              <input required value={fullName} onChange={(e) => setFullName(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
+              <label className="block text-xs font-semibold text-slate-300 mb-1">שם מלא *</label>
+              <input required value={fullName} onChange={(e) => setFullName(e.target.value)} className="nl-input w-full px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">טלפון *</label>
-              <input required dir="ltr" value={phone} onChange={(e) => setPhone(e.target.value)} className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
+              <label className="block text-xs font-semibold text-slate-300 mb-1">טלפון *</label>
+              <input required dir="ltr" value={phone} onChange={(e) => setPhone(e.target.value)} className="nl-input w-full px-3 py-2 text-sm font-mono" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">מקור פנייה</label>
-              <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="WhatsApp / Instagram / המלצה" className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
+              <label className="block text-xs font-semibold text-slate-300 mb-1">מקור פנייה</label>
+              <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="WhatsApp / Instagram / המלצה" className="nl-input w-full px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">סטטוס</label>
-              <select value={status} onChange={(e) => setStatus(e.target.value as LeadStatus)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-teal-700">
-                {LEAD_STATUS_ORDER.map((k) => (
-                  <option key={k} value={k}>{LEAD_STATUS_LABELS[k]}</option>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">שלב במשפך</label>
+              <select value={pipelineStage} onChange={(e) => setPipelineStage(e.target.value as LeadPipelineStage)} className="nl-input w-full px-3 py-2 text-sm">
+                {PIPELINE_ORDER.map((k) => (
+                  <option key={k} value={k}>{PIPELINE_LABELS[k]}</option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">אחראי טיפול</label>
-              <input value={assignedTo} onChange={(e) => setAssignedTo(e.target.value)} placeholder="שם המאמן/הנציג" className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
+              <label className="block text-xs font-semibold text-slate-300 mb-1">אחראי טיפול</label>
+              <input value={assignedTo} onChange={(e) => setAssignedTo(e.target.value)} placeholder="שם המאמן/הנציג" className="nl-input w-full px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">תאריך מעקב</label>
-              <input type="date" value={followUpAt} onChange={(e) => setFollowUpAt(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
+              <label className="block text-xs font-semibold text-slate-300 mb-1">תאריך מעקב</label>
+              <input type="date" value={followUpAt} onChange={(e) => setFollowUpAt(e.target.value)} className="nl-input w-full px-3 py-2 text-sm" />
             </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">הערות / תחום עניין</label>
-            <textarea rows={3} value={interestNote} onChange={(e) => setInterestNote(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-teal-700" />
+            <label className="block text-xs font-semibold text-slate-300 mb-1">הערות / תחום עניין</label>
+            <textarea rows={3} value={interestNote} onChange={(e) => setInterestNote(e.target.value)} className="nl-input w-full px-3 py-2 text-sm" />
           </div>
         </Modal>
       )}

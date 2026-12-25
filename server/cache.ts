@@ -28,6 +28,7 @@ class RuntimeCacheStore {
   private manualTakeovers = new Map<string, boolean>();
   private studioIndex: StudioKnowledgeIndex | null = null;
   private geminiQuotaCooldownUntil = new Map<string, number>();
+  private timedEntries = new Map<string, { value: unknown; expiresAt: number }>();
 
   getBotSettings(loader: () => BotSettings): BotSettings {
     if (!this.botSettings) {
@@ -144,12 +145,36 @@ class RuntimeCacheStore {
     return true;
   }
 
+  getTimed<T>(key: string, ttlMs: number, loader: () => T): T {
+    const now = Date.now();
+    const existing = this.timedEntries.get(key);
+    if (existing && existing.expiresAt > now) {
+      return existing.value as T;
+    }
+    const fresh = loader();
+    // Cap map growth defensively
+    if (this.timedEntries.size > 100) {
+      for (const [k, v] of this.timedEntries.entries()) {
+        if (v.expiresAt <= now) this.timedEntries.delete(k);
+      }
+    }
+    this.timedEntries.set(key, { value: fresh, expiresAt: now + ttlMs });
+    return fresh;
+  }
+
+  invalidatePrefix(prefix: string): void {
+    for (const k of this.timedEntries.keys()) {
+      if (k.startsWith(prefix)) this.timedEntries.delete(k);
+    }
+  }
+
   clearAll(): void {
     this.botSettings = null;
     this.blockedPhones = null;
     this.manualTakeovers.clear();
     this.studioIndex = null;
     this.geminiQuotaCooldownUntil.clear();
+    this.timedEntries.clear();
   }
 }
 

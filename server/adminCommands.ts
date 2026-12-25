@@ -71,6 +71,7 @@ const COMMAND_ALIASES: Record<string, string> = {
   '!חדש': '!חדשים',
   '!שיח': '!שיחות',
   '!ליד': '!לידים',
+  '!משימה': '!משימות',
   '!חיפוס': '!חיפוש',
   '!גמינ': '!גמיני',
   '!בדיקהai': '!בדיקתAI',
@@ -209,6 +210,7 @@ function formatCommandsCatalog(): string {
     '• !שיחות — השיחות הפעילות האחרונות',
     '• !סיכום — סיכום השיחה הפעילה האחרונה',
     '• !לידים — לידים אחרונים מהמערכת',
+    '• !משימות — סיכום משימות פתוחות, בטיפול ובאיחור',
     '• !חיפוש 05XXXXXXXX — חיפוש לקוח/שיחה לפי מספר',
     '• !שיחה 05XXXXXXXX — צפייה בהודעות אחרונות בשיחה',
     '',
@@ -617,6 +619,65 @@ export async function tryHandleAdminCommand(
             ),
           ].join('\n');
         }
+      }
+    } else if (cmd === '!משימות') {
+      const hasTasks = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")
+        .get();
+      if (!hasTasks) {
+        replyText = 'ℹ️ טבלת משימות לא זמינה.';
+      } else {
+        const todayIso = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Jerusalem',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date());
+        const counts = db
+          .prepare(
+            `SELECT
+               COALESCE(SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END), 0) AS open_cnt,
+               COALESCE(SUM(CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END), 0) AS prog_cnt,
+               COALESCE(SUM(CASE WHEN status != 'completed' AND due_date IS NOT NULL AND due_date < ? THEN 1 ELSE 0 END), 0) AS overdue_cnt
+             FROM tasks`
+          )
+          .get(todayIso) as { open_cnt: number; prog_cnt: number; overdue_cnt: number };
+        const openTasks = db
+          .prepare(
+            `SELECT title, status, priority, assignee, due_date
+             FROM tasks
+             WHERE status != 'completed'
+             ORDER BY
+               CASE WHEN due_date IS NOT NULL AND due_date < ? THEN 0 ELSE 1 END,
+               COALESCE(due_date, '9999-12-31') ASC,
+               id DESC
+             LIMIT 8`
+          )
+          .all(todayIso) as Array<{
+          title: string;
+          status: string;
+          priority: string;
+          assignee: string;
+          due_date: string | null;
+        }>;
+        const lines = [
+          '✅ מצב משימות צוות',
+          `• פתוחות: ${counts.open_cnt} | בטיפול: ${counts.prog_cnt} | באיחור: ${counts.overdue_cnt}`,
+        ];
+        if (openTasks.length === 0) {
+          lines.push('• אין משימות פתוחות כרגע.');
+        } else {
+          lines.push('');
+          openTasks.forEach((t, i) => {
+            const overdueMark = t.due_date && t.due_date < todayIso ? ' [באיחור]' : '';
+            const statusHe = t.status === 'in_progress' ? 'בטיפול' : 'פתוחה';
+            const meta = [t.assignee || null, t.due_date ? `יעד ${t.due_date}` : null]
+              .filter(Boolean)
+              .join(' · ');
+            lines.push(`${i + 1}. ${t.title} [${statusHe}]${overdueMark}${meta ? ` — ${meta}` : ''}`);
+          });
+        }
+        replyText = lines.join('\n');
       }
     } else if (cmd === '!תקלות') {
       const activeFaults = listActiveFaults();

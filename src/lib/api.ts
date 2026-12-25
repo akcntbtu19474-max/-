@@ -14,9 +14,11 @@ import type {
   BotSettings,
   ChatMessage,
   ConversationSummary,
+  Customer360Summary,
   CustomerRecord,
   CustomerStatus,
   DashboardSummary,
+  DatabaseHealthDiagnostics,
   HandoffAlertRecord,
   LeadRecord,
   LeadStatus,
@@ -35,10 +37,18 @@ import type {
   TrialSessionRecord,
   TrialStatus,
   AdminCommandLogRecord,
+  AiInsightsReport,
+  ArboxHoldListItem,
+  AutomationLogRecord,
+  AutomationRuleRecord,
   ConversationSummaryRecord,
+  FreezeRequestSummaryItem,
+  GlobalSearchResult,
+  LeadPipelineStage,
   ManagerAlertQueueRecord,
   ManagerAlertQueueStatus,
   ManagerAlertType,
+  StructuredConversationInsight,
   WhatsAppState,
 } from '../../shared/types.ts';
 
@@ -420,6 +430,36 @@ export const api = {
     return requestJson('/api/arbox/hold-reasons');
   },
 
+  getArboxHolds(membershipUserId: string): Promise<{
+    ok: boolean;
+    membershipUserId: string;
+    count: number;
+    holds: ArboxHoldListItem[];
+    error?: string;
+  }> {
+    const qs = `?membership_user_id=${encodeURIComponent(membershipUserId.trim())}`;
+    return requestJson(`/api/arbox/holds${qs}`);
+  },
+
+  listFreezeRequests(params?: {
+    actionType?: 'freeze' | 'unfreeze' | 'all';
+    status?: string;
+    limit?: number;
+  }): Promise<{ requests: FreezeRequestSummaryItem[] }> {
+    const qs = new URLSearchParams();
+    if (params?.actionType && params.actionType !== 'all') {
+      qs.set('actionType', params.actionType);
+    }
+    if (params?.status && params.status !== 'all') {
+      qs.set('status', params.status);
+    }
+    if (params?.limit) {
+      qs.set('limit', String(params.limit));
+    }
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson(`/api/freeze/requests${query}`);
+  },
+
   retryArboxPaymentConfirmation(paymentId: number): Promise<{
     ok: boolean;
     duplicate: boolean;
@@ -475,6 +515,10 @@ export const api = {
     return requestJson('/api/customers/import-from-conversations', { method: 'POST' });
   },
 
+  getCustomerTimeline(customerId: number): Promise<Customer360Summary> {
+    return requestJson<Customer360Summary>(`/api/customers/${customerId}/timeline`);
+  },
+
   // --- Leads ---
   listLeads(params?: { search?: string; status?: LeadStatus | 'all' }): Promise<{ leads: LeadRecord[] }> {
     const qs = new URLSearchParams();
@@ -489,6 +533,7 @@ export const api = {
     phone: string;
     source?: string;
     status?: LeadStatus;
+    pipelineStage?: LeadPipelineStage;
     interestNote?: string;
     assignedTo?: string;
     followUpAt?: string | null;
@@ -503,6 +548,7 @@ export const api = {
       phone: string;
       source: string;
       status: LeadStatus;
+      pipelineStage: LeadPipelineStage;
       interestNote: string;
       assignedTo: string;
       followUpAt: string | null;
@@ -743,6 +789,117 @@ export const api = {
     const a = document.createElement('a');
     a.href = url;
     a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  // --- AI Insights, Automations, Conversation Summaries, Global Search & Export ---
+  getInsights(days = 30): Promise<AiInsightsReport> {
+    return requestJson<AiInsightsReport>(`/api/insights?days=${encodeURIComponent(String(days))}`);
+  },
+
+  listAutomations(): Promise<{ rules: AutomationRuleRecord[] }> {
+    return requestJson<{ rules: AutomationRuleRecord[] }>('/api/automations');
+  },
+
+  listAutomationLogs(limit = 60): Promise<{ logs: AutomationLogRecord[] }> {
+    return requestJson<{ logs: AutomationLogRecord[] }>(
+      `/api/automations/logs?limit=${encodeURIComponent(String(limit))}`
+    );
+  },
+
+  updateAutomation(
+    ruleKey: string,
+    patch: Partial<{ enabled: boolean; thresholdValue: number; cooldownHours: number }>
+  ): Promise<{ rule: AutomationRuleRecord }> {
+    return requestJson<{ rule: AutomationRuleRecord }>(
+      `/api/automations/${encodeURIComponent(ruleKey)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    );
+  },
+
+  runAutomation(
+    ruleKey: string,
+    dryRun = false
+  ): Promise<{
+    ok: boolean;
+    rule: AutomationRuleRecord;
+    matchedCount: number;
+    summary: string;
+    duplicate: boolean;
+    alertEnqueued: boolean;
+    log: AutomationLogRecord | null;
+  }> {
+    return requestJson(`/api/automations/${encodeURIComponent(ruleKey)}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ dryRun }),
+    });
+  },
+
+  getConversationSummary(
+    conversationId: string
+  ): Promise<{ exists: boolean; insight: StructuredConversationInsight | null }> {
+    return requestJson(`/api/conversations/${encodeURIComponent(conversationId)}/summary`);
+  },
+
+  generateConversationSummary(
+    conversationId: string
+  ): Promise<{ exists: boolean; insight: StructuredConversationInsight | null; message?: string }> {
+    return requestJson(`/api/conversations/${encodeURIComponent(conversationId)}/summary`, {
+      method: 'POST',
+    });
+  },
+
+  globalSearch(query: string): Promise<GlobalSearchResult> {
+    return requestJson<GlobalSearchResult>(`/api/search?q=${encodeURIComponent(query.trim())}`);
+  },
+
+  getDbHealth(): Promise<DatabaseHealthDiagnostics> {
+    return requestJson<DatabaseHealthDiagnostics>('/api/monitoring/db-health');
+  },
+
+  async exportData(
+    type:
+      | 'leads'
+      | 'customers'
+      | 'freeze_requests'
+      | 'logs'
+      | 'activity'
+      | 'tasks'
+      | 'conversations'
+      | 'conversions'
+      | 'automations',
+    format: 'csv' | 'json' = 'csv',
+    range?: { fromDate?: string; toDate?: string }
+  ): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const qs = new URLSearchParams({ format });
+    if (range?.fromDate) qs.set('fromDate', range.fromDate);
+    if (range?.toDate) qs.set('toDate', range.toDate);
+    const res = await fetch(
+      `/api/export/${encodeURIComponent(type)}?${qs.toString()}`,
+      { headers, cache: 'no-store' }
+    );
+    if (res.status === 401) {
+      notifyUnauthorized();
+      throw new Error('נדרשת הזדהות מחדש לייצוא נתונים.');
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(typeof data?.error === 'string' ? data.error : 'שגיאה בייצוא הנתונים.');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const ext = format === 'json' ? 'json' : 'csv';
+    a.download = `no-limits-${type}-${new Date().toISOString().slice(0, 10)}.${ext}`;
     document.body.appendChild(a);
     a.click();
     a.remove();

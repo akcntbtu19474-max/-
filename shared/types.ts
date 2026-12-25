@@ -25,6 +25,13 @@ export type ConversationQuestionType =
 
 export type CustomerSegment = 'unknown' | 'new' | 'existing';
 
+export type CustomerLifecycleStage =
+  | 'new_lead'
+  | 'returning_lead'
+  | 'existing_customer'
+  | 'returning_customer'
+  | 'in_registration';
+
 export type SalesStage =
   | 'initial_interest'
   | 'seeking_info'
@@ -120,6 +127,9 @@ export interface ConversationStateRecord {
   trialLinkSentAt?: string | null;
   lastBotReplies?: string[];
   answeredTopics?: string[];
+  customerGoal?: string | null;
+  customerLifecycleStage?: CustomerLifecycleStage;
+  openQuestions?: string[];
 }
 
 export interface BlockedNumberEntry {
@@ -272,6 +282,7 @@ export interface DashboardSummary {
     blockedNumbersCount: number;
     errorCount: number;
   };
+  extendedStats?: DashboardExtendedStats;
   recentLogs: ActivityLogEntry[];
   recentConversations: ConversationSummary[];
 }
@@ -487,6 +498,9 @@ export interface LeadRecord {
   phone: string;
   source: string;
   status: LeadStatus;
+  pipelineStage?: LeadPipelineStage;
+  stale?: boolean;
+  hoursSinceUpdate?: number;
   interestNote: string;
   assignedTo: string;
   followUpAt: string | null;
@@ -606,6 +620,7 @@ export interface AnalyticsDailyPoint {
   newConversations: number;
   leads: number;
   trials: number;
+  convertedLeads?: number;
 }
 
 export interface AnalyticsHourlyPoint {
@@ -615,6 +630,42 @@ export interface AnalyticsHourlyPoint {
 
 export interface AnalyticsTopicCount {
   topic: string;
+  count: number;
+}
+
+export interface AnalyticsPeriodTotals {
+  newConversations: number;
+  inboundMessages: number;
+  outboundMessages: number;
+  newLeads: number;
+  trialRequests: number;
+  convertedLeads: number;
+  systemErrors: number;
+}
+
+export interface AnalyticsTaskProgress {
+  open: number;
+  inProgress: number;
+  completed: number;
+  overdue: number;
+}
+
+export interface AnalyticsPipelineStageMetric {
+  stage: LeadPipelineStage;
+  label: string;
+  count: number;
+}
+
+export interface AnalyticsFunnelStep {
+  id: string;
+  label: string;
+  count: number;
+  rateFromStartPercent: number | null;
+}
+
+export interface AnalyticsResponseSourceMetric {
+  source: string;
+  label: string;
   count: number;
 }
 
@@ -646,6 +697,15 @@ export interface AnalyticsSummary {
     systemErrors: number;
     fallbackRepliesCount: number;
   };
+  previousPeriod?: {
+    fromDate: string;
+    toDate: string;
+    totals: AnalyticsPeriodTotals;
+  };
+  taskProgress?: AnalyticsTaskProgress;
+  pipelineBreakdown?: AnalyticsPipelineStageMetric[];
+  conversionFunnel?: AnalyticsFunnelStep[];
+  responseBreakdown?: AnalyticsResponseSourceMetric[];
   dailySeries: AnalyticsDailyPoint[];
   peakHours: AnalyticsHourlyPoint[];
   peakDays: Array<{ dayOfWeek: number; label: string; inboundCount: number }>;
@@ -692,6 +752,7 @@ export interface MonitoringSnapshot {
   geminiLastErrorAt: string | null;
   geminiLastErrorMessage: string | null;
   hostingEnvironment: HostingEnvironmentInfo;
+  serverMetrics?: MonitoringServerMetrics;
   recentErrors: ActivityLogEntry[];
 }
 
@@ -807,3 +868,380 @@ export interface AdminCommandLogRecord {
   createdAt: string;
 }
 
+// --- Full Platform Transformation Additive Types ---
+
+export type LeadPipelineStage =
+  | 'new'
+  | 'in_conversation'
+  | 'interested'
+  | 'awaiting_reply'
+  | 'trial'
+  | 'awaiting_decision'
+  | 'joined'
+  | 'not_interested';
+
+export interface AiInsightsTopicMetric {
+  topic: string;
+  count: number;
+  sharePercent: number;
+}
+
+export interface AiInsightsLeadAlert {
+  id: number;
+  fullName: string;
+  phone: string;
+  status: LeadStatus;
+  pipelineStage: LeadPipelineStage;
+  hoursSinceUpdate: number;
+  reason: string;
+}
+
+export interface AiInsightsErrorGroup {
+  title: string;
+  category: string;
+  count: number;
+  lastOccurredAt: string;
+  sampleDetail: string | null;
+}
+
+export interface AiInsightsConversationFlag {
+  conversationId: string;
+  contactName: string;
+  phone: string;
+  messageCount: number;
+  manualTakeover: boolean;
+  reason: string;
+  lastMessageAt: string | null;
+}
+
+export interface AiInsightsRecommendation {
+  id: string;
+  priority: 'high' | 'medium' | 'low';
+  area: 'bot' | 'sales' | 'operations' | 'knowledge' | 'arbox';
+  title: string;
+  description: string;
+  evidence: string;
+}
+
+export interface AiInsightTrend {
+  metric: string;
+  label: string;
+  current: number;
+  previous: number;
+  delta: number;
+  deltaPercent: number | null;
+  sentiment: 'positive' | 'negative' | 'neutral';
+  evidence: string;
+}
+
+export interface AiInsightAnomaly {
+  id: string;
+  severity: 'high' | 'medium' | 'low';
+  title: string;
+  detail: string;
+  evidence: string;
+}
+
+export interface AiInsightDropOffPoint {
+  stage: LeadPipelineStage;
+  label: string;
+  count: number;
+  shareOfOpenPercent: number;
+}
+
+export interface AiInsightAggregatedPattern {
+  label: string;
+  count: number;
+  note?: string;
+}
+
+export interface AiInsightsReport {
+  generatedAt: string;
+  rangeDays: number;
+  totals: {
+    conversations: number;
+    inboundMessages: number;
+    outboundMessages: number;
+    leads: number;
+    staleLeads: number;
+    handoffCount: number;
+    fallbackCount: number;
+    errorsCount: number;
+    pendingFreezeCount: number;
+    overdueTasksCount?: number;
+  };
+  trends?: AiInsightTrend[];
+  anomalies?: AiInsightAnomaly[];
+  dropOffPoints?: AiInsightDropOffPoint[];
+  overdueTasksCount?: number;
+  objectionsBreakdown?: AiInsightAggregatedPattern[];
+  nonJoinReasons?: AiInsightAggregatedPattern[];
+  recurringQuestions?: AiInsightAggregatedPattern[];
+  topTopics: AiInsightsTopicMetric[];
+  weakTopics: Array<{ topic: string; count: number; note: string }>;
+  leadsNeedingAttention: AiInsightsLeadAlert[];
+  peakHours: AnalyticsHourlyPoint[];
+  peakHour: { hour: number; count: number } | null;
+  peakDay: { label: string; count: number } | null;
+  recurringErrors: AiInsightsErrorGroup[];
+  conversationsToImprove: AiInsightsConversationFlag[];
+  knowledgeSuggestions: string[];
+  recommendations: AiInsightsRecommendation[];
+  dataNotes: string[];
+}
+
+export type AutomationRuleKey =
+  | 'unanswered_lead_reminder'
+  | 'stalled_conversation'
+  | 'returning_customer_alert'
+  | 'aged_pending_approval'
+  | 'recurring_system_faults'
+  | 'recurring_new_questions'
+  | 'daily_studio_summary';
+
+export interface AutomationRuleRecord {
+  ruleKey: AutomationRuleKey;
+  title: string;
+  description: string;
+  triggerLabel: string;
+  actionLabel: string;
+  enabled: boolean;
+  thresholdValue: number;
+  thresholdUnit: string;
+  cooldownHours: number;
+  lastRunAt: string | null;
+  lastTriggeredCount: number;
+  totalTriggeredCount: number;
+  updatedAt: string;
+}
+
+export interface AutomationLogRecord {
+  id: number;
+  ruleKey: AutomationRuleKey;
+  eventKey: string;
+  severity: 'info' | 'warning' | 'critical';
+  summary: string;
+  matchedCount: number;
+  alertEnqueued: boolean;
+  createdAt: string;
+}
+
+export interface GlobalSearchResult {
+  query: string;
+  conversations: Array<{
+    id: string;
+    contactName: string;
+    phone: string;
+    lastMessageText: string | null;
+    manualTakeover: boolean;
+  }>;
+  customers: Array<{
+    id: number;
+    fullName: string;
+    phone: string;
+    status: CustomerStatus;
+  }>;
+  leads: Array<{
+    id: number;
+    fullName: string;
+    phone: string;
+    status: LeadStatus;
+    pipelineStage: LeadPipelineStage;
+  }>;
+  freezeRequests: Array<{
+    requestCode: string;
+    actionType: 'freeze' | 'unfreeze';
+    customerName: string | null;
+    customerPhone: string;
+    status: string;
+    startDate: string | null;
+    endDate: string | null;
+  }>;
+  tasks?: Array<{
+    id: number;
+    title: string;
+    status: TaskStatus;
+    priority: TaskPriority;
+    assignee: string;
+    dueDate: string | null;
+  }>;
+  activityLogs?: Array<{
+    id: number;
+    category: ActivityCategory;
+    level: ActivityLevel;
+    title: string;
+    createdAt: string;
+  }>;
+}
+
+export interface DashboardPeriodBucket {
+  label: string;
+  fromDate: string;
+  toDate: string;
+  newLeads: number;
+  conversions: number;
+  trials: number;
+  inboundMessages: number;
+  outboundMessages: number;
+  newConversations: number;
+}
+
+export interface DashboardPeriodComparison {
+  today: DashboardPeriodBucket;
+  week: DashboardPeriodBucket;
+  month: DashboardPeriodBucket;
+}
+
+export type ExportReportType =
+  | 'leads'
+  | 'customers'
+  | 'freeze_requests'
+  | 'logs'
+  | 'activity'
+  | 'tasks'
+  | 'conversations'
+  | 'conversions'
+  | 'automations';
+
+export interface DashboardExtendedStats {
+  customersContactedCount: number;
+  newLeadsCount: number;
+  openLeadsCount: number;
+  interestedCount?: number;
+  completedRegistrationsCount?: number;
+  existingCustomersCount: number;
+  trialsBookedCount: number;
+  openTasksCount?: number;
+  overdueTasksCount?: number;
+  activeMembershipsCount: number | null;
+  pendingFreezeCount: number;
+  pendingUnfreezeCount: number;
+  sentMessagesCount: number;
+  failedMessagesCount: number;
+  handoffConversationsCount: number;
+  arboxStatus: ArboxConnectionStatus;
+  arboxLastSyncAt: string | null;
+  arboxIsDataFresh?: boolean;
+  arboxDataAgeSeconds?: number | null;
+  arboxLastErrorMessage?: string | null;
+  arboxSyncedSessionsCount?: number;
+  arboxErrorCount: number;
+  serverUptimeSeconds: number;
+  memoryHeapUsedMb: number;
+  periodComparison?: DashboardPeriodComparison;
+}
+
+export interface MonitoringServerMetrics {
+  uptimeSeconds: number;
+  memoryRssMb: number;
+  memoryHeapUsedMb: number;
+  memoryHeapTotalMb: number;
+  nodeVersion: string;
+  geminiTotalRequests: number;
+  geminiAvgLatencyMs: number | null;
+  geminiFallbackCount: number;
+  arboxConnectionStatus: ArboxConnectionStatus;
+  arboxLastSyncAt: string | null;
+  arboxErrorCount: number;
+  arboxPendingFreezeCount: number;
+  arboxSyncedSessionsCount: number;
+  waLastConnectedAt: string | null;
+  waReconnectAttemptsRecent: number;
+}
+
+export interface ArboxHoldListItem {
+  membershipHoldId: string;
+  membershipUserId: string;
+  holdStartDate: string | null;
+  holdEndDate: string | null;
+  holdReasonId: string | null;
+  status: string | null;
+}
+
+export interface FreezeRequestSummaryItem {
+  id: number;
+  requestCode: string;
+  actionType: 'freeze' | 'unfreeze';
+  customerPhone: string;
+  customerName: string | null;
+  membershipUserId: string | null;
+  membershipHoldId: string | null;
+  membershipLabel: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  durationDays: number | null;
+  reason: string | null;
+  holdReasonId: string | null;
+  status: string;
+  arboxVerificationStatus: string;
+  approvedByName: string | null;
+  approvedAt: string | null;
+  executedAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StructuredConversationInsight {
+  summary: ConversationSummaryRecord;
+  structured: {
+    customerRequest: string;
+    botResponse: string;
+    detailsShared: string;
+    stillNeeded: string;
+    humanNeeded: boolean;
+    nextAction: string;
+  };
+}
+
+export type CustomerTimelineEventType =
+  | 'message_inbound'
+  | 'message_outbound'
+  | 'summary'
+  | 'trial'
+  | 'freeze_request'
+  | 'task'
+  | 'admin_command'
+  | 'activity';
+
+export interface CustomerTimelineEvent {
+  id: string;
+  type: CustomerTimelineEventType;
+  title: string;
+  detail: string | null;
+  status: string | null;
+  occurredAt: string;
+}
+
+export interface Customer360Summary {
+  customer: CustomerRecord;
+  lifecycleStage: CustomerLifecycleStage | null;
+  conversation: {
+    id: string;
+    contactName: string;
+    manualTakeover: boolean;
+    lastMessageAt: string | null;
+    messageCount: number;
+    inboundCount: number;
+    outboundCount: number;
+  } | null;
+  counts: {
+    messages: number;
+    summaries: number;
+    trials: number;
+    freezeRequests: number;
+    tasks: number;
+    openTasks: number;
+    adminCommands: number;
+  };
+  timeline: CustomerTimelineEvent[];
+}
+
+export interface DatabaseHealthDiagnostics {
+  integrityCheck: string;
+  journalMode: string;
+  fileSizeBytes: number;
+  indexCount: number;
+  checkedAt: string;
+  tableCounts: Record<string, number>;
+}

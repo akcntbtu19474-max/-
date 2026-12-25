@@ -1,14 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CalendarCheck,
   CheckCircle2,
   Clock,
   CreditCard,
+  Download,
   KeyRound,
   ListChecks,
   RefreshCw,
+  Search,
   ShieldCheck,
+  Snowflake,
   Trash2,
   Wifi,
 } from 'lucide-react';
@@ -17,9 +20,11 @@ import type {
   ArboxConnectionStatus,
   ArboxEndpointCheckResult,
   ArboxErrorLogEntry,
+  ArboxHoldListItem,
   ArboxPaymentSummary,
   ArboxSessionRecord,
   ArboxStatusSummary,
+  FreezeRequestSummaryItem,
 } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { formatDateTime } from '../lib/formatters.ts';
@@ -48,40 +53,23 @@ interface ArboxViewProps {
   onRetryPaymentConfirmation: (paymentId: number) => Promise<void>;
 }
 
-const STATUS_META: Record<
-  ArboxConnectionStatus,
-  { label: string; color: string; bg: string; border: string }
-> = {
-  connected: {
-    label: 'מחובר',
-    color: 'text-emerald-700',
-    bg: 'bg-emerald-50',
-    border: 'border-emerald-200',
-  },
-  disconnected: {
-    label: 'מנותק',
-    color: 'text-slate-700',
-    bg: 'bg-slate-100',
-    border: 'border-slate-200',
-  },
-  pending_setup: {
-    label: 'ממתין להגדרה',
-    color: 'text-amber-800',
-    bg: 'bg-amber-50',
-    border: 'border-amber-200',
-  },
-  auth_error: {
-    label: 'שגיאת אימות',
-    color: 'text-red-700',
-    bg: 'bg-red-50',
-    border: 'border-red-200',
-  },
-  server_error: {
-    label: 'שגיאת שרת',
-    color: 'text-red-700',
-    bg: 'bg-red-50',
-    border: 'border-red-200',
-  },
+const STATUS_META: Record<ArboxConnectionStatus, { label: string; color: string }> = {
+  connected: { label: 'מחובר', color: 'text-emerald-300' },
+  disconnected: { label: 'מנותק', color: 'text-slate-400' },
+  pending_setup: { label: 'ממתין להגדרה', color: 'text-amber-300' },
+  auth_error: { label: 'שגיאת אימות', color: 'text-rose-300' },
+  server_error: { label: 'שגיאת שרת', color: 'text-rose-300' },
+};
+
+const FREEZE_STATUS_LABELS: Record<string, { label: string; cls: string }> = {
+  pending_approval: { label: 'ממתין לאישור מנהל (!אישור)', cls: 'text-amber-300' },
+  approved_pending_manual_action: { label: 'אושר — נדרשת השלמה ידנית', cls: 'text-sky-300' },
+  needs_review: { label: 'דורש בדיקת מנהל', cls: 'text-rose-300' },
+  completed: { label: 'בוצע ואומת', cls: 'text-emerald-300' },
+  executed: { label: 'בוצע ב-Arbox', cls: 'text-emerald-300' },
+  rejected: { label: 'נדחה', cls: 'text-slate-400' },
+  failed: { label: 'נכשל', cls: 'text-rose-300' },
+  expired: { label: 'פג תוקף', cls: 'text-slate-500' },
 };
 
 export function ArboxView({
@@ -107,12 +95,47 @@ export function ArboxView({
   const [botLiveEnabled, setBotLiveEnabled] = useState(true);
   const [bookingEnabled, setBookingEnabled] = useState(false);
   const [sessionSearch, setSessionSearch] = useState('');
+
+  // Hold reasons check (GET only)
   const [holdReasonsLoading, setHoldReasonsLoading] = useState(false);
   const [holdReasonsResult, setHoldReasonsResult] = useState<{
     count: number;
     reasons: Array<{ id: string; name: string }>;
   } | null>(null);
   const [holdReasonsError, setHoldReasonsError] = useState<string | null>(null);
+
+  // Membership holds lookup (GET only)
+  const [membershipUserIdInput, setMembershipUserIdInput] = useState('');
+  const [holdsLoading, setHoldsLoading] = useState(false);
+  const [holdsError, setHoldsError] = useState<string | null>(null);
+  const [holdsResult, setHoldsResult] = useState<{
+    membershipUserId: string;
+    count: number;
+    holds: ArboxHoldListItem[];
+  } | null>(null);
+
+  // Pending freeze & unfreeze queues (read-only view; !אישור stays strictly in WhatsApp admin flow)
+  const [freezeRequests, setFreezeRequests] = useState<FreezeRequestSummaryItem[]>([]);
+  const [loadingFreezeQueue, setLoadingFreezeQueue] = useState(false);
+  const [freezeQueueError, setFreezeQueueError] = useState<string | null>(null);
+  const [freezeFilter, setFreezeFilter] = useState<'all' | 'freeze' | 'unfreeze'>('all');
+
+  const loadFreezeQueue = useCallback(async () => {
+    setLoadingFreezeQueue(true);
+    setFreezeQueueError(null);
+    try {
+      const res = await api.listFreezeRequests({ limit: 80 });
+      setFreezeRequests(res.requests ?? []);
+    } catch (err) {
+      setFreezeQueueError(err instanceof Error ? err.message : 'שגיאה בטעינת תור בקשות ההקפאה.');
+    } finally {
+      setLoadingFreezeQueue(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadFreezeQueue();
+  }, [loadFreezeQueue]);
 
   async function handleCheckHoldReasons() {
     if (holdReasonsLoading) return;
@@ -133,6 +156,39 @@ export function ArboxView({
       );
     } finally {
       setHoldReasonsLoading(false);
+    }
+  }
+
+  async function handleLookupHolds(e: React.FormEvent) {
+    e.preventDefault();
+    const id = membershipUserIdInput.trim();
+    if (!id || holdsLoading) return;
+    setHoldsLoading(true);
+    setHoldsError(null);
+    setHoldsResult(null);
+    try {
+      const res = await api.getArboxHolds(id);
+      if (!res.ok) {
+        setHoldsError(res.error || 'שליפת ההקפאות נכשלה.');
+      } else {
+        setHoldsResult({
+          membershipUserId: res.membershipUserId,
+          count: res.count,
+          holds: Array.isArray(res.holds) ? res.holds : [],
+        });
+      }
+    } catch (err) {
+      setHoldsError(err instanceof Error ? err.message : 'שגיאה בשליפת הקפאות מ-Arbox.');
+    } finally {
+      setHoldsLoading(false);
+    }
+  }
+
+  async function handleExportFreezes() {
+    try {
+      await api.exportData('freeze_requests', 'csv');
+    } catch (err) {
+      setFreezeQueueError(err instanceof Error ? err.message : 'שגיאה בייצוא בקשות הקפאה.');
     }
   }
 
@@ -160,6 +216,20 @@ export function ArboxView({
     );
   });
 
+  const filteredFreezeRequests = freezeRequests.filter((r) =>
+    freezeFilter === 'all' ? true : r.actionType === freezeFilter
+  );
+  const pendingFreezes = freezeRequests.filter(
+    (r) =>
+      r.actionType === 'freeze' &&
+      ['pending_approval', 'approved_pending_manual_action', 'needs_review'].includes(r.status)
+  ).length;
+  const pendingUnfreezes = freezeRequests.filter(
+    (r) =>
+      r.actionType === 'unfreeze' &&
+      ['pending_approval', 'approved_pending_manual_action', 'needs_review'].includes(r.status)
+  ).length;
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     await onSaveConfig({
@@ -176,8 +246,8 @@ export function ArboxView({
   if (loading && !status) {
     return (
       <div className="space-y-4">
-        <div className="h-28 bg-white border border-slate-200 rounded-xl animate-pulse" />
-        <div className="h-64 bg-white border border-slate-200 rounded-xl animate-pulse" />
+        <div className="h-28 nl-skeleton rounded-xl" />
+        <div className="h-64 nl-skeleton rounded-xl" />
       </div>
     );
   }
@@ -189,22 +259,18 @@ export function ArboxView({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
-              <CalendarCheck className="w-5 h-5 text-teal-700" />
-              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
+              <CalendarCheck className="w-5 h-5 text-sky-300" />
+              <h2 className="font-display text-base sm:text-lg font-bold text-slate-100">
                 אינטגרציית Arbox (API v3)
               </h2>
-              <span
-                className={`text-xs font-semibold ${meta.color}`}
-              >
-                · {meta.label}
-              </span>
+              <span className={`text-xs font-semibold ${meta.color}`}>· {meta.label}</span>
             </div>
-            <p className="text-xs text-slate-500">
-              חיבור שרת-לשרת מול ה-API הרשמי של Arbox (
-              <span className="font-mono" dir="ltr">
+            <p className="text-xs text-slate-400">
+              חיבור שרת-לשרת מול{' '}
+              <span className="font-mono text-slate-300" dir="ltr">
                 arboxserver.arboxapp.com/api/public/v3
-              </span>
-              ) לנתוני לוח אימונים ותפוסה מצטברים בלבד — ללא חשיפת פרטים אישיים של מתאמנים.
+              </span>{' '}
+              — קריאות בדיקה ושליפת הקפאות בלבד; ביצוע הקפאה/החזרה נשאר מוגן תחת אישור מנהל (!אישור).
             </p>
           </div>
 
@@ -212,8 +278,11 @@ export function ArboxView({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void onRefresh()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+              onClick={() => {
+                void onRefresh();
+                void loadFreezeQueue();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800 border border-white/[0.08] rounded-lg hover:bg-slate-700 transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
               <span>רענון</span>
@@ -222,7 +291,7 @@ export function ArboxView({
               type="button"
               disabled={busy || !status?.config.hasApiKey}
               onClick={() => void onTestConnection()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-200 bg-teal-500/15 border border-teal-400/30 rounded-lg hover:bg-teal-500/25 transition-colors disabled:opacity-50"
             >
               <Wifi className="w-3.5 h-3.5" />
               <span>בדיקת חיבור</span>
@@ -231,16 +300,16 @@ export function ArboxView({
               type="button"
               disabled={busy || holdReasonsLoading}
               onClick={() => void handleCheckHoldReasons()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-violet-200 bg-violet-500/15 border border-violet-400/30 rounded-lg hover:bg-violet-500/25 transition-colors disabled:opacity-50"
             >
-              <ListChecks className={`w-3.5 h-3.5 text-teal-700 ${holdReasonsLoading ? 'animate-pulse' : ''}`} />
+              <ListChecks className={`w-3.5 h-3.5 ${holdReasonsLoading ? 'animate-pulse' : ''}`} />
               <span>{holdReasonsLoading ? 'בודק...' : 'בדיקת סיבות הקפאה'}</span>
             </button>
             <button
               type="button"
               disabled={busy || !status?.config.hasApiKey}
               onClick={() => void onManualSync()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${status?.syncInProgress ? 'animate-spin' : ''}`} />
               <span>סנכרון ידני</span>
@@ -252,8 +321,8 @@ export function ArboxView({
           <div
             className={`px-4 py-3 rounded-lg border text-xs flex items-center gap-2 ${
               actionMessage.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-red-50 border-red-200 text-red-800'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
             }`}
           >
             {actionMessage.type === 'success' ? (
@@ -266,43 +335,43 @@ export function ArboxView({
         )}
 
         {holdReasonsError && (
-          <div className="px-4 py-3 rounded-lg border bg-red-50 border-red-200 text-red-800 text-xs flex items-center gap-2">
+          <div className="px-4 py-3 rounded-lg border bg-rose-500/10 border-rose-500/30 text-rose-200 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>בדיקת סיבות הקפאה נכשלה: {holdReasonsError}</span>
           </div>
         )}
 
         {holdReasonsResult && (
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 text-xs">
+          <div className="p-4 bg-[#080d17] border border-white/[0.08] rounded-xl space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                <h3 className="font-display text-sm font-bold text-slate-900">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <h3 className="font-display text-sm font-bold text-slate-100">
                   סיבות הקפאה מ־Arbox ({holdReasonsResult.count})
                 </h3>
               </div>
-              <span className="text-[11px] text-slate-500">
+              <span className="text-[11px] text-slate-400">
                 קריאת GET בלבד — ללא שינוי נתונים או ביצוע הקפאה
               </span>
             </div>
             {holdReasonsResult.reasons.length === 0 ? (
-              <p className="text-slate-600">לא התקבלו סיבות הקפאה פעילות מ־Arbox.</p>
+              <p className="text-slate-400">לא התקבלו סיבות הקפאה פעילות מ־Arbox.</p>
             ) : (
-              <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+              <div className="overflow-x-auto rounded-lg border border-white/[0.08]">
                 <table className="w-full text-right text-xs">
-                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <thead className="bg-[#0c1322] text-slate-400 border-b border-white/[0.08]">
                     <tr>
                       <th className="px-3 py-2 font-medium w-28">ID</th>
                       <th className="px-3 py-2 font-medium">שם סיבת ההקפאה</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-white/[0.06]">
                     {holdReasonsResult.reasons.map((reason) => (
-                      <tr key={reason.id} className="hover:bg-slate-50">
-                        <td className="px-3 py-2 font-mono text-slate-700 tabular-nums" dir="ltr">
+                      <tr key={reason.id} className="hover:bg-white/[0.02]">
+                        <td className="px-3 py-2 font-mono text-sky-300 tabular-nums" dir="ltr">
                           {reason.id}
                         </td>
-                        <td className="px-3 py-2 font-medium text-slate-900">{reason.name}</td>
+                        <td className="px-3 py-2 font-medium text-slate-100">{reason.name}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -313,228 +382,317 @@ export function ArboxView({
         )}
 
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 pt-2">
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-            <p className="text-[11px] text-slate-500">סנכרון אחרון</p>
-            <p className="text-xs font-semibold text-slate-900 mt-1 tabular-nums">
+          <div className="p-3 bg-[#080d17] border border-white/[0.08] rounded-lg">
+            <p className="text-[11px] text-slate-400">סנכרון אחרון</p>
+            <p className="text-xs font-semibold text-slate-100 mt-1 tabular-nums">
               {status?.lastSyncAt ? formatDateTime(status.lastSyncAt) : 'טרם סונכרן'}
             </p>
           </div>
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-            <p className="text-[11px] text-slate-500">ניסיון אחרון</p>
-            <p className="text-xs font-semibold text-slate-900 mt-1 tabular-nums">
+          <div className="p-3 bg-[#080d17] border border-white/[0.08] rounded-lg">
+            <p className="text-[11px] text-slate-400">ניסיון אחרון</p>
+            <p className="text-xs font-semibold text-slate-100 mt-1 tabular-nums">
               {status?.lastAttemptAt ? formatDateTime(status.lastAttemptAt) : 'אין'}
             </p>
           </div>
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-            <p className="text-[11px] text-slate-500">אימונים מסונכרנים</p>
-            <p className="text-sm font-bold text-slate-900 mt-1 tabular-nums">
+          <div className="p-3 bg-[#080d17] border border-white/[0.08] rounded-lg">
+            <p className="text-[11px] text-slate-400">אימונים מסונכרנים</p>
+            <p className="text-sm font-bold text-slate-100 mt-1 tabular-nums">
               {status?.syncedSessionsCount ?? 0}
             </p>
           </div>
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-            <p className="text-[11px] text-slate-500">שגיאות</p>
+          <div className="p-3 bg-[#080d17] border border-white/[0.08] rounded-lg">
+            <p className="text-[11px] text-slate-400">שגיאות</p>
             <p
               className={`text-sm font-bold mt-1 tabular-nums ${
-                (status?.errorCount ?? 0) > 0 ? 'text-red-700' : 'text-slate-900'
+                (status?.errorCount ?? 0) > 0 ? 'text-rose-300' : 'text-slate-100'
               }`}
             >
               {status?.errorCount ?? 0}
             </p>
           </div>
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg col-span-2 lg:col-span-1">
-            <p className="text-[11px] text-slate-500">מצב השירות</p>
-            <p className="text-xs font-semibold text-slate-900 mt-1">
+          <div className="p-3 bg-[#080d17] border border-white/[0.08] rounded-lg col-span-2 lg:col-span-1">
+            <p className="text-[11px] text-slate-400">מצב השירות</p>
+            <p className="text-xs font-semibold text-slate-100 mt-1">
               {status?.syncInProgress
                 ? 'מסנכרן כעת...'
                 : status?.serviceActive
-                  ? `פעיל (Polling כל ${status.config.syncIntervalMinutes} דק׳)`
+                  ? `פעיל (כל ${status.config.syncIntervalMinutes} דק׳)`
                   : 'כבוי'}
             </p>
           </div>
         </div>
 
         {status?.config.envOverridesDbKey && (
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-xs text-amber-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
             <span>
-              שים לב: קיימים שני מקורות מפתח במקביל — משתנה הסביבה{' '}
-              <span className="font-mono font-semibold" dir="ltr">ARBOX_API_KEY</span>{' '}
-              גובר כעת על המפתח השמור ב־DB. עדכון המפתח בטופס למטה לא ייכנס לתוקף כל עוד משתנה הסביבה מוגדר בשרת.
+              משתנה הסביבה <span className="font-mono font-semibold" dir="ltr">ARBOX_API_KEY</span> גובר כעת על המפתח השמור ב־DB.
             </span>
           </div>
         )}
 
         {status?.authStandbyActive && (
-          <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+          <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-xs text-rose-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
             <span>
-              מצב <span className="font-mono font-semibold" dir="ltr">auth_standby</span> פעיל: הסנכרון האוטומטי מול Arbox הושהה לאחר שגיאת 401/403 כדי למנוע הצפת בקשות. המצב ישוחרר רק לאחר שבדיקת קריאת <span className="font-mono" dir="ltr">GET /v3/schedule</span> תחזור תקינה.
+              מצב <span className="font-mono font-semibold" dir="ltr">auth_standby</span> פעיל: הסנכרון האוטומטי הושהה לאחר שגיאת 401/403.
             </span>
           </div>
         )}
 
         {diagnostics && (
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 text-xs">
+          <div className="p-4 bg-[#080d17] border border-white/[0.08] rounded-xl space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-bold text-slate-900">
+              <h3 className="font-display text-sm font-bold text-slate-100">
                 תוצאות בדיקת חיבור והרשאות (קריאה בלבד)
               </h3>
-              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
                 {formatDateTime(diagnostics.checkedAt)}
               </span>
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg p-2.5">
-              <div>
-                <span className="text-slate-400">כתובת בסיס: </span>
-                <span className="font-mono text-slate-800 break-all" dir="ltr">
-                  {diagnostics.baseUrl}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-400">כותרת אימות: </span>
-                <span className="font-mono text-slate-800" dir="ltr">
-                  {diagnostics.authHeaderName}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-400">מקור מפתח פעיל: </span>
-                <span className="font-semibold text-slate-800">
-                  {diagnostics.apiKeySource === 'env'
-                    ? 'משתנה סביבה (ARBOX_API_KEY)'
-                    : diagnostics.apiKeySource === 'db'
-                      ? 'DB שמור בשרת'
-                      : 'לא מוגדר'}
-                </span>
-              </div>
-            </div>
-
             <div className="space-y-2">
               {[diagnostics.locations, diagnostics.usersSearch, diagnostics.schedule].map(
                 (probe: ArboxEndpointCheckResult) => {
                   const tone =
                     probe.status === 'ok'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
                       : probe.status === 'auth_error'
-                        ? 'bg-red-50 border-red-200 text-red-900'
+                        ? 'bg-rose-500/10 border-rose-500/25 text-rose-200'
                         : probe.status === 'error'
-                          ? 'bg-amber-50 border-amber-200 text-amber-900'
-                          : 'bg-white border-slate-200 text-slate-600';
-                  const label =
-                    probe.status === 'ok'
-                      ? 'תקין'
-                      : probe.status === 'auth_error'
-                        ? 'שגיאת הרשאה'
-                        : probe.status === 'error'
-                          ? 'שגיאה'
-                          : 'דולג';
+                          ? 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                          : 'bg-[#0c1322] border-white/[0.08] text-slate-300';
                   return (
                     <div
                       key={probe.endpoint}
                       className={`px-3 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 ${tone}`}
                     >
                       <div className="space-y-0.5">
-                        <p className="font-mono font-semibold" dir="ltr">
-                          {probe.endpoint}
-                        </p>
-                        <p className="text-[11px]">{probe.message}</p>
+                        <p className="font-mono font-semibold" dir="ltr">{probe.endpoint}</p>
+                        <p className="text-[11px] opacity-90">{probe.message}</p>
                       </div>
                       <span className="font-semibold shrink-0">
-                        {label}
+                        {probe.status === 'ok' ? 'תקין' : probe.status === 'auth_error' ? 'שגיאת הרשאה' : probe.status === 'error' ? 'שגיאה' : 'דולג'}
                         {probe.httpCode ? ` (${probe.httpCode})` : ''}
                       </span>
                     </div>
                   );
                 }
               )}
-
-              <div
-                className={`px-3 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 ${
-                  diagnostics.locationValidation.status === 'ok'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    : diagnostics.locationValidation.status === 'mismatch'
-                      ? 'bg-amber-50 border-amber-200 text-amber-900'
-                      : 'bg-white border-slate-200 text-slate-700'
-                }`}
-              >
-                <div className="space-y-0.5">
-                  <p className="font-mono font-semibold" dir="ltr">
-                    location_id
-                  </p>
-                  <p className="text-[11px]">{diagnostics.locationValidation.message}</p>
-                </div>
-                <span className="font-semibold shrink-0">
-                  {diagnostics.locationValidation.status === 'ok'
-                    ? 'תואם'
-                    : diagnostics.locationValidation.status === 'mismatch'
-                      ? 'אי-התאמה'
-                      : diagnostics.locationValidation.status === 'not_configured'
-                        ? 'לא הוגדר'
-                        : 'לא נבדק'}
-                </span>
-              </div>
             </div>
-
-            <div className="p-3 bg-white border border-slate-200 rounded-lg text-slate-800">
-              <span className="font-semibold">אבחנה: </span>
+            <div className="p-3 bg-[#0c1322] border border-white/[0.08] rounded-lg text-slate-200">
+              <span className="font-semibold text-sky-300">אבחנה: </span>
               {diagnostics.diagnosisHebrew}
             </div>
           </div>
         )}
 
         {status?.lastErrorMessage && (
-          <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+          <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-xs text-rose-200">
             <span className="font-semibold">שגיאה אחרונה: </span>
             {status.lastErrorMessage}
             {status.lastErrorCode ? ` (קוד ${status.lastErrorCode})` : ''}
           </div>
         )}
 
-        <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-start gap-2 text-xs text-slate-600">
-          <Clock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+        <div className="p-3 bg-[#080d17] border border-white/[0.06] rounded-lg flex items-start gap-2 text-xs text-slate-400">
+          <Clock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
           <span>{status?.webhookNote}</span>
         </div>
       </section>
 
-      {/* Setup instructions when pending */}
-      {!status?.config.hasApiKey && (
-        <section className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 space-y-2 text-xs text-amber-900">
-          <h3 className="font-semibold text-sm flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-amber-700" />
-            <span>מה חסר כדי להפעיל חיבור אמיתי ל-Arbox?</span>
+      {/* Membership Holds Lookup (GET only) */}
+      <section className="nl-card p-5 space-y-4">
+        <div className="space-y-1">
+          <h3 className="font-display text-sm sm:text-base font-bold text-slate-100 flex items-center gap-2">
+            <Search className="w-4 h-4 text-sky-300" />
+            <span>שליפת הקפאות לפי מזהה מנוי (GET בלבד)</span>
           </h3>
-          <ol className="list-decimal list-inside space-y-1 text-amber-800">
-            <li>היכנס לחשבון הניהול של Arbox בסטודיו.</li>
-            <li>נווט אל הגדרות → פרטי המועדון / הגדרות בית העסק → אינטגרציות.</li>
-            <li>העתק את מפתח ה-API (API Key) של הסטודיו.</li>
-            <li>
-              הגדר אותו בטופס למטה (או במשתנה הסביבה{' '}
-              <span className="font-mono font-semibold" dir="ltr">
-                ARBOX_API_KEY
-              </span>{' '}
-              בשרת) ולחץ על &quot;בדיקת חיבור&quot; ולאחר מכן &quot;סנכרון ידני&quot;.
-            </li>
-            <li>אם יש יותר מסניף אחד, הזן גם את מזהה הסניף (<span className="font-mono" dir="ltr">location_id</span>).</li>
-          </ol>
-        </section>
-      )}
+          <p className="text-xs text-slate-400">
+            בדיקה לקריאה בלבד מול <span className="font-mono text-slate-300" dir="ltr">GET /api/public/v3/users/memberships/holds</span> — אינה מבצעת שינוי מנוי.
+          </p>
+        </div>
+
+        <form onSubmit={(e) => void handleLookupHolds(e)} className="flex flex-wrap items-center gap-2.5">
+          <input
+            type="text"
+            dir="ltr"
+            value={membershipUserIdInput}
+            onChange={(e) => setMembershipUserIdInput(e.target.value)}
+            placeholder="membership_user_id (לדוגמה: 123456)"
+            className="nl-input flex-1 min-w-[220px] px-3.5 py-2 text-xs font-mono"
+          />
+          <button
+            type="submit"
+            disabled={holdsLoading || !membershipUserIdInput.trim()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg transition-colors disabled:opacity-50"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span>{holdsLoading ? 'שולף...' : 'שלוף הקפאות'}</span>
+          </button>
+        </form>
+
+        {holdsError && (
+          <div className="p-3 rounded-lg border bg-rose-500/10 border-rose-500/30 text-rose-200 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{holdsError}</span>
+          </div>
+        )}
+
+        {holdsResult && (
+          <div className="space-y-2 text-xs">
+            <p className="text-slate-300">
+              נמצאו <strong className="font-mono text-sky-300">{holdsResult.count}</strong> הקפאות עבור{' '}
+              <span className="font-mono text-slate-100" dir="ltr">{holdsResult.membershipUserId}</span>.
+            </p>
+            {holdsResult.holds.length > 0 && (
+              <div className="overflow-x-auto rounded-lg border border-white/[0.08]">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-[#080d17] text-slate-400 border-b border-white/[0.08]">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">Hold ID</th>
+                      <th className="px-3 py-2 font-medium">תחילה</th>
+                      <th className="px-3 py-2 font-medium">סיום</th>
+                      <th className="px-3 py-2 font-medium">Reason ID</th>
+                      <th className="px-3 py-2 font-medium">סטטוס</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.06]">
+                    {holdsResult.holds.map((h) => (
+                      <tr key={h.membershipHoldId} className="hover:bg-white/[0.02]">
+                        <td className="px-3 py-2 font-mono text-sky-300 tabular-nums" dir="ltr">{h.membershipHoldId}</td>
+                        <td className="px-3 py-2 font-mono tabular-nums text-slate-200">{h.holdStartDate ?? '—'}</td>
+                        <td className="px-3 py-2 font-mono tabular-nums text-slate-200">{h.holdEndDate ?? '—'}</td>
+                        <td className="px-3 py-2 font-mono tabular-nums text-slate-400">{h.holdReasonId ?? '—'}</td>
+                        <td className="px-3 py-2 text-slate-200">{h.status ?? '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Pending Freeze & Unfreeze Requests Queue */}
+      <section className="nl-card overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h3 className="font-display text-sm sm:text-base font-bold text-slate-100 flex items-center gap-2">
+              <Snowflake className="w-4 h-4 text-sky-300" />
+              <span>תור בקשות הקפאה והחזרה ({filteredFreezeRequests.length})</span>
+            </h3>
+            <p className="text-xs text-slate-400">
+              ממתינות להשלמה/אישור: <strong className="font-mono text-amber-300">{pendingFreezes}</strong> הקפאות ·{' '}
+              <strong className="font-mono text-sky-300">{pendingUnfreezes}</strong> החזרות · אישור סופי מתבצע רק דרך פקודת מנהל (!אישור) ב-WhatsApp.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 bg-[#080d17] border border-white/[0.08] rounded-lg">
+              {([
+                { id: 'all', label: 'הכל' },
+                { id: 'freeze', label: 'הקפאות' },
+                { id: 'unfreeze', label: 'החזרות' },
+              ] as const).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFreezeFilter(tab.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                    freezeFilter === tab.id ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleExportFreezes()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-white/[0.08] rounded-lg"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>ייצוא CSV</span>
+            </button>
+          </div>
+        </div>
+
+        {freezeQueueError && (
+          <div className="p-4 text-xs text-rose-300">{freezeQueueError}</div>
+        )}
+
+        {loadingFreezeQueue && freezeRequests.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-400">טוען בקשות הקפאה והחזרה...</div>
+        ) : filteredFreezeRequests.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-400">
+            אין בקשות הקפאה או החזרה להצגה בסינון הנוכחי.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-right text-xs">
+              <thead className="bg-[#080d17] text-slate-400 border-b border-white/[0.08]">
+                <tr>
+                  <th className="px-4 py-2.5 font-medium">קוד</th>
+                  <th className="px-4 py-2.5 font-medium">סוג</th>
+                  <th className="px-4 py-2.5 font-medium">לקוח</th>
+                  <th className="px-4 py-2.5 font-medium">תאריכים</th>
+                  <th className="px-4 py-2.5 font-medium">סטטוס</th>
+                  <th className="px-4 py-2.5 font-medium">עודכן</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.06]">
+                {filteredFreezeRequests.map((req) => {
+                  const st = FREEZE_STATUS_LABELS[req.status] ?? {
+                    label: req.status,
+                    cls: 'text-slate-300',
+                  };
+                  return (
+                    <tr key={req.id} className="hover:bg-white/[0.02]">
+                      <td className="px-4 py-2.5 font-mono text-sky-300" dir="ltr">{req.requestCode}</td>
+                      <td className="px-4 py-2.5 font-medium text-slate-200">
+                        {req.actionType === 'freeze' ? 'הקפאה' : 'החזרה'}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <p className="font-semibold text-slate-100">{req.customerName || 'לא ידוע'}</p>
+                        <p className="font-mono text-[11px] text-slate-400" dir="ltr">{req.customerPhone}</p>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                        {req.startDate || req.endDate
+                          ? `${req.startDate ?? '—'} → ${req.endDate ?? '—'}`
+                          : '—'}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <span className={`font-semibold ${st.cls}`}>{st.label}</span>
+                        {req.lastError && (
+                          <span className="block text-[10px] text-rose-300/80 truncate max-w-[200px]" title={req.lastError}>
+                            {req.lastError}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-slate-400 tabular-nums whitespace-nowrap">
+                        {formatDateTime(req.updatedAt)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* Connection config form */}
-      <form
-        onSubmit={(e) => void handleSave(e)}
-        className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
-      >
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-teal-700" />
+      <form onSubmit={(e) => void handleSave(e)} className="nl-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="font-display text-sm font-bold text-slate-100 flex items-center gap-2">
+            <KeyRound className="w-4 h-4 text-sky-300" />
             <span>הגדרת חיבור מאובטחת (מנהל בלבד)</span>
           </h3>
           {status?.config.hasApiKey && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 font-medium">
+            <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300 font-medium">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>
-                מפתח מוגדר בשרת (מקור:{' '}
-                {status.config.apiKeySource === 'env' ? 'משתנה סביבה ARBOX_API_KEY' : 'DB מוצפן/שרת'})
+                מפתח מוגדר ({status.config.apiKeySource === 'env' ? 'ARBOX_API_KEY' : 'DB מוצפן'})
               </span>
             </span>
           )}
@@ -542,7 +700,7 @@ export function ArboxView({
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-slate-700 block">
+            <label className="text-xs font-medium text-slate-300 block">
               מפתח Arbox API (לא יוצג שוב לאחר השמירה)
             </label>
             <input
@@ -552,16 +710,15 @@ export function ArboxView({
               onChange={(e) => setApiKeyInput(e.target.value)}
               placeholder={
                 status?.config.hasApiKey
-                  ? 'הזן מפתח חדש רק אם ברצונך להחליף את הקיים'
+                  ? 'הזן מפתח חדש רק להחלפה'
                   : 'הדבק כאן את מפתח ה-API מ-Arbox'
               }
-              className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white font-mono"
+              className="nl-input w-full px-3 py-2 text-sm font-mono"
               dir="ltr"
             />
           </div>
-
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-slate-700 block">
+            <label className="text-xs font-medium text-slate-300 block">
               מזהה סניף (<span className="font-mono" dir="ltr">location_id</span>) — אופציונלי
             </label>
             <input
@@ -569,13 +726,12 @@ export function ArboxView({
               value={locationIdInput}
               onChange={(e) => setLocationIdInput(e.target.value)}
               placeholder="לדוגמה: 123"
-              className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white font-mono"
+              className="nl-input w-full px-3 py-2 text-sm font-mono"
               dir="ltr"
             />
           </div>
-
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-slate-700 block">
+            <label className="text-xs font-medium text-slate-300 block">
               תדירות סנכרון אוטומטי (בדקות, 1–60)
             </label>
             <input
@@ -584,13 +740,12 @@ export function ArboxView({
               max={60}
               value={syncInterval}
               onChange={(e) => setSyncInterval(Number(e.target.value))}
-              className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white tabular-nums"
+              className="nl-input w-full px-3 py-2 text-sm tabular-nums"
             />
           </div>
-
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-slate-700 block">
-              סף עדכניות להצגה כנתון עדכני (בדקות, 1–120)
+            <label className="text-xs font-medium text-slate-300 block">
+              סף עדכניות (בדקות, 1–120)
             </label>
             <input
               type="number"
@@ -598,39 +753,39 @@ export function ArboxView({
               max={120}
               value={freshnessTtl}
               onChange={(e) => setFreshnessTtl(Number(e.target.value))}
-              className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white tabular-nums"
+              className="nl-input w-full px-3 py-2 text-sm tabular-nums"
             />
           </div>
         </div>
 
-        <div className="space-y-2.5 pt-1">
-          <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+        <div className="space-y-2.5 pt-1 text-xs text-slate-300">
+          <label className="flex items-center gap-2.5 cursor-pointer">
             <input
               type="checkbox"
               checked={botLiveEnabled}
               onChange={(e) => setBotLiveEnabled(e.target.checked)}
-              className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+              className="rounded border-slate-600 bg-[#080d17] text-sky-400 focus:ring-sky-400"
             />
-            <span>הפעל שימוש בנתוני Arbox במענה הבוט לשאלות זמינות, תפוסה ומערכת שעות (לאחר חיבור מאומת)</span>
+            <span>הפעל שימוש בנתוני Arbox במענה הבוט לשאלות זמינות, תפוסה ומערכת שעות</span>
           </label>
-          <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+          <label className="flex items-center gap-2.5 cursor-pointer">
             <input
               type="checkbox"
               checked={bookingEnabled}
               onChange={(e) => setBookingEnabled(e.target.checked)}
-              className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+              className="rounded border-slate-600 bg-[#080d17] text-sky-400 focus:ring-sky-400"
             />
-            <span>אפשר הרשמה ישירה עתידית דרך API (POST /schedule/bookSession) רק לאחר אישור מפורש של הלקוח ואימות חשבון מתאמן</span>
+            <span>אפשר הרשמה ישירה עתידית דרך API רק לאחר אישור מפורש של הלקוח ואימות חשבון</span>
           </label>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/[0.08]">
           {status?.config.apiKeySource === 'db' ? (
             <button
               type="button"
               disabled={busy}
               onClick={() => void onClearKey()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg hover:bg-rose-500/20 disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>הסר מפתח שמור</span>
@@ -642,11 +797,10 @@ export function ArboxView({
                 : 'להצפנה נוספת ב-DB ניתן להגדיר WA_CREDENTIALS_KEY בשרת.'}
             </span>
           )}
-
           <button
             type="submit"
             disabled={busy}
-            className="px-4 py-2 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors cursor-pointer disabled:opacity-50"
+            className="px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 rounded-lg hover:bg-sky-300 disabled:opacity-50"
           >
             {busy ? 'שומר...' : 'שמור הגדרות'}
           </button>
@@ -654,27 +808,27 @@ export function ArboxView({
       </form>
 
       {/* Synced sessions */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      <section className="nl-card overflow-hidden">
+        <div className="p-4 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="font-display text-sm font-bold text-slate-900">
+            <h3 className="font-display text-sm font-bold text-slate-100">
               אימונים שסונכרנו מ-Arbox ({filteredSessions.length})
             </h3>
-            <p className="text-xs text-slate-500">
-              מוצגים רק נתונים מצטברים (קיבולת, רשומים, מקומות פנויים ורשימת המתנה אם זמינה).
+            <p className="text-xs text-slate-400">
+              נתונים מצטברים בלבד (קיבולת, רשומים, פנויים והמתנה).
             </p>
           </div>
           <input
             type="search"
             value={sessionSearch}
             onChange={(e) => setSessionSearch(e.target.value)}
-            placeholder="סינון לפי שם, תאריך, שעה או מאמן..."
-            className="w-full sm:w-64 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 focus:bg-white"
+            placeholder="סינון לפי שם, תאריך או מאמן..."
+            className="nl-input w-full sm:w-64 px-3 py-1.5 text-xs"
           />
         </div>
 
         {filteredSessions.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500">
+          <div className="p-8 text-center text-xs text-slate-400">
             {status?.connectionStatus === 'pending_setup'
               ? 'טרם סונכרנו אימונים — חיבור Arbox ממתין להגדרת מפתח API.'
               : 'אין אימונים מסונכרנים להצגה.'}
@@ -682,7 +836,7 @@ export function ArboxView({
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+              <thead className="bg-[#080d17] text-slate-400 border-b border-white/[0.08]">
                 <tr>
                   <th className="px-4 py-2.5 font-medium">מזהה</th>
                   <th className="px-4 py-2.5 font-medium">אימון</th>
@@ -692,24 +846,22 @@ export function ArboxView({
                   <th className="px-4 py-2.5 font-medium">רשומים / קיבולת</th>
                   <th className="px-4 py-2.5 font-medium">פנויים</th>
                   <th className="px-4 py-2.5 font-medium">המתנה</th>
-                  <th className="px-4 py-2.5 font-medium">סנכרון</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-white/[0.06]">
                 {filteredSessions.map((s) => (
-                  <tr key={s.arboxScheduleId} className="hover:bg-slate-50">
-                    <td className="px-4 py-2.5 font-mono text-slate-500">{s.arboxScheduleId}</td>
-                    <td className="px-4 py-2.5 font-medium text-slate-900">
+                  <tr key={s.arboxScheduleId} className="hover:bg-white/[0.02]">
+                    <td className="px-4 py-2.5 font-mono text-slate-400">{s.arboxScheduleId}</td>
+                    <td className="px-4 py-2.5 font-medium text-slate-100">
                       {s.name}
-                      {s.classType && <span className="block text-[11px] text-slate-500">{s.classType}</span>}
+                      {s.classType && <span className="block text-[11px] text-slate-400">{s.classType}</span>}
                     </td>
-                    <td className="px-4 py-2.5 font-mono tabular-nums">{s.date}</td>
-                    <td className="px-4 py-2.5 font-mono tabular-nums">
-                      {s.startTime}
-                      {s.endTime ? `–${s.endTime}` : ''}
+                    <td className="px-4 py-2.5 font-mono tabular-nums text-slate-300">{s.date}</td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums text-slate-300">
+                      {s.startTime}{s.endTime ? `–${s.endTime}` : ''}
                     </td>
-                    <td className="px-4 py-2.5 text-slate-600">{s.coachName ?? '—'}</td>
-                    <td className="px-4 py-2.5 font-mono tabular-nums">
+                    <td className="px-4 py-2.5 text-slate-300">{s.coachName ?? '—'}</td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums text-slate-200">
                       {s.registeredCount !== null && s.maxCapacity !== null
                         ? `${s.registeredCount}/${s.maxCapacity}`
                         : '—'}
@@ -717,19 +869,16 @@ export function ArboxView({
                     <td
                       className={`px-4 py-2.5 font-mono font-semibold tabular-nums ${
                         s.availableSpots === 0
-                          ? 'text-red-700'
+                          ? 'text-rose-300'
                           : s.availableSpots !== null && s.availableSpots <= 4
-                            ? 'text-amber-700'
-                            : 'text-emerald-700'
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
                       }`}
                     >
                       {s.availableSpots !== null ? s.availableSpots : '—'}
                     </td>
-                    <td className="px-4 py-2.5 font-mono tabular-nums">
+                    <td className="px-4 py-2.5 font-mono tabular-nums text-slate-400">
                       {s.waitlistCount !== null ? s.waitlistCount : '—'}
-                    </td>
-                    <td className="px-4 py-2.5 text-slate-500 tabular-nums">
-                      {formatDateTime(s.syncedAt)}
                     </td>
                   </tr>
                 ))}
@@ -739,178 +888,101 @@ export function ArboxView({
         )}
       </section>
 
-      {/* Verified Arbox payments */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      {/* Payments */}
+      <section className="nl-card overflow-hidden">
+        <div className="p-4 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
-            <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
-              <CreditCard className="w-4 h-4 text-teal-700" />
+            <h3 className="font-display text-sm font-bold text-slate-100 flex items-center gap-2">
+              <CreditCard className="w-4 h-4 text-sky-300" />
               <span>זיהוי ואימות תשלומים מ-Arbox</span>
               <span
                 className={`text-[11px] font-semibold ${
-                  payments?.setupStatus === 'configured' ? 'text-emerald-700' : 'text-amber-700'
+                  payments?.setupStatus === 'configured' ? 'text-emerald-300' : 'text-amber-300'
                 }`}
               >
-                · {payments?.setupStatus === 'configured' ? 'Webhook מוגדר' : 'ממתין להגדרת Webhook'}
+                · {payments?.setupStatus === 'configured' ? 'Webhook מוגדר' : 'ממתין ל-Webhook'}
               </span>
             </h3>
-            <p className="text-xs text-slate-500">
-              אישור תשלום ב-WhatsApp נשלח רק לאחר אימות סטטוס <span className="font-mono" dir="ltr">succeeded</span> והתאמת טלפון חד-משמעית.
-            </p>
           </div>
-          <span className="text-[11px] font-mono text-slate-500" dir="ltr">
+          <span className="text-[11px] font-mono text-slate-400" dir="ltr">
             POST /api/webhooks/arbox/payments
           </span>
         </div>
 
         <div className="p-4 space-y-4">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-lg">
-              <p className="text-[11px] text-emerald-800">תשלומים מאומתים (WA נשלח)</p>
-              <p className="text-lg font-bold text-emerald-900 mt-0.5 tabular-nums">
+            <div className="p-3 bg-emerald-500/10 border border-emerald-500/25 rounded-lg">
+              <p className="text-[11px] text-emerald-300">תשלומים מאומתים (WA נשלח)</p>
+              <p className="text-lg font-bold text-emerald-200 mt-0.5 tabular-nums">
                 {payments?.counts.confirmedWaSent ?? 0}
               </p>
             </div>
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-              <p className="text-[11px] text-slate-600">סה״כ תשלומים שזוהו</p>
-              <p className="text-lg font-bold text-slate-900 mt-0.5 tabular-nums">
+            <div className="p-3 bg-[#080d17] border border-white/[0.08] rounded-lg">
+              <p className="text-[11px] text-slate-400">סה״כ תשלומים</p>
+              <p className="text-lg font-bold text-slate-100 mt-0.5 tabular-nums">
                 {payments?.counts.total ?? 0}
               </p>
             </div>
-            <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg">
-              <p className="text-[11px] text-amber-800">ממתינים / דורשים בדיקה</p>
-              <p className="text-lg font-bold text-amber-900 mt-0.5 tabular-nums">
+            <div className="p-3 bg-amber-500/10 border border-amber-500/25 rounded-lg">
+              <p className="text-[11px] text-amber-300">ממתינים / דורשים בדיקה</p>
+              <p className="text-lg font-bold text-amber-200 mt-0.5 tabular-nums">
                 {(payments?.counts.pending ?? 0) + (payments?.counts.needsReview ?? 0)}
               </p>
             </div>
-            <div className="p-3 bg-red-50/70 border border-red-200 rounded-lg">
-              <p className="text-[11px] text-red-800">כשלי תשלום / שליחה</p>
-              <p className="text-lg font-bold text-red-900 mt-0.5 tabular-nums">
+            <div className="p-3 bg-rose-500/10 border border-rose-500/25 rounded-lg">
+              <p className="text-[11px] text-rose-300">כשלים</p>
+              <p className="text-lg font-bold text-rose-200 mt-0.5 tabular-nums">
                 {(payments?.counts.failed ?? 0) + (payments?.counts.waErrors ?? 0)}
               </p>
             </div>
           </div>
 
-          <div
-            className={`p-3 rounded-lg border text-xs ${
-              payments?.setupStatus === 'configured'
-                ? 'bg-emerald-50/50 border-emerald-200 text-emerald-800'
-                : 'bg-amber-50/70 border-amber-200 text-amber-900'
-            }`}
-          >
-            {payments?.setupNote ??
-              'ממתין להגדרה: לא הוגדר ARBOX_WEBHOOK_SECRET בשרת. כתובת ה-Webhook חסומה בברירת מחדל (HTTP 503).'}
-          </div>
-
           {!payments || payments.recentPayments.length === 0 ? (
-            <div className="py-5 text-center text-xs text-slate-500">
-              טרם התקבלו אירועי תשלום מאומתים מ-Arbox.
+            <div className="py-4 text-center text-xs text-slate-400">
+              {payments?.setupNote ?? 'טרם התקבלו אירועי תשלום מאומתים מ-Arbox.'}
             </div>
           ) : (
-            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <div className="overflow-x-auto border border-white/[0.08] rounded-lg">
               <table className="w-full text-right text-xs">
-                <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                <thead className="bg-[#080d17] text-slate-400 border-b border-white/[0.08]">
                   <tr>
                     <th className="px-3 py-2 font-medium">עסקה</th>
-                    <th className="px-3 py-2 font-medium">סוג</th>
                     <th className="px-3 py-2 font-medium">סכום</th>
                     <th className="px-3 py-2 font-medium">טלפון</th>
-                    <th className="px-3 py-2 font-medium">סטטוס תשלום</th>
-                    <th className="px-3 py-2 font-medium">אישור WhatsApp</th>
-                    <th className="px-3 py-2 font-medium">מועד</th>
+                    <th className="px-3 py-2 font-medium">סטטוס</th>
                     <th className="px-3 py-2 font-medium">פעולה</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-white/[0.06]">
                   {payments.recentPayments.map((p) => {
-                    const typeLabel =
-                      p.productType === 'trial'
-                        ? 'אימון ניסיון'
-                        : p.productType === 'ten_pass'
-                          ? 'כרטיסייה'
-                          : p.productType === 'membership'
-                            ? 'מנוי'
-                            : 'כללי';
-                    const payStatusLabel =
-                      p.paymentStatus === 'succeeded'
-                        ? 'שולם'
-                        : p.paymentStatus === 'pending'
-                          ? 'ממתין'
-                          : p.paymentStatus === 'refunded'
-                            ? 'זוכה'
-                            : 'נכשל';
-                    const waLabel =
-                      p.waConfirmationStatus === 'sent'
-                        ? 'נשלח'
-                        : p.waConfirmationStatus === 'needs_review'
-                          ? 'דורש בדיקה'
-                          : p.waConfirmationStatus === 'failed'
-                            ? 'נכשל'
-                            : p.waConfirmationStatus === 'pending'
-                              ? 'ממתין'
-                              : 'לא רלוונטי';
                     const canRetry =
                       p.paymentStatus === 'succeeded' &&
                       p.waConfirmationStatus !== 'sent' &&
                       Boolean(p.customerPhoneE164);
-
                     return (
-                      <tr key={p.id} className="hover:bg-slate-50">
-                        <td className="px-3 py-2 font-mono text-slate-600" dir="ltr">
+                      <tr key={p.id} className="hover:bg-white/[0.02]">
+                        <td className="px-3 py-2 font-mono text-slate-300" dir="ltr">
                           {p.transactionId ?? p.externalEventId}
                         </td>
-                        <td className="px-3 py-2 font-medium text-slate-900">{typeLabel}</td>
-                        <td className="px-3 py-2 font-mono tabular-nums">
+                        <td className="px-3 py-2 font-mono tabular-nums text-slate-100">
                           {p.amountNis !== null ? `${p.amountNis} ₪` : '—'}
                         </td>
-                        <td className="px-3 py-2 font-mono tabular-nums text-slate-600" dir="ltr">
+                        <td className="px-3 py-2 font-mono tabular-nums text-slate-300" dir="ltr">
                           {p.customerPhoneE164 ?? p.customerPhoneRaw ?? 'חסר'}
                         </td>
-                        <td
-                          className={`px-3 py-2 font-semibold ${
-                            p.paymentStatus === 'succeeded'
-                              ? 'text-emerald-700'
-                              : p.paymentStatus === 'pending'
-                                ? 'text-amber-700'
-                                : 'text-red-700'
-                          }`}
-                        >
-                          {payStatusLabel}
-                        </td>
-                        <td className="px-3 py-2">
-                          <span
-                            className={`font-medium ${
-                              p.waConfirmationStatus === 'sent'
-                                ? 'text-emerald-700'
-                                : p.waConfirmationStatus === 'needs_review' ||
-                                    p.waConfirmationStatus === 'failed'
-                                  ? 'text-amber-800'
-                                  : 'text-slate-500'
-                            }`}
-                          >
-                            {waLabel}
-                          </span>
-                          {p.errorMessage && (
-                            <span className="block text-[10px] text-slate-500 mt-0.5 max-w-[200px] truncate" title={p.errorMessage}>
-                              {p.errorMessage}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-slate-500 tabular-nums">
-                          {formatDateTime(p.paidAt ?? p.createdAt)}
-                        </td>
+                        <td className="px-3 py-2 text-slate-200">{p.paymentStatus} / {p.waConfirmationStatus}</td>
                         <td className="px-3 py-2">
                           {canRetry ? (
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => void onRetryPaymentConfirmation(p.id)}
-                              className="px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100 cursor-pointer disabled:opacity-50"
+                              className="px-2.5 py-1 text-[11px] font-semibold text-sky-200 bg-sky-500/15 border border-sky-400/30 rounded hover:bg-sky-500/25"
                             >
                               שלח אישור
                             </button>
                           ) : (
-                            <span className="text-slate-400">—</span>
+                            <span className="text-slate-500">—</span>
                           )}
                         </td>
                       </tr>
@@ -924,28 +996,26 @@ export function ArboxView({
       </section>
 
       {/* Error log */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-slate-200">
-          <h3 className="font-display text-sm font-bold text-slate-900">
+      <section className="nl-card overflow-hidden">
+        <div className="p-4 border-b border-white/[0.08]">
+          <h3 className="font-display text-sm font-bold text-slate-100">
             יומן שגיאות Arbox ({errors.length})
           </h3>
         </div>
         {errors.length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-500">
-            אין שגיאות מתועדות.
-          </div>
+          <div className="p-6 text-center text-xs text-slate-400">אין שגיאות מתועדות.</div>
         ) : (
-          <ul className="divide-y divide-slate-100 text-xs">
+          <ul className="divide-y divide-white/[0.06] text-xs">
             {errors.map((err) => (
               <li key={err.id} className="px-4 py-3 flex flex-wrap items-start justify-between gap-2">
                 <div className="space-y-0.5 min-w-0">
-                  <p className="font-medium text-red-800">
+                  <p className="font-semibold text-rose-300">
                     {err.operation}
                     {err.statusCode ? ` (HTTP ${err.statusCode})` : ''}
                   </p>
-                  <p className="text-slate-600">{err.message}</p>
+                  <p className="text-slate-400">{err.message}</p>
                 </div>
-                <span className="font-mono text-slate-400 tabular-nums shrink-0">
+                <span className="font-mono text-slate-500 tabular-nums shrink-0">
                   {formatDateTime(err.createdAt)}
                 </span>
               </li>

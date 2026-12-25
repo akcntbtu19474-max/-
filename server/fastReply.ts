@@ -44,6 +44,8 @@ export type FastReplyIntent =
   | 'discount_honest'
   | 'frustrated_empathy'
   | 'existing_service'
+  | 'request_status'
+  | 'multi_intent_combined'
   | 'studio_info'
   | 'missing_info_honest'
   | 'clarify_intent'
@@ -382,18 +384,128 @@ function buildExistingServiceReply(
   }
 }
 
+function buildMultiQuestionCombinedReply(params: {
+  resolved: ResolvedTurnContext;
+  studioIndex: ReturnType<typeof runtimeCache.getStudioIndex>;
+  freezeStatusSummary?: string | null;
+}): FastReplyResult | null {
+  const { resolved, studioIndex, freezeStatusSummary } = params;
+  const parts: string[] = [];
+  const namePrefix = getNaturalNamePrefix(resolved);
+
+  if (resolved.isRequestStatusQuery) {
+    parts.push(
+      freezeStatusSummary
+        ? freezeStatusSummary
+        : 'כרגע לא מופיעה אצלי בקשת הקפאה או החזרה פתוחה תחת המספר הזה.'
+    );
+  }
+
+  if (resolved.isPricingTopic && studioIndex.usesCanonicalPricing) {
+    const plan = resolved.detectedPlan;
+    if (plan === 'annual') {
+      parts.push('מנוי שנתי (UNLIMITED) עולה 335 ₪ לחודש.');
+    } else if (plan === 'half_year') {
+      parts.push('מנוי חצי-שנתי (UNLIMITED) עולה 360 ₪ לחודש.');
+    } else if (plan === 'quarterly') {
+      parts.push('מנוי תלת-חודשי (UNLIMITED) עולה 385 ₪ לחודש.');
+    } else if (plan === 'monthly') {
+      parts.push('מנוי חודשי (UNLIMITED) עולה 410 ₪ לחודש.');
+    } else if (plan === 'ten_pass') {
+      parts.push('כרטיסיית 10 כניסות עולה 450 ₪ (תוקף 3 חודשים).');
+    } else if (plan === 'trial') {
+      parts.push(`אימון ניסיון חד-פעמי עולה ${TRIAL_PRICE_NIS} ₪.`);
+    } else {
+      parts.push(
+        `מחירים (UNLIMITED, הוראת קבע שלא תופסת מסגרת אשראי): חודשי 410 ₪, תלת-חודשי 385 ₪, חצי-שנתי 360 ₪, שנתי 335 ₪ | כרטיסיית 10 כניסות 450 ₪ (תוקף 3 חודשים) | ניסיון ${TRIAL_PRICE_NIS} ₪.`
+      );
+    }
+  }
+
+  if (resolved.isLocationTopic) {
+    parts.push(
+      `אנחנו ב${STUDIO_LOCATION.streetAndNumber}, ${STUDIO_LOCATION.city} (${STUDIO_LOCATION.googleMapsUrl}).`
+    );
+  }
+
+  if (resolved.isScheduleTopic && studioIndex.usesCanonicalSchedule) {
+    if (resolved.mentionedDay && WEEKLY_SCHEDULE[resolved.mentionedDay]) {
+      const items = WEEKLY_SCHEDULE[resolved.mentionedDay];
+      if (items.length === 0) {
+        parts.push(`ב${resolved.mentionedDay} אין אימונים בלוח השבועי.`);
+      } else {
+        const slots = items.map((i) => `${i.time} (${i.name})`).join(', ');
+        parts.push(`ב${resolved.mentionedDay} יש: ${slots}.`);
+      }
+    } else {
+      parts.push(
+        'אימונים מתקיימים לאורך השבוע (ראשון–שישי, כולל בוקר וערב) — אם תכתוב יום או סוג אימון ספציפי אשלח לך שעות מדויקות.'
+      );
+    }
+  }
+
+  if (resolved.isStudioInfoTopic && resolved.studioInfoSubType && resolved.studioInfoSubType !== 'missing_facility') {
+    parts.push(buildStudioInfoAnswer(resolved.studioInfoSubType, resolved.nextState.turnCount ?? 0));
+  }
+
+  if (
+    resolved.isTrialOrBooking &&
+    !resolved.isExistingMember &&
+    resolved.detectedPlan !== 'trial' &&
+    !resolved.isPricingTopic
+  ) {
+    const linkRecentlySent = isTrialLinkRecentlySent(resolved.nextState);
+    parts.push(
+      linkRecentlySent
+        ? `לגבי אימון ניסיון (${TRIAL_PRICE_NIS} ₪) — כבר שלחתי קישור מוקדם יותר בשיחה.`
+        : `לפעם ראשונה אפשר להתחיל באימון ניסיון (${TRIAL_PRICE_NIS} ₪).`
+    );
+  }
+
+  if (resolved.isDiscountRequest && !resolved.isExistingMember) {
+    parts.push('כרגע אין הנחה או מבצע מאושרים מעבר למחיר המוזל במסלולים הארוכים.');
+  }
+
+  if (parts.length < 2) {
+    return null;
+  }
+
+  const tail =
+    resolved.isTrialOrBooking &&
+    !resolved.isExistingMember &&
+    !isTrialLinkRecentlySent(resolved.nextState)
+      ? ' רוצה שאשלח לך קישור להרשמה לאימון הניסיון?'
+      : resolved.isPricingTopic && !resolved.isExistingMember
+        ? ' איזה כיוון הכי מעניין אותך?'
+        : '';
+
+  return {
+    intent: 'multi_intent_combined',
+    reply: maybeGreeting(`${namePrefix}${parts.join('\n')}${tail ? `\n${tail.trim()}` : ''}`, resolved),
+    questionType:
+      resolved.isTrialOrBooking &&
+      !resolved.isExistingMember &&
+      !isTrialLinkRecentlySent(resolved.nextState)
+        ? 'trial_payment_link_offer'
+        : resolved.isPricingTopic
+          ? 'pricing_menu'
+          : 'general',
+  };
+}
+
 export function tryBuildFastReply(params: {
   userText: string;
   resolved: ResolvedTurnContext;
   settings: BotSettings;
+  freezeStatusSummary?: string | null;
 }): FastReplyResult | null {
   const clean = normalizeHebrewText(params.userText);
   const matchText = normalizeForIntentMatching(params.userText);
-  if (!clean || clean.length > 180) {
+  if (!clean || clean.length > 220) {
     return null;
   }
 
-  const { resolved, settings } = params;
+  const { resolved, settings, freezeStatusSummary } = params;
 
   // 0. Prompt-injection safety boundary (never leak secrets, never grant fake free plans)
   if (resolved.isPromptInjectionSuspected) {
@@ -456,7 +568,40 @@ export function tryBuildFastReply(params: {
     };
   }
 
-  // 0b. Existing-member service requests (freeze/cancel/billing/registration issue/update)
+  // 0a-4. Request status inquiry (strictly scoped to this customer's phone via freezeStatusSummary)
+  if (resolved.isRequestStatusQuery && !resolved.explicitHandoffRequested && !resolved.isMultiQuestion) {
+    const statusBody = freezeStatusSummary
+      ? `${getNaturalNamePrefix(resolved)}${freezeStatusSummary}`
+      : `${getNaturalNamePrefix(resolved)}בדקתי תחת המספר שלך וכרגע לא מופיעה אצלי בקשת הקפאה או החזרה פתוחה. אם פתחת בקשה ממספר אחר או שתרצה שאעביר בדיקה לנציג אנושי — תגיד לי.`;
+    return {
+      intent: 'request_status',
+      reply: statusBody,
+      questionType: freezeStatusSummary ? 'general' : 'explicit_handoff',
+    };
+  }
+
+  // 0b. Multi-question / multi-intent single message: combine verified answers OR defer to Gemini
+  if (
+    resolved.isMultiQuestion &&
+    !resolved.explicitHandoffRequested &&
+    !resolved.existingServiceTopic &&
+    !COMPLEX_OR_NUANCED_PATTERN.test(matchText)
+  ) {
+    const multiIndex = runtimeCache.getStudioIndex(settings);
+    const combined = buildMultiQuestionCombinedReply({
+      resolved,
+      studioIndex: multiIndex,
+      freezeStatusSummary,
+    });
+    if (combined) {
+      return combined;
+    }
+    if (resolved.detectedSubstantiveIntents.length >= 2) {
+      return null;
+    }
+  }
+
+  // 0b-1. Existing-member service requests (freeze/cancel/billing/registration issue/update)
   // Handled empathetically WITHOUT pushing trial workouts or new memberships
   if (resolved.existingServiceTopic && !resolved.explicitHandoffRequested) {
     return buildExistingServiceReply(resolved.existingServiceTopic, resolved);

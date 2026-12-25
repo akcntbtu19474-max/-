@@ -240,7 +240,6 @@ export function AlertsCenterView({
       });
     }
 
-    // Persistent server-side manager alerts queue (single source of truth across desktop & phone!)
     for (const m of managerAlerts) {
       const category: Exclude<AlertFilter, 'all'> =
         m.alertType === 'new_customer' || m.alertType === 'returning_customer'
@@ -342,7 +341,7 @@ export function AlertsCenterView({
             <button
               type="button"
               onClick={onOpenSettings}
-              className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
+              className="px-3.5 py-2 text-xs font-semibold text-slate-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 rounded-xl transition-colors"
             >
               הגדרת מספרי התראות
             </button>
@@ -350,7 +349,7 @@ export function AlertsCenterView({
               type="button"
               onClick={onRefresh}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#060a12] bg-sky-400 hover:bg-sky-300 rounded-xl transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>רענן</span>
@@ -405,8 +404,8 @@ export function AlertsCenterView({
               onClick={() => setFilter(f.id)}
               className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 filter === f.id
-                  ? 'bg-obsidian text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                  ? 'bg-sky-500/20 text-sky-300 border border-sky-400/30'
+                  : 'bg-white/[0.04] text-slate-300 border border-white/[0.06] hover:bg-white/[0.08]'
               }`}
             >
               {f.label}
@@ -414,12 +413,12 @@ export function AlertsCenterView({
           ))}
         </div>
 
-        <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+        <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
           <input
             type="checkbox"
             checked={hideAcked}
             onChange={(e) => setHideAcked(e.target.checked)}
-            className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+            className="rounded border-white/20 bg-white/[0.05] text-sky-400 focus:ring-sky-400"
           />
           <span>הסתר שסומנו כטופלו</span>
         </label>
@@ -439,20 +438,20 @@ export function AlertsCenterView({
             description="אין התראות התואמות לסינון שנבחר. אירועים חדשים יופיעו כאן מיד."
           />
         ) : (
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-white/[0.06]">
             {filtered.map((item) => {
               const toneClass =
                 item.severity === 'critical'
-                  ? 'text-red-700'
+                  ? 'text-red-400'
                   : item.severity === 'warning'
-                    ? 'text-amber-700'
-                    : 'text-teal-700';
+                    ? 'text-amber-400'
+                    : 'text-teal-400';
 
               return (
                 <div
                   key={item.key}
                   className={`px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                    item.isAcked ? 'bg-slate-50/70 opacity-65' : 'hover:bg-slate-50/80'
+                    item.isAcked ? 'bg-white/[0.015] opacity-60' : 'hover:bg-white/[0.03]'
                   }`}
                 >
                   <div className="space-y-1 min-w-0 flex-1">
@@ -460,19 +459,19 @@ export function AlertsCenterView({
                       <span className={`font-semibold ${toneClass}`}>{item.tagLabel}</span>
                       {item.statusLabel && (
                         <>
-                          <span className="text-slate-300" aria-hidden="true">·</span>
-                          <span className="text-slate-500 font-medium">{item.statusLabel}</span>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span className="text-slate-400 font-medium">{item.statusLabel}</span>
                         </>
                       )}
-                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className="text-slate-600" aria-hidden="true">·</span>
                       <span className="font-mono text-slate-400 tabular-nums">
                         {formatDateTime(item.timestamp)}
                       </span>
                     </div>
-                    <p className={`text-sm font-semibold text-slate-900 ${item.isAcked ? 'line-through' : ''}`}>
+                    <p className={`text-sm font-semibold text-slate-100 ${item.isAcked ? 'line-through' : ''}`}>
                       {item.title}
                     </p>
-                    <p className="text-xs text-slate-600 leading-relaxed break-words whitespace-pre-line">
+                    <p className="text-xs text-slate-400 leading-relaxed break-words whitespace-pre-line">
                       {item.detail}
                     </p>
                   </div>
@@ -483,7 +482,7 @@ export function AlertsCenterView({
                         type="button"
                         disabled={busyId === `mgr_retry:${item.persistentId}`}
                         onClick={() => void handleRetryPersistent(item.persistentId!)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#060a12] bg-amber-400 hover:bg-amber-300 rounded-lg disabled:opacity-50"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>{busyId === `mgr_retry:${item.persistentId}` ? 'שולח...' : 'שלח שוב'}</span>
@@ -494,7 +493,7 @@ export function AlertsCenterView({
                         type="button"
                         disabled={busyId === `handoff:${item.handoffAlertId}`}
                         onClick={() => void handleRetryHandoff(item.handoffAlertId!)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#060a12] bg-amber-400 hover:bg-amber-300 rounded-lg disabled:opacity-50"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>{busyId === `handoff:${item.handoffAlertId}` ? 'שולח...' : 'נסה שוב'}</span>
@@ -504,7 +503,7 @@ export function AlertsCenterView({
                       <button
                         type="button"
                         onClick={onOpenWhatsApp}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-300 bg-teal-500/15 border border-teal-400/30 rounded-lg hover:bg-teal-500/25"
                       >
                         ניהול חיבור
                       </button>
@@ -513,7 +512,7 @@ export function AlertsCenterView({
                       <button
                         type="button"
                         onClick={() => onOpenConversation(item.conversationId!)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 rounded-lg"
                       >
                         <MessageSquare className="w-3.5 h-3.5" />
                         <span>פתח שיחה</span>
@@ -526,8 +525,8 @@ export function AlertsCenterView({
                         onClick={() => void handleAckPersistent(item.persistentId!)}
                         className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors disabled:opacity-70 ${
                           item.isAcked
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30'
+                            : 'bg-white/[0.04] text-slate-300 border-white/10 hover:bg-white/[0.08]'
                         }`}
                       >
                         <Check className="w-3.5 h-3.5" />
@@ -539,8 +538,8 @@ export function AlertsCenterView({
                         onClick={() => toggleLocalAck(item.key)}
                         className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
                           item.isAcked
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30'
+                            : 'bg-white/[0.04] text-slate-300 border-white/10 hover:bg-white/[0.08]'
                         }`}
                       >
                         <Check className="w-3.5 h-3.5" />
@@ -555,7 +554,7 @@ export function AlertsCenterView({
         )}
       </section>
 
-      <p className="text-[11px] text-slate-400">
+      <p className="text-[11px] text-slate-500">
         סימון ״טופל״ על התראות תור המנהל (לקוח חדש, סיכום שיחה, תקלת מערכת, דוח יומי) נשמר בשרת ומסונכרן בין המחשב לטלפון. סימון על שורות לוג וסטטוס זמני נשמר מקומית בדפדפן.
       </p>
     </div>

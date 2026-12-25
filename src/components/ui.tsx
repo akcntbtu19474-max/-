@@ -23,16 +23,16 @@ export function PageHeader({
     <div className="nl-card p-5 flex flex-wrap items-center justify-between gap-4">
       <div className="flex items-start gap-3.5 min-w-0">
         {Icon && (
-          <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-100 text-teal-700 flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-400/20 text-sky-300 flex items-center justify-center shrink-0">
             <Icon className="w-5 h-5" />
           </div>
         )}
         <div className="min-w-0">
-          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 leading-snug">
+          <h2 className="font-display text-base sm:text-lg font-bold text-slate-100 leading-snug">
             {title}
           </h2>
           {description && (
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5 leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-400 mt-0.5 leading-relaxed">
               {description}
             </p>
           )}
@@ -57,35 +57,43 @@ export function KpiCard({
   value: string | number;
   sublabel?: string;
   icon?: LucideIcon;
-  tone?: 'default' | 'teal' | 'emerald' | 'amber' | 'red';
+  tone?: 'default' | 'teal' | 'emerald' | 'amber' | 'red' | 'blue' | 'violet';
   onClick?: () => void;
 }) {
   const valueTone =
     tone === 'emerald'
-      ? 'text-emerald-700'
+      ? 'text-emerald-300'
       : tone === 'amber'
-        ? 'text-amber-700'
+        ? 'text-amber-300'
         : tone === 'red'
-          ? 'text-red-700'
+          ? 'text-rose-300'
           : tone === 'teal'
-            ? 'text-teal-800'
-            : 'text-slate-900';
+            ? 'text-teal-300'
+            : tone === 'blue'
+              ? 'text-sky-300'
+              : tone === 'violet'
+                ? 'text-violet-300'
+                : 'text-slate-100';
 
   const iconTone =
     tone === 'emerald'
-      ? 'bg-emerald-50 text-emerald-700'
+      ? 'bg-emerald-500/12 text-emerald-300 border border-emerald-500/20'
       : tone === 'amber'
-        ? 'bg-amber-50 text-amber-700'
+        ? 'bg-amber-500/12 text-amber-300 border border-amber-500/20'
         : tone === 'red'
-          ? 'bg-red-50 text-red-700'
+          ? 'bg-rose-500/12 text-rose-300 border border-rose-500/20'
           : tone === 'teal'
-            ? 'bg-teal-50 text-teal-700'
-            : 'bg-slate-100 text-slate-600';
+            ? 'bg-teal-500/12 text-teal-300 border border-teal-500/20'
+            : tone === 'blue'
+              ? 'bg-sky-500/12 text-sky-300 border border-sky-500/20'
+              : tone === 'violet'
+                ? 'bg-violet-500/12 text-violet-300 border border-violet-500/20'
+                : 'bg-slate-800/80 text-slate-300 border border-white/[0.06]';
 
   const inner = (
     <div className="flex flex-col justify-between gap-3 h-full text-right">
       <div className="flex items-start justify-between gap-2">
-        <span className="text-xs font-medium text-slate-500 leading-snug">{label}</span>
+        <span className="text-xs font-medium text-slate-400 leading-snug">{label}</span>
         {Icon && (
           <span className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${iconTone}`}>
             <Icon className="w-4 h-4" />
@@ -93,11 +101,11 @@ export function KpiCard({
         )}
       </div>
       <div>
-        <div className={`font-display text-2xl sm:text-[28px] font-bold tracking-tight tabular-nums leading-none ${valueTone}`}>
+        <div className={`font-display text-2xl sm:text-[26px] font-bold tracking-tight tabular-nums leading-none ${valueTone}`}>
           {value}
         </div>
         {sublabel && (
-          <p className="text-[11px] text-slate-500 mt-1.5 leading-snug truncate">{sublabel}</p>
+          <p className="text-[11px] text-slate-400 mt-1.5 leading-snug truncate">{sublabel}</p>
         )}
       </div>
     </div>
@@ -108,7 +116,7 @@ export function KpiCard({
       <button
         type="button"
         onClick={onClick}
-        className="nl-card-interactive p-4 sm:p-5 w-full text-right focus-visible:outline-2 focus-visible:outline-teal-700"
+        className="nl-card-interactive p-4 sm:p-5 w-full text-right focus-visible:outline-2 focus-visible:outline-sky-400"
       >
         {inner}
       </button>
@@ -131,12 +139,12 @@ export function EmptyState({
 }) {
   return (
     <div className="p-10 sm:p-12 text-center flex flex-col items-center justify-center gap-3">
-      <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200/80 text-slate-400 flex items-center justify-center">
+      <div className="w-12 h-12 rounded-2xl bg-slate-800/70 border border-white/[0.08] text-slate-400 flex items-center justify-center">
         <Icon className="w-6 h-6" />
       </div>
       <div className="space-y-1 max-w-sm">
-        <p className="font-display text-sm font-bold text-slate-900">{title}</p>
-        {description && <p className="text-xs text-slate-500 leading-relaxed">{description}</p>}
+        <p className="font-display text-sm font-bold text-slate-100">{title}</p>
+        {description && <p className="text-xs text-slate-400 leading-relaxed">{description}</p>}
       </div>
       {action && <div className="pt-1">{action}</div>}
     </div>
@@ -154,12 +162,12 @@ export function SkeletonRows({ rows = 5 }: { rows?: number }) {
 }
 
 const AVATAR_TONES = [
-  'bg-teal-100 text-teal-800',
-  'bg-slate-200 text-slate-800',
-  'bg-emerald-100 text-emerald-800',
-  'bg-cyan-100 text-cyan-900',
-  'bg-stone-200 text-stone-800',
-  'bg-amber-100 text-amber-900',
+  'bg-teal-500/20 text-teal-200 border border-teal-400/25',
+  'bg-sky-500/20 text-sky-200 border border-sky-400/25',
+  'bg-violet-500/20 text-violet-200 border border-violet-400/25',
+  'bg-emerald-500/20 text-emerald-200 border border-emerald-400/25',
+  'bg-slate-700/70 text-slate-200 border border-slate-600/40',
+  'bg-amber-500/20 text-amber-200 border border-amber-400/25',
 ];
 
 function getInitials(name: string): string {
@@ -217,12 +225,12 @@ export function InlineBanner({
 }) {
   const style =
     type === 'success'
-      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
       : type === 'error'
-        ? 'bg-red-50 border-red-200 text-red-800'
+        ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
         : type === 'warning'
-          ? 'bg-amber-50 border-amber-200 text-amber-900'
-          : 'bg-teal-50 border-teal-200 text-teal-900';
+          ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+          : 'bg-sky-500/10 border-sky-500/30 text-sky-200';
 
   const Icon =
     type === 'success' ? CheckCircle2 : type === 'info' ? Info : AlertCircle;
@@ -237,7 +245,7 @@ export function InlineBanner({
         <button
           type="button"
           onClick={onDismiss}
-          className="p-0.5 opacity-60 hover:opacity-100 rounded transition-opacity shrink-0"
+          className="p-0.5 opacity-70 hover:opacity-100 rounded transition-opacity shrink-0"
           aria-label="סגור הודעה"
         >
           <X className="w-3.5 h-3.5" />
@@ -266,10 +274,10 @@ export function ConfirmModal({
 }) {
   const btnClass =
     confirmTone === 'danger'
-      ? 'bg-red-600 hover:bg-red-700 text-white'
+      ? 'bg-rose-600 hover:bg-rose-500 text-white'
       : confirmTone === 'amber'
-        ? 'bg-amber-600 hover:bg-amber-700 text-white'
-        : 'bg-teal-700 hover:bg-teal-800 text-white';
+        ? 'bg-amber-600 hover:bg-amber-500 text-white'
+        : 'bg-teal-600 hover:bg-teal-500 text-white';
 
   return (
     <Modal
@@ -282,7 +290,7 @@ export function ConfirmModal({
             type="button"
             onClick={onClose}
             disabled={busy}
-            className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors disabled:opacity-50"
+            className="px-4 py-2 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-white/[0.08] rounded-lg transition-colors disabled:opacity-50"
           >
             ביטול
           </button>
@@ -297,7 +305,7 @@ export function ConfirmModal({
         </>
       }
     >
-      <p className="text-sm text-slate-600 leading-relaxed break-words">{description}</p>
+      <p className="text-sm text-slate-300 leading-relaxed break-words">{description}</p>
     </Modal>
   );
 }
@@ -318,23 +326,23 @@ export function ToastContainer({
       {toasts.map((t) => {
         const cls =
           t.type === 'success'
-            ? 'bg-obsidian text-white border-emerald-500/40'
+            ? 'bg-[#0b1324] text-slate-100 border-emerald-500/40'
             : t.type === 'error'
-              ? 'bg-red-950 text-white border-red-500/40'
-              : 'bg-slate-900 text-white border-teal-500/40';
+              ? 'bg-[#1c0d16] text-rose-100 border-rose-500/40'
+              : 'bg-[#0b1324] text-slate-100 border-sky-500/40';
         const Icon =
           t.type === 'success' ? CheckCircle2 : t.type === 'error' ? AlertCircle : Info;
         const iconColor =
           t.type === 'success'
             ? 'text-emerald-400'
             : t.type === 'error'
-              ? 'text-red-400'
-              : 'text-teal-400';
+              ? 'text-rose-400'
+              : 'text-sky-400';
 
         return (
           <div
             key={t.id}
-            className={`nl-toast-in pointer-events-auto rounded-xl border shadow-lg px-4 py-3 text-xs sm:text-sm flex items-start justify-between gap-3 ${cls}`}
+            className={`nl-toast-in pointer-events-auto rounded-xl border shadow-2xl px-4 py-3 text-xs sm:text-sm flex items-start justify-between gap-3 ${cls}`}
           >
             <div className="flex items-start gap-2.5 min-w-0">
               <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${iconColor}`} />

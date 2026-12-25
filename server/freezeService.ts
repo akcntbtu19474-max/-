@@ -426,6 +426,33 @@ export function findOpenFreezeRequestForPhone(
   return row ? mapFreezeRow(row) : null;
 }
 
+/**
+ * Returns a concise Hebrew status line for the latest freeze/unfreeze request belonging
+ * strictly to the provided customer phone. Never leaks data across customers.
+ */
+export function getLatestFreezeStatusSummaryForPhone(phoneRaw: string): string | null {
+  const e164 = formatInternationalPhoneE164(phoneRaw) ?? normalizePhoneNumber(phoneRaw);
+  if (!e164) return null;
+  const row = db
+    .prepare(
+      `SELECT * FROM membership_freeze_requests
+       WHERE customer_phone = ?
+       ORDER BY id DESC LIMIT 1`
+    )
+    .get(e164) as RawFreezeRow | undefined;
+  if (!row) return null;
+  const req = mapFreezeRow(row);
+  const actionLabel = req.actionType === 'unfreeze' ? 'החזרה מהקפאה' : 'הקפאת מנוי';
+  const statusLabel = formatFreezeStatusHebrew(req.status);
+  const dateRange =
+    req.startDate && req.endDate
+      ? ` (${req.startDate} עד ${req.endDate})`
+      : req.startDate
+        ? ` (מ-${req.startDate})`
+        : '';
+  return `לגבי בקשת ה${actionLabel} שלך (${req.requestCode})${dateRange} — הסטטוס כרגע הוא: ${statusLabel}.`;
+}
+
 export function listFreezeRequests(options?: {
   status?: FreezeRequestStatus | 'open' | 'all';
   actionType?: FreezeActionType;

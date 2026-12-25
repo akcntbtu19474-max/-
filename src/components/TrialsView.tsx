@@ -3,6 +3,7 @@ import { CalendarCheck, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { TrialPaymentStatus, TrialSessionRecord, TrialStatus } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { Modal } from './Modal.tsx';
+import { EmptyState, InlineBanner, PageHeader, SkeletonRows } from './ui.tsx';
 
 const STATUS_LABELS: Record<TrialStatus, string> = {
   requested: 'התבקש',
@@ -141,31 +142,28 @@ export function TrialsView() {
 
   return (
     <div className="space-y-5 nl-fade-up">
-      <div className="nl-card p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">מעקב אימוני ניסיון (ברירת מחדל: 50 ₪)</h2>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">רישום מתאמנים חדשים לאימון ניסיון, מעקב תשלום וסטטוס הגעה.</p>
-        </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>אימון ניסיון חדש</span>
-        </button>
-      </div>
+      <PageHeader
+        title="מעקב אימוני ניסיון (ברירת מחדל: 50 ₪)"
+        description="רישום מתאמנים חדשים לאימון ניסיון, מעקב תשלום וסטטוס הגעה."
+        icon={CalendarCheck}
+        actions={
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#060a12] bg-sky-400 hover:bg-sky-300 rounded-xl transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>אימון ניסיון חדש</span>
+          </button>
+        }
+      />
 
       {feedback && (
-        <div
-          className={`px-4 py-3 rounded-xl border text-sm ${
-            feedback.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-red-50 border-red-200 text-red-700'
-          }`}
-        >
-          {feedback.text}
-        </div>
+        <InlineBanner
+          type={feedback.type}
+          text={feedback.text}
+          onDismiss={() => setFeedback(null)}
+        />
       )}
 
       <div className="flex flex-wrap gap-1.5">
@@ -174,8 +172,10 @@ export function TrialsView() {
             key={k}
             type="button"
             onClick={() => setStatusFilter(k)}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
-              statusFilter === k ? 'bg-obsidian text-white' : 'bg-white text-slate-600 border border-slate-200/80 hover:bg-slate-50'
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors border ${
+              statusFilter === k
+                ? 'bg-sky-500/20 text-sky-300 border-sky-400/30'
+                : 'bg-white/[0.04] text-slate-300 border-white/[0.06] hover:bg-white/[0.08]'
             }`}
           >
             {k === 'all' ? 'הכול' : STATUS_LABELS[k]}
@@ -183,19 +183,19 @@ export function TrialsView() {
         ))}
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="nl-card overflow-hidden">
         {loading ? (
-          <div className="p-8 text-center text-sm text-slate-500">טוען אימוני ניסיון...</div>
+          <SkeletonRows rows={5} />
         ) : trials.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <CalendarCheck className="w-8 h-8 text-slate-300 mx-auto" />
-            <p className="text-sm font-medium text-slate-900">אין אימוני ניסיון רשומים כרגע</p>
-            <p className="text-xs text-slate-500">רשום כאן מתאמנים חדשים שהגיעו או קבעו אימון ניסיון בעלות 50 ₪.</p>
-          </div>
+          <EmptyState
+            icon={CalendarCheck}
+            title="אין אימוני ניסיון רשומים כרגע"
+            description="רשום כאן מתאמנים חדשים שהגיעו או קבעו אימון ניסיון בעלות 50 ₪."
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-right">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+              <thead className="bg-white/[0.03] border-b border-white/[0.08] text-xs text-slate-400">
                 <tr>
                   <th className="px-4 py-3 font-semibold">מתאמן</th>
                   <th className="px-4 py-3 font-semibold">טלפון</th>
@@ -207,20 +207,20 @@ export function TrialsView() {
                   <th className="px-4 py-3 font-semibold">פעולות</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200">
+              <tbody className="divide-y divide-white/[0.06]">
                 {trials.map((t) => (
-                  <tr key={t.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3 font-medium text-slate-900">{t.fullName}</td>
-                    <td className="px-4 py-3 font-mono text-xs tabular-nums" dir="ltr">{t.phone}</td>
-                    <td className="px-4 py-3 text-slate-700">{t.className}</td>
-                    <td className="px-4 py-3 font-mono text-xs tabular-nums">{t.sessionDate} · {t.sessionTime}</td>
-                    <td className="px-4 py-3 font-mono text-xs tabular-nums">{t.priceNis} ₪</td>
-                    <td className="px-4 py-3 text-xs">{STATUS_LABELS[t.status]}</td>
-                    <td className="px-4 py-3 text-xs">{PAY_LABELS[t.paymentStatus]}</td>
+                  <tr key={t.id} className="hover:bg-white/[0.03]">
+                    <td className="px-4 py-3 font-medium text-slate-100">{t.fullName}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-300 tabular-nums" dir="ltr">{t.phone}</td>
+                    <td className="px-4 py-3 text-slate-300">{t.className}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-300 tabular-nums">{t.sessionDate} · {t.sessionTime}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-teal-400 tabular-nums">{t.priceNis} ₪</td>
+                    <td className="px-4 py-3 text-xs text-slate-200">{STATUS_LABELS[t.status]}</td>
+                    <td className="px-4 py-3 text-xs text-slate-300">{PAY_LABELS[t.paymentStatus]}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5">
-                        <button type="button" onClick={() => openEdit(t)} className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"><Pencil className="w-4 h-4" /></button>
-                        <button type="button" onClick={() => setConfirmDelete(t)} className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                        <button type="button" onClick={() => openEdit(t)} className="p-1.5 text-slate-300 hover:bg-white/[0.08] rounded-lg cursor-pointer"><Pencil className="w-4 h-4" /></button>
+                        <button type="button" onClick={() => setConfirmDelete(t)} className="p-1.5 text-red-400 hover:bg-red-500/15 rounded-lg cursor-pointer"><Trash2 className="w-4 h-4" /></button>
                       </div>
                     </td>
                   </tr>
@@ -238,52 +238,52 @@ export function TrialsView() {
           onSubmit={handleSubmit}
           footer={
             <>
-              <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">ביטול</button>
-              <button type="submit" disabled={busy} className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50">שמור</button>
+              <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 text-xs font-medium text-slate-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 rounded-lg cursor-pointer">ביטול</button>
+              <button type="submit" disabled={busy} className="px-4 py-2 text-xs font-semibold text-[#060a12] bg-sky-400 hover:bg-sky-300 rounded-lg cursor-pointer disabled:opacity-50">שמור</button>
             </>
           }
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">שם מלא *</label>
-              <input required value={fullName} onChange={(e) => setFullName(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+              <label className="block text-xs font-medium text-slate-300 mb-1">שם מלא *</label>
+              <input required value={fullName} onChange={(e) => setFullName(e.target.value)} className="nl-input w-full px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">טלפון *</label>
-              <input required dir="ltr" value={phone} onChange={(e) => setPhone(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+              <label className="block text-xs font-medium text-slate-300 mb-1">טלפון *</label>
+              <input required dir="ltr" value={phone} onChange={(e) => setPhone(e.target.value)} className="nl-input w-full px-3 py-2 text-sm font-mono" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">סוג אימון</label>
-              <input required value={className} onChange={(e) => setClassName(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+              <label className="block text-xs font-medium text-slate-300 mb-1">סוג אימון</label>
+              <input required value={className} onChange={(e) => setClassName(e.target.value)} className="nl-input w-full px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">עלות (₪)</label>
-              <input type="number" min={0} value={priceNis} onChange={(e) => setPriceNis(Number(e.target.value))} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+              <label className="block text-xs font-medium text-slate-300 mb-1">עלות (₪)</label>
+              <input type="number" min={0} value={priceNis} onChange={(e) => setPriceNis(Number(e.target.value))} className="nl-input w-full px-3 py-2 text-sm font-mono" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">תאריך *</label>
-              <input required type="date" value={sessionDate} onChange={(e) => setSessionDate(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+              <label className="block text-xs font-medium text-slate-300 mb-1">תאריך *</label>
+              <input required type="date" value={sessionDate} onChange={(e) => setSessionDate(e.target.value)} className="nl-input w-full px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">שעה *</label>
-              <input required type="time" value={sessionTime} onChange={(e) => setSessionTime(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+              <label className="block text-xs font-medium text-slate-300 mb-1">שעה *</label>
+              <input required type="time" value={sessionTime} onChange={(e) => setSessionTime(e.target.value)} className="nl-input w-full px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">סטטוס</label>
-              <select value={status} onChange={(e) => setStatus(e.target.value as TrialStatus)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white">
+              <label className="block text-xs font-medium text-slate-300 mb-1">סטטוס</label>
+              <select value={status} onChange={(e) => setStatus(e.target.value as TrialStatus)} className="nl-input w-full px-3 py-2 text-sm">
                 {(Object.keys(STATUS_LABELS) as TrialStatus[]).map((k) => <option key={k} value={k}>{STATUS_LABELS[k]}</option>)}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">תשלום</label>
-              <select value={paymentStatus} onChange={(e) => setPaymentStatus(e.target.value as TrialPaymentStatus)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white">
+              <label className="block text-xs font-medium text-slate-300 mb-1">תשלום</label>
+              <select value={paymentStatus} onChange={(e) => setPaymentStatus(e.target.value as TrialPaymentStatus)} className="nl-input w-full px-3 py-2 text-sm">
                 {(Object.keys(PAY_LABELS) as TrialPaymentStatus[]).map((k) => <option key={k} value={k}>{PAY_LABELS[k]}</option>)}
               </select>
             </div>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">הערות</label>
-            <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+            <label className="block text-xs font-medium text-slate-300 mb-1">הערות</label>
+            <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} className="nl-input w-full px-3 py-2 text-sm" />
           </div>
         </Modal>
       )}
@@ -295,12 +295,12 @@ export function TrialsView() {
           onClose={() => setConfirmDelete(null)}
           footer={
             <>
-              <button type="button" onClick={() => setConfirmDelete(null)} className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">ביטול</button>
-              <button type="button" disabled={busy} onClick={handleDelete} className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-50">מחק</button>
+              <button type="button" onClick={() => setConfirmDelete(null)} className="px-4 py-2 text-xs font-medium text-slate-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 rounded-lg cursor-pointer">ביטול</button>
+              <button type="button" disabled={busy} onClick={handleDelete} className="px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-500 rounded-lg cursor-pointer disabled:opacity-50">מחק</button>
             </>
           }
         >
-          <p className="text-sm text-slate-600 break-words">למחוק את הרשומה של <strong>{confirmDelete.fullName}</strong>?</p>
+          <p className="text-sm text-slate-300 break-words">למחוק את הרשומה של <strong className="text-white">{confirmDelete.fullName}</strong>?</p>
         </Modal>
       )}
     </div>

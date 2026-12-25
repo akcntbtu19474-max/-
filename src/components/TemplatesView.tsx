@@ -9,6 +9,7 @@ import type {
 import { api } from '../lib/api.ts';
 import { formatDateTime } from '../lib/formatters.ts';
 import { Modal } from './Modal.tsx';
+import { EmptyState, InlineBanner, PageHeader, SkeletonRows } from './ui.tsx';
 
 interface TemplatesViewProps {
   conversations: ConversationSummary[];
@@ -185,84 +186,109 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
 
   return (
     <div className="space-y-5 nl-fade-up">
-      <div className="nl-card p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">תבניות הודעות ויומן שליחות</h2>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            תומך במשתנים דינמיים ({'{name}'}, {'{date}'}, {'{time}'}, {'{className}'}, {'{link}'}) ומניעת שליחה כפולה.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex p-1 bg-slate-100 rounded-xl">
-            <button type="button" onClick={() => setActiveTab('templates')} className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${activeTab === 'templates' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}>
-              תבניות ({templates.length})
+      <PageHeader
+        title="תבניות הודעות ויומן שליחות"
+        description="תומך במשתנים דינמיים ({name}, {date}, {time}, {className}, {link}) ומניעת שליחה כפולה."
+        icon={FileText}
+        actions={
+          <>
+            <div className="flex p-1 bg-white/[0.04] border border-white/[0.08] rounded-xl">
+              <button
+                type="button"
+                onClick={() => setActiveTab('templates')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${activeTab === 'templates' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                תבניות ({templates.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${activeTab === 'history' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>היסטוריה ({history.length})</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#060a12] bg-sky-400 hover:bg-sky-300 rounded-xl transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>תבנית חדשה</span>
             </button>
-            <button type="button" onClick={() => setActiveTab('history')} className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${activeTab === 'history' ? 'bg-obsidian text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}>
-              <History className="w-3.5 h-3.5" />
-              <span>היסטוריה ({history.length})</span>
-            </button>
-          </div>
-          <button type="button" onClick={openCreate} className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors">
-            <Plus className="w-3.5 h-3.5" />
-            <span>תבנית חדשה</span>
-          </button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {feedback && (
-        <div className={`px-4 py-3 rounded-lg border text-sm ${feedback.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-700'}`}>
-          {feedback.text}
-        </div>
+        <InlineBanner type={feedback.type} text={feedback.text} onDismiss={() => setFeedback(null)} />
       )}
 
       {activeTab === 'templates' ? (
         <>
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => setCategoryFilter('all')} className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${categoryFilter === 'all' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}`}>הכול</button>
+            <button
+              type="button"
+              onClick={() => setCategoryFilter('all')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${categoryFilter === 'all' ? 'bg-sky-500/20 text-sky-300 border-sky-400/30' : 'bg-white/[0.04] text-slate-300 border-white/[0.06] hover:bg-white/[0.08]'}`}
+            >
+              הכול
+            </button>
             {(Object.keys(CATEGORY_LABELS) as TemplateCategory[]).map((k) => (
-              <button key={k} type="button" onClick={() => setCategoryFilter(k)} className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${categoryFilter === k ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}`}>
+              <button
+                key={k}
+                type="button"
+                onClick={() => setCategoryFilter(k)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${categoryFilter === k ? 'bg-sky-500/20 text-sky-300 border-sky-400/30' : 'bg-white/[0.04] text-slate-300 border-white/[0.06] hover:bg-white/[0.08]'}`}
+              >
                 {CATEGORY_LABELS[k]}
               </button>
             ))}
           </div>
 
           {loading ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">טוען תבניות...</div>
+            <div className="nl-card">
+              <SkeletonRows rows={5} />
+            </div>
           ) : templates.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
-              <FileText className="w-8 h-8 text-slate-300 mx-auto" />
-              <p className="text-sm font-medium text-slate-900">אין תבניות בקטגוריה זו</p>
+            <div className="nl-card">
+              <EmptyState icon={FileText} title="אין תבניות בקטגוריה זו" description="ניתן ליצור תבנית חדשה עם משתנים דינמיים." />
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {templates.map((t) => (
-                <div key={t.id} className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4">
+                <div key={t.id} className="nl-card p-5 flex flex-col justify-between gap-4">
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <h3 className="font-display text-sm font-bold text-slate-900">{t.name}</h3>
-                        <p className="text-xs text-teal-700">{CATEGORY_LABELS[t.category]}</p>
+                        <h3 className="font-display text-sm font-bold text-slate-100">{t.name}</h3>
+                        <p className="text-xs text-teal-400">{CATEGORY_LABELS[t.category]}</p>
                       </div>
                       {t.variables.length > 0 && (
-                        <span className="text-[11px] font-mono text-slate-500" dir="ltr">
+                        <span className="text-[11px] font-mono text-slate-400" dir="ltr">
                           {t.variables.map((v) => `{${v}}`).join(' ')}
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-700 whitespace-pre-wrap bg-slate-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
+                    <p className="text-xs text-slate-300 whitespace-pre-wrap bg-white/[0.03] border border-white/[0.08] rounded-lg p-3 leading-relaxed">
                       {t.content}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button type="button" onClick={() => openSendModal(t)} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer">
+                    <button
+                      type="button"
+                      onClick={() => openSendModal(t)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#060a12] bg-teal-400 hover:bg-teal-300 rounded-lg cursor-pointer"
+                    >
                       <Send className="w-3.5 h-3.5" />
                       <span>שלח ב-WhatsApp</span>
                     </button>
                     <div className="flex items-center gap-1">
-                      <button type="button" onClick={() => void handleCopy(t.content)} className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer" title="העתק"><Copy className="w-4 h-4" /></button>
-                      <button type="button" onClick={() => void handleDuplicate(t)} className="px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 rounded cursor-pointer">שכפל</button>
-                      <button type="button" onClick={() => openEdit(t)} className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer" title="ערוך"><Pencil className="w-4 h-4" /></button>
-                      <button type="button" onClick={() => setConfirmDelete(t)} className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer" title="מחק"><Trash2 className="w-4 h-4" /></button>
+                      <button type="button" onClick={() => void handleCopy(t.content)} className="p-1.5 text-slate-300 hover:bg-white/[0.08] rounded cursor-pointer" title="העתק"><Copy className="w-4 h-4" /></button>
+                      <button type="button" onClick={() => void handleDuplicate(t)} className="px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[0.08] rounded cursor-pointer">שכפל</button>
+                      <button type="button" onClick={() => openEdit(t)} className="p-1.5 text-slate-300 hover:bg-white/[0.08] rounded cursor-pointer" title="ערוך"><Pencil className="w-4 h-4" /></button>
+                      <button type="button" onClick={() => setConfirmDelete(t)} className="p-1.5 text-red-400 hover:bg-red-500/15 rounded cursor-pointer" title="מחק"><Trash2 className="w-4 h-4" /></button>
                     </div>
                   </div>
                 </div>
@@ -271,13 +297,13 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
           )}
         </>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="nl-card overflow-hidden">
           {history.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500">טרם נשלחו הודעות מתוך התבניות.</div>
+            <EmptyState icon={History} title="טרם נשלחו הודעות מתוך התבניות" description="כל שליחה מתבנית תתועד כאן כולל אישור או שגיאה." />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-right">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                <thead className="bg-white/[0.03] border-b border-white/[0.08] text-xs text-slate-400">
                   <tr>
                     <th className="px-4 py-3 font-semibold">מועד</th>
                     <th className="px-4 py-3 font-semibold">תבנית</th>
@@ -286,19 +312,19 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
                     <th className="px-4 py-3 font-semibold">תוכן שנשלח</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200">
+                <tbody className="divide-y divide-white/[0.06]">
                   {history.map((h) => (
-                    <tr key={h.id}>
-                      <td className="px-4 py-3 font-mono text-xs tabular-nums">{formatDateTime(h.sentAt)}</td>
-                      <td className="px-4 py-3 text-xs font-medium text-slate-900">{h.templateName || '—'}</td>
-                      <td className="px-4 py-3 font-mono text-xs tabular-nums" dir="ltr">{h.targetPhone}</td>
+                    <tr key={h.id} className="hover:bg-white/[0.03]">
+                      <td className="px-4 py-3 font-mono text-xs text-slate-400 tabular-nums">{formatDateTime(h.sentAt)}</td>
+                      <td className="px-4 py-3 text-xs font-medium text-slate-100">{h.templateName || '—'}</td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-300 tabular-nums" dir="ltr">{h.targetPhone}</td>
                       <td className="px-4 py-3 text-xs">
-                        <span className={h.status === 'sent' ? 'text-emerald-700 font-semibold' : 'text-red-600 font-semibold'}>
+                        <span className={h.status === 'sent' ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
                           {h.status === 'sent' ? 'נשלח' : 'נכשל'}
                         </span>
-                        {h.errorMessage && <p className="text-[11px] text-red-600">{h.errorMessage}</p>}
+                        {h.errorMessage && <p className="text-[11px] text-red-400">{h.errorMessage}</p>}
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-600 max-w-md truncate">{h.renderedContent}</td>
+                      <td className="px-4 py-3 text-xs text-slate-400 max-w-md truncate">{h.renderedContent}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -315,33 +341,33 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
           onSubmit={handleSave}
           footer={
             <>
-              <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">ביטול</button>
-              <button type="submit" disabled={busy} className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50">שמור תבנית</button>
+              <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 text-xs font-medium text-slate-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 rounded-lg cursor-pointer">ביטול</button>
+              <button type="submit" disabled={busy} className="px-4 py-2 text-xs font-semibold text-[#060a12] bg-sky-400 hover:bg-sky-300 rounded-lg cursor-pointer disabled:opacity-50">שמור תבנית</button>
             </>
           }
         >
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">שם התבנית *</label>
-            <input required value={name} onChange={(e) => setName(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+            <label className="block text-xs font-medium text-slate-300 mb-1">שם התבנית *</label>
+            <input required value={name} onChange={(e) => setName(e.target.value)} className="nl-input w-full px-3 py-2 text-sm" />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">קטגוריה</label>
-            <select value={category} onChange={(e) => setCategory(e.target.value as TemplateCategory)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white">
+            <label className="block text-xs font-medium text-slate-300 mb-1">קטגוריה</label>
+            <select value={category} onChange={(e) => setCategory(e.target.value as TemplateCategory)} className="nl-input w-full px-3 py-2 text-sm">
               {(Object.keys(CATEGORY_LABELS) as TemplateCategory[]).map((k) => <option key={k} value={k}>{CATEGORY_LABELS[k]}</option>)}
             </select>
           </div>
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-              <label className="text-xs font-medium text-slate-700">תוכן *</label>
+              <label className="text-xs font-medium text-slate-300">תוכן *</label>
               <div className="flex flex-wrap gap-1">
                 {VARIABLES.map((v) => (
-                  <button key={v} type="button" onClick={() => setContent((prev) => `${prev}{${v}}`)} className="px-1.5 py-0.5 text-[11px] font-mono bg-slate-100 hover:bg-slate-200 rounded cursor-pointer" dir="ltr">
+                  <button key={v} type="button" onClick={() => setContent((prev) => `${prev}{${v}}`)} className="px-1.5 py-0.5 text-[11px] font-mono text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/20 rounded cursor-pointer" dir="ltr">
                     {`{${v}}`}
                   </button>
                 ))}
               </div>
             </div>
-            <textarea required rows={5} value={content} onChange={(e) => setContent(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+            <textarea required rows={5} value={content} onChange={(e) => setContent(e.target.value)} className="nl-input w-full px-3 py-2 text-sm" />
           </div>
         </Modal>
       )}
@@ -353,18 +379,18 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
           onSubmit={handleSendConfirmed}
           footer={
             <>
-              <button type="button" onClick={() => setSendTarget(null)} className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">ביטול</button>
-              <button type="submit" disabled={busy || !conversationId} className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50">אשר ושלח</button>
+              <button type="button" onClick={() => setSendTarget(null)} className="px-4 py-2 text-xs font-medium text-slate-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 rounded-lg cursor-pointer">ביטול</button>
+              <button type="submit" disabled={busy || !conversationId} className="px-4 py-2 text-xs font-semibold text-[#060a12] bg-teal-400 hover:bg-teal-300 rounded-lg cursor-pointer disabled:opacity-50">אשר ושלח</button>
             </>
           }
         >
           {!waConnected && (
-            <div className="px-3 py-2 text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg">
+            <div className="px-3 py-2 text-xs bg-amber-500/15 border border-amber-400/30 text-amber-200 rounded-lg">
               שים לב: חיבור WhatsApp אינו מחובר כרגע. ניסיון שליחה יתועד ככשל.
             </div>
           )}
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">בחר שיחת יעד *</label>
+            <label className="block text-xs font-medium text-slate-300 mb-1">בחר שיחת יעד *</label>
             <select
               required
               value={conversationId}
@@ -374,7 +400,7 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
                 const conv = conversations.find((c) => c.id === id);
                 if (conv) setVars((prev) => ({ ...prev, name: prev.name || conv.contactName }));
               }}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+              className="nl-input w-full px-3 py-2 text-sm"
             >
               <option value="">בחר שיחה...</option>
               {conversations.map((c) => (
@@ -386,19 +412,19 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {sendTarget.variables.map((v) => (
                 <div key={v}>
-                  <label className="block text-[11px] font-mono text-slate-600 mb-0.5" dir="ltr">{`{${v}}`}</label>
+                  <label className="block text-[11px] font-mono text-slate-400 mb-0.5" dir="ltr">{`{${v}}`}</label>
                   <input
                     value={vars[v] ?? ''}
                     onChange={(e) => setVars((prev) => ({ ...prev, [v]: e.target.value }))}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
+                    className="nl-input w-full px-2.5 py-1.5 text-xs"
                   />
                 </div>
               ))}
             </div>
           )}
           <div>
-            <p className="text-xs font-medium text-slate-700 mb-1">תצוגה מקדימה לפני שליחה</p>
-            <div className="text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 whitespace-pre-wrap break-words text-slate-800">{previewText}</div>
+            <p className="text-xs font-medium text-slate-300 mb-1">תצוגה מקדימה לפני שליחה</p>
+            <div className="text-xs bg-white/[0.03] border border-white/[0.08] rounded-lg p-3 whitespace-pre-wrap break-words text-slate-200">{previewText}</div>
           </div>
         </Modal>
       )}
@@ -410,12 +436,12 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
           onClose={() => setConfirmDelete(null)}
           footer={
             <>
-              <button type="button" onClick={() => setConfirmDelete(null)} className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">ביטול</button>
-              <button type="button" disabled={busy} onClick={handleDelete} className="px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-50">מחק</button>
+              <button type="button" onClick={() => setConfirmDelete(null)} className="px-4 py-2 text-xs font-medium text-slate-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 rounded-lg cursor-pointer">ביטול</button>
+              <button type="button" disabled={busy} onClick={handleDelete} className="px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-500 rounded-lg cursor-pointer disabled:opacity-50">מחק</button>
             </>
           }
         >
-          <p className="text-sm text-slate-600 break-words">למחוק את התבנית <strong>{confirmDelete.name}</strong>?</p>
+          <p className="text-sm text-slate-300 break-words">למחוק את התבנית <strong className="text-white">{confirmDelete.name}</strong>?</p>
         </Modal>
       )}
     </div>
