@@ -3,20 +3,27 @@ import {
   AlertCircle,
   ArrowRight,
   Bot,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
+  Copy,
   FileText,
   Hand,
+  History,
   Loader2,
   MessageSquare,
   PhoneOff,
   Search,
   Send,
+  Sparkles,
   User,
 } from 'lucide-react';
 import type {
   ChatMessage,
+  ConversationReplayReport,
   ConversationSummary,
+  HumanCopilotReport,
+  SmartTaskProposal,
   StructuredConversationInsight,
   WhatsAppConnectionStatus,
 } from '../../shared/types.ts';
@@ -71,6 +78,18 @@ export function ConversationsView({
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [summaryData, setSummaryData] = useState<StructuredConversationInsight | null>(null);
 
+  // Human Copilot & Read-Only Replay state
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotTab, setCopilotTab] = useState<'copilot' | 'replay'>('copilot');
+  const [copilotLoading, setCopilotLoading] = useState(false);
+  const [copilotError, setCopilotError] = useState<string | null>(null);
+  const [copilotData, setCopilotData] = useState<HumanCopilotReport | null>(null);
+  const [replayLoading, setReplayLoading] = useState(false);
+  const [replayData, setReplayData] = useState<ConversationReplayReport | null>(null);
+  const [approvingTaskId, setApprovingTaskId] = useState<string | null>(null);
+  const [approvedTaskIds, setApprovedTaskIds] = useState<Record<string, boolean>>({});
+  const [copiedDraft, setCopiedDraft] = useState(false);
+
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const selectedIdRef = useRef<string | null>(selectedId);
   selectedIdRef.current = selectedId;
@@ -111,7 +130,105 @@ export function ConversationsView({
     setSummaryLoading(false);
     setSummaryGenerating(false);
     setSummaryOpen(false);
+    setCopilotOpen(false);
+    setCopilotData(null);
+    setCopilotError(null);
+    setCopilotLoading(false);
+    setReplayData(null);
+    setReplayLoading(false);
+    setApprovingTaskId(null);
+    setApprovedTaskIds({});
+    setCopiedDraft(false);
   }, [selectedId]);
+
+  async function handleToggleCopilotPanel() {
+    const reqConvId = selectedId;
+    const nextOpen = !copilotOpen;
+    setCopilotOpen(nextOpen);
+    if (!nextOpen || !reqConvId) return;
+    if (copilotTab === 'copilot' && !copilotData && !copilotLoading) {
+      setCopilotLoading(true);
+      setCopilotError(null);
+      try {
+        const res = await api.getConversationCopilot(reqConvId);
+        if (selectedIdRef.current !== reqConvId) return;
+        setCopilotData(res);
+      } catch (err) {
+        if (selectedIdRef.current !== reqConvId) return;
+        setCopilotError(err instanceof Error ? err.message : 'שגיאה בטעינת Copilot.');
+      } finally {
+        if (selectedIdRef.current === reqConvId) setCopilotLoading(false);
+      }
+    } else if (copilotTab === 'replay' && !replayData && !replayLoading) {
+      setReplayLoading(true);
+      setCopilotError(null);
+      try {
+        const res = await api.getConversationReplay(reqConvId);
+        if (selectedIdRef.current !== reqConvId) return;
+        setReplayData(res);
+      } catch (err) {
+        if (selectedIdRef.current !== reqConvId) return;
+        setCopilotError(err instanceof Error ? err.message : 'שגיאה בטעינת שחזור השיחה.');
+      } finally {
+        if (selectedIdRef.current === reqConvId) setReplayLoading(false);
+      }
+    }
+  }
+
+  async function handleSwitchCopilotTab(tab: 'copilot' | 'replay') {
+    const reqConvId = selectedId;
+    setCopilotTab(tab);
+    setCopilotError(null);
+    if (!reqConvId) return;
+    if (tab === 'copilot' && !copilotData && !copilotLoading) {
+      setCopilotLoading(true);
+      try {
+        const res = await api.getConversationCopilot(reqConvId);
+        if (selectedIdRef.current !== reqConvId) return;
+        setCopilotData(res);
+      } catch (err) {
+        if (selectedIdRef.current !== reqConvId) return;
+        setCopilotError(err instanceof Error ? err.message : 'שגיאה בטעינת Copilot.');
+      } finally {
+        if (selectedIdRef.current === reqConvId) setCopilotLoading(false);
+      }
+    } else if (tab === 'replay' && !replayData && !replayLoading) {
+      setReplayLoading(true);
+      try {
+        const res = await api.getConversationReplay(reqConvId);
+        if (selectedIdRef.current !== reqConvId) return;
+        setReplayData(res);
+      } catch (err) {
+        if (selectedIdRef.current !== reqConvId) return;
+        setCopilotError(err instanceof Error ? err.message : 'שגיאה בטעינת שחזור השיחה.');
+      } finally {
+        if (selectedIdRef.current === reqConvId) setReplayLoading(false);
+      }
+    }
+  }
+
+  async function handleApproveTaskProposal(proposal: SmartTaskProposal) {
+    const reqConvId = selectedId;
+    if (!reqConvId || approvingTaskId) return;
+    setApprovingTaskId(proposal.id);
+    setCopilotError(null);
+    try {
+      await api.approveConversationTask(reqConvId, {
+        title: proposal.title,
+        description: proposal.description,
+        priority: proposal.priority,
+        dueDate: proposal.dueDateSuggested || null,
+        assignee: proposal.assigneeSuggested || '',
+      });
+      if (selectedIdRef.current !== reqConvId) return;
+      setApprovedTaskIds((prev) => ({ ...prev, [proposal.id]: true }));
+    } catch (err) {
+      if (selectedIdRef.current !== reqConvId) return;
+      setCopilotError(err instanceof Error ? err.message : 'שגיאה באישור ויצירת המשימה.');
+    } finally {
+      if (selectedIdRef.current === reqConvId) setApprovingTaskId(null);
+    }
+  }
 
   async function handleToggleSummaryPanel() {
     const reqConvId = selectedId;
@@ -416,6 +533,20 @@ export function ConversationsView({
                   {summaryOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => void handleToggleCopilotPanel()}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap ${
+                    copilotOpen
+                      ? 'bg-sky-500/20 text-sky-200 border-sky-400/35'
+                      : 'bg-slate-800/80 text-slate-200 border-white/[0.08] hover:bg-slate-700'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Copilot / שחזור</span>
+                  {copilotOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+
                 {selectedConversation.isBlocked ? (
                   onOpenBlockedList && (
                     <button
@@ -526,6 +657,182 @@ export function ConversationsView({
                       </span>
                     </div>
                   </div>
+                )}
+              </div>
+            )}
+
+            {/* Collapsible Human Copilot & Read-Only Replay Panel */}
+            {copilotOpen && (
+              <div className="bg-[#0a1324] border-b border-sky-500/25 px-4 sm:px-5 py-4 space-y-3 text-xs nl-fade-in">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleSwitchCopilotTab('copilot')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-colors ${
+                        copilotTab === 'copilot'
+                          ? 'bg-sky-500/20 text-sky-200 border border-sky-400/30'
+                          : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      Copilot לנציג
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSwitchCopilotTab('replay')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-colors ${
+                        copilotTab === 'replay'
+                          ? 'bg-teal-500/20 text-teal-200 border border-teal-400/30'
+                          : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <History className="w-3 h-3" />
+                      שחזור לקריאה בלבד
+                    </button>
+                  </div>
+                  <span className="text-[10px] text-slate-400">
+                    {copilotTab === 'copilot' ? 'טיוטה בלבד — לעולם לא שולח אוטומטית' : 'מצב קריאה בלבד — ללא שליחה חוזרת'}
+                  </span>
+                </div>
+
+                {copilotError && <p className="text-rose-300">{copilotError}</p>}
+
+                {copilotTab === 'copilot' && (
+                  copilotLoading ? (
+                    <div className="h-20 rounded-lg nl-skeleton" />
+                  ) : copilotData ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="bg-slate-900/70 border border-white/[0.06] rounded-lg p-2.5">
+                          <span className="text-slate-500 block mb-0.5">שלב במסע לקוח / כוונה</span>
+                          <p className="text-slate-100 font-semibold">
+                            {copilotData.journey.currentStageLabel} · {copilotData.decisionTrace.primaryIntent}
+                          </p>
+                        </div>
+                        <div className="bg-slate-900/70 border border-white/[0.06] rounded-lg p-2.5">
+                          <span className="text-slate-500 block mb-0.5">פעולה הבאה מומלצת</span>
+                          <p className="text-sky-200 font-semibold">{copilotData.nextAction}</p>
+                        </div>
+                      </div>
+
+                      {copilotData.contradictionAlerts.length > 0 && (
+                        <div className="bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5 text-amber-200">
+                          <strong>סתירות / דגשים לבדיקה:</strong> {copilotData.contradictionAlerts.join(' · ')}
+                        </div>
+                      )}
+
+                      {copilotData.suggestedReply && (
+                        <div className="bg-slate-950/70 border border-sky-500/20 rounded-lg p-3 space-y-2">
+                          <span className="text-[11px] text-slate-400 block">טיוטת תגובה מוצעת לנציג:</span>
+                          <p className="text-slate-100 whitespace-pre-wrap leading-relaxed">{copilotData.suggestedReply}</p>
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (copilotData.suggestedReply) {
+                                  void navigator.clipboard?.writeText(copilotData.suggestedReply);
+                                  setCopiedDraft(true);
+                                  setTimeout(() => setCopiedDraft(false), 1800);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 rounded-lg"
+                            >
+                              <Copy className="w-3 h-3" />
+                              {copiedDraft ? 'הועתק' : 'העתק'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (copilotData.suggestedReply) {
+                                  setDraftText(copilotData.suggestedReply);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-sky-400 text-slate-950 hover:bg-sky-300 rounded-lg"
+                            >
+                              הכנס לתיבת המענה
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {copilotData.taskProposals.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] text-slate-400 block">הצעות משימה (דורשות אישור מנהל):</span>
+                          {copilotData.taskProposals.map((tp) => {
+                            const done = tp.alreadyExists || Boolean(approvedTaskIds[tp.id]);
+                            return (
+                              <div key={tp.id} className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-white/[0.06] rounded-lg px-3 py-2">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-100">{tp.title}</p>
+                                  <p className="text-[10px] text-slate-400">{tp.reason}</p>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={done || approvingTaskId === tp.id}
+                                  onClick={() => void handleApproveTaskProposal(tp)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg shrink-0 ${
+                                    done
+                                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 cursor-default'
+                                      : 'bg-teal-400 text-slate-950 hover:bg-teal-300'
+                                  }`}
+                                >
+                                  <CheckSquare className="w-3 h-3" />
+                                  {done ? 'קיים / אושר' : approvingTaskId === tp.id ? 'יוצר...' : 'אשר וצור משימה'}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ) : null
+                )}
+
+                {copilotTab === 'replay' && (
+                  replayLoading ? (
+                    <div className="h-20 rounded-lg nl-skeleton" />
+                  ) : replayData ? (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+                        <span>סה&quot;כ הודעות: <strong>{replayData.totalMessages}</strong></span>
+                        <span className={replayData.duplicatesCount > 0 ? 'text-amber-300' : 'text-emerald-300'}>
+                          כפילויות: <strong>{replayData.duplicatesCount}</strong>
+                        </span>
+                        <span className={replayData.failuresCount > 0 ? 'text-rose-300' : 'text-emerald-300'}>
+                          כשלים: <strong>{replayData.failuresCount}</strong>
+                        </span>
+                        <span>פער מרבי: <strong>{replayData.maxGapSeconds} שנ&apos;</strong></span>
+                      </div>
+                      <div className="max-h-48 overflow-y-auto space-y-1.5 pl-1">
+                        {replayData.entries.map((entry) => (
+                          <div key={entry.id} className={`rounded-lg px-3 py-2 border text-[11px] ${
+                            entry.isFailure
+                              ? 'bg-rose-500/10 border-rose-500/25'
+                              : entry.isDuplicate
+                                ? 'bg-amber-500/10 border-amber-500/25'
+                                : 'bg-slate-900/60 border-white/[0.06]'
+                          }`}>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400 mb-0.5">
+                              <span>
+                                #{entry.order} · {entry.senderType} ({entry.direction})
+                                {entry.isDuplicate && <strong className="text-amber-300 mr-1.5">כפילות</strong>}
+                                {entry.isFailure && <strong className="text-rose-300 mr-1.5">כשל</strong>}
+                              </span>
+                              <span className="font-mono text-[10px]">
+                                {formatDateTime(entry.createdAt)}
+                                {entry.gapSecondsFromPrevious !== null ? ` (+${entry.gapSecondsFromPrevious}s)` : ''}
+                              </span>
+                            </div>
+                            <p className="text-slate-200 truncate">{entry.content}</p>
+                            {entry.processingError && (
+                              <p className="text-rose-300 text-[10px] mt-0.5">{entry.processingError}</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null
                 )}
               </div>
             )}

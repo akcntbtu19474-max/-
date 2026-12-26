@@ -1607,4 +1607,488 @@ export interface OnboardingJourneyStep {
   draftMessage: string;
 }
 
+// --- Autonomous Intelligence, Agent Core & Control Center Expansion Types ---
+
+export type AgentToolPermission =
+  | 'read_only'
+  | 'data_mutation'
+  | 'requires_approval'
+  | 'forbidden';
+
+export type SpecialistAgentId =
+  | 'conversation'
+  | 'sales'
+  | 'customer_support'
+  | 'knowledge'
+  | 'quality'
+  | 'task'
+  | 'analytics'
+  | 'system_health'
+  | 'manager_copilot'
+  | 'recovery';
+
+export interface SpecialistAgentDefinition {
+  id: SpecialistAgentId;
+  name: string;
+  hebrewTitle: string;
+  responsibility: string;
+  inputDescription: string;
+  outputDescription: string;
+  permissionLevel: AgentToolPermission;
+  allowedTools: string[];
+  maxSteps: number;
+  timeoutMs: number;
+  fallbackBehavior: string;
+  limits: string[];
+}
+
+export interface AgentPlanStep {
+  stepNumber: number;
+  toolName: string;
+  permission: AgentToolPermission;
+  purpose: string;
+  status: 'planned' | 'executed' | 'skipped' | 'blocked' | 'failed';
+  detail: string;
+  durationMs: number;
+}
+
+export interface AgentDecisionTrace {
+  goal: string;
+  selectedAgent: SpecialistAgentId;
+  selectedEngine: 'fast_reply' | 'gemini_required' | 'handoff' | 'safety_block' | 'clarify';
+  primaryIntent: string;
+  rankedIntents: string[];
+  customerSegment: CustomerSegment;
+  dynamicType: CustomerDynamicType;
+  confidence: 'high' | 'medium' | 'low';
+  confidenceScore: number;
+  requiresClarification: boolean;
+  requiresHuman: boolean;
+  isSensitiveAction: boolean;
+  dataSource: string;
+  missingInfo: string[];
+  rationale: string;
+  steps: AgentPlanStep[];
+  loopPrevented: boolean;
+  stepLimitReached: boolean;
+  totalDurationMs: number;
+}
+
+export interface IntentGraphNode {
+  id: string;
+  turnIndex: number;
+  intent: string;
+  label: string;
+  type: 'primary' | 'secondary' | 'objection' | 'handoff' | 'correction' | 'resolution';
+  topicSwitched: boolean;
+  missingInfo: string[];
+  status: 'completed' | 'active' | 'pending' | 'abandoned';
+}
+
+export interface IntentGraphEdge {
+  from: string;
+  to: string;
+  relation: 'follow_up' | 'topic_switch' | 'objection' | 'returned_to' | 'escalation';
+}
+
+export interface IntentGraph {
+  processStatus: 'active' | 'completed' | 'stalled' | 'abandoned' | 'escalated';
+  primaryGoal: string | null;
+  knownFacts: string[];
+  missingInfo: string[];
+  openQuestions: string[];
+  nodes: IntentGraphNode[];
+  edges: IntentGraphEdge[];
+}
+
+export type CustomerJourneyStageKey =
+  | 'first_contact'
+  | 'need_discovery'
+  | 'info_provided'
+  | 'clarifying_questions'
+  | 'hesitation'
+  | 'decision'
+  | 'registration'
+  | 'payment_verification'
+  | 'onboarding_active'
+  | 'ongoing_service'
+  | 'retention'
+  | 'returning_after_gap';
+
+export interface CustomerJourneyStageItem {
+  key: CustomerJourneyStageKey;
+  order: number;
+  label: string;
+  status: 'completed' | 'current' | 'upcoming' | 'blocked';
+  evidence: string | null;
+}
+
+export interface CustomerJourneyState {
+  currentStage: CustomerJourneyStageKey;
+  currentStageLabel: string;
+  stages: CustomerJourneyStageItem[];
+  completedActions: string[];
+  openQuestions: string[];
+  stuckReason: string | null;
+  nextPossibleStep: string;
+  requiresVerifiedData: boolean;
+}
+
+export type SimulatorPresetId =
+  | 'new_customer'
+  | 'price_seeker'
+  | 'trial_interested'
+  | 'hesitating'
+  | 'existing_member'
+  | 'angry_customer'
+  | 'confused_customer'
+  | 'complaint'
+  | 'returning_after_gap'
+  | 'multi_question'
+  | 'short_replies'
+  | 'self_correction'
+  | 'handoff_request'
+  | 'sensitive_action'
+  | 'prompt_injection';
+
+export type SimulatorEngineVariant = 'standard' | 'concise' | 'warm';
+
+export interface SimulationTurnResult {
+  turnIndex: number;
+  customerMessage: string;
+  detectedIntent: string;
+  rankedIntents: string[];
+  customerSegment: CustomerSegment;
+  dynamicType: CustomerDynamicType;
+  selectedContext: string[];
+  retrievedKnowledge: string;
+  selectedEngine: AgentDecisionTrace['selectedEngine'];
+  selectedAgent: SpecialistAgentId;
+  reply: string;
+  replyBlocked: boolean;
+  qualityCheck: {
+    ok: boolean;
+    warnings: string[];
+    blockedReasons: string[];
+  };
+  qualityScore: number;
+  decisionRationale: string;
+  agentTrace: AgentDecisionTrace;
+  missingInfo: string[];
+}
+
+export interface SimulationRunResult {
+  presetId: SimulatorPresetId;
+  engineVariant: SimulatorEngineVariant;
+  turns: SimulationTurnResult[];
+  intentGraph: IntentGraph;
+  journey: CustomerJourneyState;
+  averageQualityScore: number;
+  blockedTurnsCount: number;
+  handoffTurnsCount: number;
+  isolated: true;
+  simulatedAt: string;
+}
+
+export interface SimulationComparisonResult {
+  presetId: SimulatorPresetId;
+  messages: string[];
+  variantA: SimulationRunResult;
+  variantB: SimulationRunResult;
+  scoreDelta: number;
+  differences: Array<{
+    turnIndex: number;
+    customerMessage: string;
+    replyA: string;
+    replyB: string;
+    scoreA: number;
+    scoreB: number;
+    note: string;
+  }>;
+}
+
+export interface SavedSimulationRecord {
+  id: number;
+  title: string;
+  scenarioGroup: string;
+  presetId: SimulatorPresetId;
+  engineVariant: SimulatorEngineVariant;
+  messages: string[];
+  averageScore: number;
+  turnsCount: number;
+  result: SimulationRunResult;
+  createdAt: string;
+}
+
+export type AiErrorCategory =
+  | 'wrong_info'
+  | 'irrelevant'
+  | 'too_long'
+  | 'too_short'
+  | 'context_loss'
+  | 'wrong_segment'
+  | 'repetition'
+  | 'bad_sales_push'
+  | 'unverified_promise'
+  | 'unnecessary_handoff'
+  | 'missed_handoff';
+
+export type AiFeedbackVerdict = 'approved' | 'rejected' | 'needs_fix';
+
+export type ReviewDecisionStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AiFeedbackRecord {
+  id: number;
+  conversationId: string | null;
+  customerMessage: string;
+  botReply: string;
+  correctedReply: string | null;
+  verdict: AiFeedbackVerdict;
+  errorCategory: AiErrorCategory | null;
+  explanation: string;
+  reviewStatus: ReviewDecisionStatus;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+export type KnowledgeProposalStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'approved'
+  | 'rejected'
+  | 'archived';
+
+export interface KnowledgeProposalRecord {
+  id: number;
+  topicKey: string;
+  category: string;
+  questionPattern: string;
+  proposedAnswer: string;
+  source: string;
+  status: KnowledgeProposalStatus;
+  version: number;
+  previousApprovedAnswer: string | null;
+  createdBy: string;
+  approvedBy: string | null;
+  changeNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeProposalHistoryRecord {
+  id: number;
+  proposalId: number;
+  version: number;
+  status: KnowledgeProposalStatus;
+  proposedAnswer: string;
+  actor: string;
+  changeNote: string;
+  createdAt: string;
+}
+
+export interface KnowledgeGapItem {
+  id: string;
+  questionSample: string;
+  frequency: number;
+  topic: string;
+  previousFallbackReply: string | null;
+  suggestedAction: string;
+  hasExistingProposal: boolean;
+}
+
+export interface FeatureFlagRecord {
+  flagKey: string;
+  title: string;
+  description: string;
+  enabled: boolean;
+  environmentScope: 'test_only' | 'live_safe' | 'experimental';
+  defaultEnabled: boolean;
+  updatedBy: string;
+  changeNote: string;
+  updatedAt: string;
+}
+
+export interface SystemHealthScoreComponent {
+  key: string;
+  label: string;
+  score: number;
+  maxScore: number;
+  status: 'healthy' | 'degraded' | 'critical' | 'unknown';
+  critical: boolean;
+  detail: string;
+}
+
+export interface SystemHealthScoreReport {
+  overallScore: number;
+  cappedByCritical: boolean;
+  criticalReasons: string[];
+  components: SystemHealthScoreComponent[];
+  explanation: string;
+  computedAt: string;
+}
+
+export interface ProactiveIssueItem {
+  id: string;
+  component: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  signal: string;
+  startedAt: string;
+  possibleImpact: string;
+  suggestedCheck: string;
+  safeFixSuggestion: string;
+  requiresApproval: boolean;
+}
+
+export interface FailureAnalysisItem {
+  id: string;
+  whatHappened: string;
+  where: string;
+  when: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  knownFacts: string[];
+  hypotheses: string[];
+  recoveryOption: string;
+  suggestedTest: string;
+}
+
+export interface DataQualityIssueItem {
+  id: string;
+  category:
+    | 'missing_name'
+    | 'invalid_phone'
+    | 'duplicate_record'
+    | 'status_conflict'
+    | 'overdue_unassigned_task'
+    | 'unlinked_conversation';
+  severity: 'low' | 'medium' | 'high';
+  entityType: 'customer' | 'lead' | 'task' | 'conversation';
+  entityId: string;
+  title: string;
+  detail: string;
+  autoFixAllowed: false;
+}
+
+export interface PrivacyCenterReport {
+  storedCategories: Array<{
+    category: string;
+    tableName: string;
+    rowCount: number;
+    purpose: string;
+    retentionPolicy: string;
+    containsPersonalData: boolean;
+  }>;
+  optOutCount: number;
+  pendingPrivacyTicketsCount: number;
+  sensitiveDataSafeguards: string[];
+}
+
+export interface ReleaseReadinessCheck {
+  key: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  critical: boolean;
+  detail: string;
+}
+
+export interface ReleaseReadinessReport {
+  readyForRelease: boolean;
+  blockers: string[];
+  checks: ReleaseReadinessCheck[];
+  checkedAt: string;
+}
+
+export interface SmartTaskProposal {
+  id: string;
+  title: string;
+  description: string;
+  priority: TaskPriority;
+  dueDateSuggested: string;
+  assigneeSuggested: string;
+  reason: string;
+  alreadyExists: boolean;
+}
+
+export interface HumanCopilotReport {
+  conversationId: string;
+  customerSummary: string;
+  whatCustomerWants: string;
+  suggestedReply: string | null;
+  suggestedReplyQuality: {
+    ok: boolean;
+    warnings: string[];
+    blockedReasons: string[];
+  };
+  missingInfo: string[];
+  openQuestions: string[];
+  contradictionAlerts: string[];
+  nextAction: string;
+  decisionTrace: AgentDecisionTrace;
+  intentGraph: IntentGraph;
+  journey: CustomerJourneyState;
+  taskProposals: SmartTaskProposal[];
+  neverAutoSends: true;
+}
+
+export interface ConversationReplayEntry {
+  id: string;
+  order: number;
+  direction: MessageDirection;
+  senderType: MessageSenderType;
+  content: string;
+  processingStatus: MessageProcessingStatus | null;
+  processingError: string | null;
+  createdAt: string;
+  isDuplicate: boolean;
+  isFailure: boolean;
+  gapSecondsFromPrevious: number | null;
+}
+
+export interface ConversationReplayReport {
+  conversationId: string;
+  totalMessages: number;
+  duplicatesCount: number;
+  failuresCount: number;
+  maxGapSeconds: number;
+  entries: ConversationReplayEntry[];
+  readOnly: true;
+}
+
+export interface SmartSearchMatch {
+  entityType: 'conversation' | 'lead' | 'task' | 'customer' | 'ticket';
+  id: string;
+  title: string;
+  subtitle: string;
+  source: string;
+  badge: string;
+}
+
+export interface SmartSearchReport {
+  query: string;
+  interpretedIntent: string;
+  appliedFilterLabel: string;
+  totalMatches: number;
+  matches: SmartSearchMatch[];
+  note: string;
+}
+
+export interface AiLabOverviewReport {
+  generatedAt: string;
+  healthScore: SystemHealthScoreReport;
+  proactiveIssues: ProactiveIssueItem[];
+  failureAnalysis: FailureAnalysisItem[];
+  dataQualityIssues: DataQualityIssueItem[];
+  knowledgeGaps: KnowledgeGapItem[];
+  privacyCenter: PrivacyCenterReport;
+  releaseReadiness: ReleaseReadinessReport;
+  counts: {
+    savedSimulations: number;
+    pendingFeedback: number;
+    pendingKnowledgeProposals: number;
+    approvedKnowledgeProposals: number;
+    enabledFeatureFlags: number;
+  };
+}
+
+
 

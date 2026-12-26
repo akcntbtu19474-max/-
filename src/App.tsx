@@ -44,6 +44,7 @@ import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { MonitoringView } from './components/MonitoringView.tsx';
 import { AlertsCenterView } from './components/AlertsCenterView.tsx';
 import { AiInsightsView } from './components/AiInsightsView.tsx';
+import { AiLabView } from './components/AiLabView.tsx';
 import { AutomationsView } from './components/AutomationsView.tsx';
 import { CustomerLifecycleView } from './components/CustomerLifecycleView.tsx';
 import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
@@ -65,6 +66,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   templates: 'תבניות הודעות',
   automations: 'אוטומציות חכמות',
   knowledge: 'ידע של הסטודיו',
+  ai_lab: 'מעבדת AI ובקרה',
   analytics: 'אנליטיקה ודוחות',
   monitoring: 'ניטור וגיבויים',
   settings: 'הגדרות מערכת',
@@ -1207,6 +1209,20 @@ export default function App() {
                 />
               )}
             </div>
+          )}
+
+          {activeSection === 'ai_lab' && (
+            <AiLabView
+              onOpenConversation={(convId) => {
+                setSelectedConversationId(convId);
+                setWaSubTab('inbox');
+                setActiveSection('conversations');
+              }}
+              onNavigate={(section) => {
+                if (section === 'monitoring') setMonitoringSubTab('overview');
+                setActiveSection(section);
+              }}
+            />
           )}
 
           {activeSection === 'settings' && (

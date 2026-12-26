@@ -14,6 +14,7 @@ import {
   LogOut,
   MessageSquare,
   SlidersHorizontal,
+  Sparkles,
   UserPlus,
   Users,
   Workflow,
@@ -36,6 +37,7 @@ export type NavSection =
   | 'templates'
   | 'knowledge'
   | 'insights'
+  | 'ai_lab'
   | 'automations'
   | 'analytics'
   | 'monitoring'
@@ -94,6 +96,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'automations', label: 'אוטומציות', icon: Workflow },
       { id: 'knowledge', label: 'ידע של הסטודיו', icon: BookOpen },
+      { id: 'ai_lab', label: 'מעבדת AI ובקרה', icon: Sparkles },
       { id: 'analytics', label: 'אנליטיקה ודוחות', icon: BarChart3 },
       { id: 'monitoring', label: 'ניטור וגיבויים', icon: Activity },
       { id: 'settings', label: 'הגדרות מערכת', icon: SlidersHorizontal },

@@ -61,6 +61,25 @@ import type {
   ManagerAlertType,
   StructuredConversationInsight,
   WhatsAppState,
+  AiErrorCategory,
+  AiFeedbackRecord,
+  AiFeedbackVerdict,
+  AiLabOverviewReport,
+  ConversationReplayReport,
+  FeatureFlagRecord,
+  HumanCopilotReport,
+  KnowledgeProposalHistoryRecord,
+  KnowledgeProposalRecord,
+  KnowledgeProposalStatus,
+  ReleaseReadinessReport,
+  ReviewDecisionStatus,
+  SavedSimulationRecord,
+  SimulationComparisonResult,
+  SimulationRunResult,
+  SimulatorEngineVariant,
+  SimulatorPresetId,
+  SmartSearchReport,
+  SpecialistAgentDefinition,
 } from '../../shared/types.ts';
 
 // Token lives strictly in memory (never localStorage/URLs)
@@ -1067,6 +1086,204 @@ export const api = {
 
   checkLifecycleSendTime(): Promise<{ allowed: boolean; reason: string | null }> {
     return requestJson('/api/lifecycle/send-time-check');
+  },
+
+  // --- AI Lab, Autonomous Intelligence & Control Center ---
+  getAiLabOverview(): Promise<AiLabOverviewReport> {
+    return requestJson('/api/lab/overview');
+  },
+
+  getReleaseReadiness(): Promise<ReleaseReadinessReport> {
+    return requestJson('/api/lab/release-readiness');
+  },
+
+  getAiLabAgents(): Promise<{
+    agents: SpecialistAgentDefinition[];
+    presets: Array<{
+      id: SimulatorPresetId;
+      label: string;
+      customerSegment: 'unknown' | 'new' | 'existing';
+      messages: string[];
+      description: string;
+    }>;
+  }> {
+    return requestJson('/api/lab/agents');
+  },
+
+  runSimulation(payload: {
+    presetId: SimulatorPresetId;
+    customerSegment?: 'unknown' | 'new' | 'existing';
+    engineVariant?: SimulatorEngineVariant;
+    messages: string[];
+  }): Promise<SimulationRunResult> {
+    return requestJson('/api/lab/simulate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  compareSimulations(payload: {
+    presetId: SimulatorPresetId;
+    customerSegment?: 'unknown' | 'new' | 'existing';
+    messages: string[];
+    variantA?: SimulatorEngineVariant;
+    variantB?: SimulatorEngineVariant;
+  }): Promise<SimulationComparisonResult> {
+    return requestJson('/api/lab/simulate/compare', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listSavedSimulations(): Promise<{ simulations: SavedSimulationRecord[] }> {
+    return requestJson('/api/lab/simulations');
+  },
+
+  saveSimulation(payload: {
+    title: string;
+    scenarioGroup?: string;
+    presetId: SimulatorPresetId;
+    engineVariant?: SimulatorEngineVariant;
+    messages: string[];
+  }): Promise<{ simulation: SavedSimulationRecord }> {
+    return requestJson('/api/lab/simulations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  duplicateSimulation(id: number): Promise<{ simulation: SavedSimulationRecord }> {
+    return requestJson(`/api/lab/simulations/${id}/duplicate`, { method: 'POST' });
+  },
+
+  deleteSimulation(id: number): Promise<{ ok: true }> {
+    return requestJson(`/api/lab/simulations/${id}`, { method: 'DELETE' });
+  },
+
+  listAiFeedback(status: ReviewDecisionStatus | 'all' = 'all'): Promise<{ feedback: AiFeedbackRecord[] }> {
+    return requestJson(`/api/lab/feedback?status=${encodeURIComponent(status)}`);
+  },
+
+  createAiFeedback(payload: {
+    conversationId?: string | null;
+    customerMessage: string;
+    botReply: string;
+    correctedReply?: string | null;
+    verdict: AiFeedbackVerdict;
+    errorCategory?: AiErrorCategory | null;
+    explanation?: string;
+  }): Promise<{ feedback: AiFeedbackRecord }> {
+    return requestJson('/api/lab/feedback', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  reviewAiFeedback(
+    id: number,
+    decision: ReviewDecisionStatus,
+    reviewedBy?: string
+  ): Promise<{ feedback: AiFeedbackRecord }> {
+    return requestJson(`/api/lab/feedback/${id}/review`, {
+      method: 'PATCH',
+      body: JSON.stringify({ decision, reviewedBy }),
+    });
+  },
+
+  listKnowledgeProposals(
+    status: KnowledgeProposalStatus | 'all' = 'all'
+  ): Promise<{ proposals: KnowledgeProposalRecord[] }> {
+    return requestJson(`/api/lab/knowledge-proposals?status=${encodeURIComponent(status)}`);
+  },
+
+  createKnowledgeProposal(payload: {
+    topicKey: string;
+    category?: string;
+    questionPattern: string;
+    proposedAnswer: string;
+    source?: string;
+    status?: 'draft' | 'pending_approval';
+    createdBy?: string;
+    changeNote?: string;
+  }): Promise<{ proposal: KnowledgeProposalRecord }> {
+    return requestJson('/api/lab/knowledge-proposals', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  decideKnowledgeProposal(
+    id: number,
+    payload: {
+      decision: 'approved' | 'rejected' | 'pending_approval' | 'archived';
+      proposedAnswer?: string;
+      actor?: string;
+      changeNote?: string;
+    }
+  ): Promise<{ proposal: KnowledgeProposalRecord }> {
+    return requestJson(`/api/lab/knowledge-proposals/${id}/decision`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getKnowledgeProposalHistory(
+    id: number
+  ): Promise<{ history: KnowledgeProposalHistoryRecord[] }> {
+    return requestJson(`/api/lab/knowledge-proposals/${id}/history`);
+  },
+
+  rollbackKnowledgeProposal(
+    id: number,
+    targetVersion: number,
+    actor?: string
+  ): Promise<{ proposal: KnowledgeProposalRecord }> {
+    return requestJson(`/api/lab/knowledge-proposals/${id}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ targetVersion, actor }),
+    });
+  },
+
+  listFeatureFlags(): Promise<{ flags: FeatureFlagRecord[] }> {
+    return requestJson('/api/lab/feature-flags');
+  },
+
+  updateFeatureFlag(
+    flagKey: string,
+    payload: { enabled: boolean; updatedBy?: string; changeNote?: string }
+  ): Promise<{ flag: FeatureFlagRecord }> {
+    return requestJson(`/api/lab/feature-flags/${encodeURIComponent(flagKey)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getConversationCopilot(conversationId: string): Promise<HumanCopilotReport> {
+    return requestJson(`/api/lab/conversations/${encodeURIComponent(conversationId)}/copilot`);
+  },
+
+  approveConversationTask(
+    conversationId: string,
+    payload: {
+      title: string;
+      description?: string;
+      priority?: TaskPriority;
+      dueDate?: string | null;
+      assignee?: string;
+    }
+  ): Promise<{ created: boolean; duplicate: boolean; taskId: number | null; title: string }> {
+    return requestJson(`/api/lab/conversations/${encodeURIComponent(conversationId)}/tasks/approve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getConversationReplay(conversationId: string): Promise<ConversationReplayReport> {
+    return requestJson(`/api/lab/conversations/${encodeURIComponent(conversationId)}/replay`);
+  },
+
+  runSmartSearch(query: string): Promise<SmartSearchReport> {
+    return requestJson(`/api/lab/smart-search?q=${encodeURIComponent(query)}`);
   },
 };
 

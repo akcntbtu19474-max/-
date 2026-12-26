@@ -51,6 +51,7 @@ import {
 } from './alertsDb.ts';
 import { flushPendingManagerAlerts } from './alertService.ts';
 import { studioRouter } from './studioRoutes.ts';
+import { intelligenceLabRouter } from './intelligenceLabRoutes.ts';
 import {
   isGeminiConfigured,
   isWhatsAppAutoStartEnabled,
@@ -304,6 +305,7 @@ apiRouter.post('/webhooks/arbox/payments', webhookRateLimit, async (req: Request
 apiRouter.use(requireAdminAuth);
 
 apiRouter.use('/', studioRouter);
+apiRouter.use('/lab', intelligenceLabRouter);
 
 apiRouter.get('/health', (_req: Request, res: Response) => {
   setNoStoreHeaders(res);
