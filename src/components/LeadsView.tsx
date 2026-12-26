@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -105,15 +105,22 @@ export function LeadsView() {
     }
   }, [viewMode]);
 
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const res = await api.listLeads({ search });
+      if (seq !== loadSeqRef.current) return;
       setLeads(res.leads);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'שגיאה בטעינת לידים.' });
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [search]);
 

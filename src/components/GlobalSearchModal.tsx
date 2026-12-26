@@ -75,20 +75,24 @@ export function GlobalSearchModal({
       return;
     }
 
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       setLoading(true);
       setError(null);
       try {
         const res = await api.globalSearch(trimmed);
-        setResult(res);
+        if (!cancelled) setResult(res);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'שגיאה בחיפוש.');
+        if (!cancelled) setError(err instanceof Error ? err.message : 'שגיאה בחיפוש.');
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }, 220);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [query]);
 
   const matchedNavItems = useMemo(() => {

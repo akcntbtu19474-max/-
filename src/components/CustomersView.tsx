@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -110,6 +110,8 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
   const [loadingTimeline, setLoadingTimeline] = useState(false);
   const [detailMessages, setDetailMessages] = useState<ChatMessage[]>([]);
   const [loadingDetailMessages, setLoadingDetailMessages] = useState(false);
+  const detailCustomerIdRef = useRef<number | null>(null);
+  detailCustomerIdRef.current = detailCustomer?.id ?? null;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -128,24 +130,47 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
   }, [load]);
 
   function openDetail(c: CustomerRecord) {
+    const reqId = c.id;
+    detailCustomerIdRef.current = reqId;
     setDetailCustomer(c);
     setDetailTab('timeline');
     setDetailTimeline(null);
     setDetailMessages([]);
     setLoadingTimeline(true);
+    setLoadingDetailMessages(false);
     api
-      .getCustomerTimeline(c.id)
-      .then((res) => setDetailTimeline(res))
-      .catch(() => setDetailTimeline(null))
-      .finally(() => setLoadingTimeline(false));
+      .getCustomerTimeline(reqId)
+      .then((res) => {
+        if (detailCustomerIdRef.current !== reqId) return;
+        setDetailTimeline(res);
+      })
+      .catch(() => {
+        if (detailCustomerIdRef.current !== reqId) return;
+        setDetailTimeline(null);
+      })
+      .finally(() => {
+        if (detailCustomerIdRef.current === reqId) {
+          setLoadingTimeline(false);
+        }
+      });
 
     if (!c.conversationId) return;
     setLoadingDetailMessages(true);
     api
       .getConversationMessages(c.conversationId)
-      .then((res) => setDetailMessages(res.messages))
-      .catch(() => setDetailMessages([]))
-      .finally(() => setLoadingDetailMessages(false));
+      .then((res) => {
+        if (detailCustomerIdRef.current !== reqId) return;
+        setDetailMessages(res.messages);
+      })
+      .catch(() => {
+        if (detailCustomerIdRef.current !== reqId) return;
+        setDetailMessages([]);
+      })
+      .finally(() => {
+        if (detailCustomerIdRef.current === reqId) {
+          setLoadingDetailMessages(false);
+        }
+      });
   }
 
   function openCreate() {

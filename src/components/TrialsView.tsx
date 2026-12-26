@@ -20,6 +20,14 @@ const PAY_LABELS: Record<TrialPaymentStatus, string> = {
   refunded: 'זוכה',
 };
 
+function getTodayLocalDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function TrialsView() {
   const [trials, setTrials] = useState<TrialSessionRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -32,7 +40,7 @@ export function TrialsView() {
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [className, setClassName] = useState('אימון פונקציונלי');
-  const [sessionDate, setSessionDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [sessionDate, setSessionDate] = useState(getTodayLocalDate);
   const [sessionTime, setSessionTime] = useState('19:00');
   const [priceNis, setPriceNis] = useState(50);
   const [status, setStatus] = useState<TrialStatus>('scheduled');
@@ -61,7 +69,7 @@ export function TrialsView() {
     setFullName('');
     setPhone('');
     setClassName('אימון פונקציונלי');
-    setSessionDate(new Date().toISOString().slice(0, 10));
+    setSessionDate(getTodayLocalDate());
     setSessionTime('19:00');
     setPriceNis(50);
     setStatus('scheduled');

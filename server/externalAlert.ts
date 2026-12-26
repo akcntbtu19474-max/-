@@ -18,6 +18,20 @@ export interface ExternalAlertSendResult {
   error?: string;
 }
 
+function isBlockedIpv4Parts(parts: number[]): boolean {
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
 function isBlockedIpAddress(hostname: string): boolean {
   const clean = hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (
@@ -31,22 +45,30 @@ function isBlockedIpAddress(hostname: string): boolean {
 
   const ipVersion = net.isIP(clean);
   if (ipVersion === 4) {
-    const parts = clean.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
-      return true;
-    }
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a >= 224) return true;
-    return false;
+    return isBlockedIpv4Parts(clean.split('.').map(Number));
   }
 
   if (ipVersion === 6) {
     if (clean === '::1' || clean === '::') return true;
     if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) return true;
+    // Unwrap IPv4-mapped IPv6 addresses in dotted-quad (::ffff:127.0.0.1) or hex (::ffff:7f00:1) form
+    const mappedDotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(clean);
+    if (mappedDotted) {
+      return isBlockedIpv4Parts(mappedDotted[1].split('.').map(Number));
+    }
+    const mappedHex = /^(?:0{0,4}:){0,5}ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(clean);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      return isBlockedIpv4Parts([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]);
+    }
+    if (clean.startsWith('::ffff:')) {
+      const rest = clean.slice('::ffff:'.length);
+      if (net.isIP(rest) === 4) {
+        return isBlockedIpv4Parts(rest.split('.').map(Number));
+      }
+      return true;
+    }
     return false;
   }
 

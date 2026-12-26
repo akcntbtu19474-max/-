@@ -963,7 +963,7 @@ export function getMessagesForConversation(
       `SELECT id, wa_message_id, conversation_id, direction, sender_type, content, created_at
        FROM messages
        WHERE conversation_id = ?
-       ORDER BY created_at ASC, rowid ASC
+       ORDER BY created_at DESC, rowid DESC
        LIMIT ?`
     )
     .all(conversationId, limit) as Array<{
@@ -976,7 +976,7 @@ export function getMessagesForConversation(
     created_at: string;
   }>;
 
-  return rows.map((row) => ({
+  return rows.reverse().map((row) => ({
     id: row.id,
     waMessageId: row.wa_message_id,
     conversationId: row.conversation_id,
@@ -1062,6 +1062,9 @@ interface StoredConvContextJson {
   optOutRequested?: boolean;
   optOutAt?: string | null;
   memoryFacts?: ConversationStateRecord['memoryFacts'];
+  customerGoal?: string | null;
+  customerLifecycleStage?: ConversationStateRecord['customerLifecycleStage'];
+  openQuestions?: string[];
 }
 
 export function getConversationState(
@@ -1106,6 +1109,8 @@ export function getConversationState(
       trialLinkSentAt: null,
       lastBotReplies: [],
       answeredTopics: [],
+      customerGoal: null,
+      openQuestions: [],
     };
   }
 
@@ -1174,6 +1179,11 @@ export function getConversationState(
     optOutRequested: Boolean(ctx.optOutRequested),
     optOutAt: typeof ctx.optOutAt === 'string' ? ctx.optOutAt : null,
     memoryFacts: Array.isArray(ctx.memoryFacts) ? ctx.memoryFacts.slice(-20) : [],
+    customerGoal: typeof ctx.customerGoal === 'string' ? ctx.customerGoal : null,
+    customerLifecycleStage: ctx.customerLifecycleStage,
+    openQuestions: Array.isArray(ctx.openQuestions)
+      ? ctx.openQuestions.filter((q): q is string => typeof q === 'string').slice(-10)
+      : [],
   };
 }
 
@@ -1202,6 +1212,9 @@ export function saveConversationState(state: ConversationStateRecord): void {
     optOutRequested: Boolean(state.optOutRequested),
     optOutAt: state.optOutAt ?? null,
     memoryFacts: (state.memoryFacts ?? []).slice(-20),
+    customerGoal: state.customerGoal ?? null,
+    customerLifecycleStage: state.customerLifecycleStage,
+    openQuestions: (state.openQuestions ?? []).slice(-10),
   };
   stmtSaveConvState.run(
     state.conversationId,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BarChart3, Download, Info, RefreshCw } from 'lucide-react';
 import type { AnalyticsSummary, ExportReportType } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
@@ -65,16 +65,23 @@ export function AnalyticsView() {
   const [exportingKey, setExportingKey] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await api.getAnalytics({ fromDate, toDate });
+      if (seq !== loadSeqRef.current) return;
       setData(res);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת דוחות אנליטיקה.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [fromDate, toDate]);
 

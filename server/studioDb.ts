@@ -364,7 +364,11 @@ export function createCustomer(input: {
 
   const status: CustomerStatus = input.status ?? 'active';
   const tags = Array.isArray(input.tags)
-    ? input.tags.map((t) => t.trim()).filter(Boolean).slice(0, 12)
+    ? input.tags
+        .filter((t): t is string => typeof t === 'string')
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .slice(0, 12)
     : [];
 
   const result = db
@@ -410,7 +414,13 @@ export function updateCustomer(
 
   const nextTags =
     input.tags !== undefined
-      ? input.tags.map((t) => t.trim()).filter(Boolean).slice(0, 12)
+      ? Array.isArray(input.tags)
+        ? input.tags
+            .filter((t): t is string => typeof t === 'string')
+            .map((t) => t.trim())
+            .filter(Boolean)
+            .slice(0, 12)
+        : existing.tags
       : existing.tags;
 
   db.prepare(
@@ -735,7 +745,7 @@ export function convertLeadToCustomer(leadId: number): { lead: LeadRecord; custo
 
   const now = new Date().toISOString();
   db.prepare(
-    `UPDATE leads SET status = 'converted', converted_customer_id = ?, updated_at = ? WHERE id = ?`
+    `UPDATE leads SET status = 'converted', pipeline_stage = 'joined', converted_customer_id = ?, updated_at = ? WHERE id = ?`
   ).run(customer.id, now, leadId);
 
   return { lead: getLeadById(leadId)!, customer };
@@ -865,13 +875,18 @@ export function updateTrialSession(
   if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) throw new Error('תאריך אינו תקין.');
   if (!/^\d{2}:\d{2}$/.test(nextTime)) throw new Error('שעה אינה תקינה.');
 
+  const nextFullName = input.fullName !== undefined ? input.fullName.trim().slice(0, 120) : existing.fullName;
+  const nextPhone = input.phone !== undefined ? safeNormalizePhone(input.phone) : existing.phone;
+  if (!nextFullName) throw new Error('שם מלא אינו יכול להיות ריק.');
+  if (!nextPhone) throw new Error('מספר טלפון אינו יכול להיות ריק.');
+
   db.prepare(
     `UPDATE trial_sessions
      SET full_name = ?, phone = ?, class_name = ?, session_date = ?, session_time = ?, price_nis = ?, status = ?, payment_status = ?, notes = ?, updated_at = ?
      WHERE id = ?`
   ).run(
-    input.fullName !== undefined ? input.fullName.trim().slice(0, 120) : existing.fullName,
-    input.phone !== undefined ? safeNormalizePhone(input.phone) : existing.phone,
+    nextFullName,
+    nextPhone,
     input.className !== undefined ? input.className.trim().slice(0, 120) : existing.className,
     nextDate,
     nextTime,

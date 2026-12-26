@@ -46,10 +46,12 @@ export function TasksView() {
   const [priority, setPriority] = useState<TaskPriority>('medium');
   const [status, setStatus] = useState<TaskStatus>('open');
 
-  const [notesTask, setNotesTask] = useState<TaskRecord | null>(null);
+  const [notesTaskId, setNotesTaskId] = useState<number | null>(null);
   const [noteAuthor, setNoteAuthor] = useState('');
   const [noteContent, setNoteContent] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<TaskRecord | null>(null);
+
+  const notesTask = notesTaskId !== null ? tasks.find((t) => t.id === notesTaskId) ?? null : null;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -61,10 +63,6 @@ export function TasksView() {
       });
       setTasks(res.tasks);
       setSummary(res.summary);
-      if (notesTask) {
-        const refreshed = res.tasks.find((t) => t.id === notesTask.id) ?? null;
-        setNotesTask(refreshed);
-      }
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'שגיאה בטעינת משימות.' });
     } finally {
@@ -261,7 +259,7 @@ export function TasksView() {
                         {(Object.keys(STATUS_LABELS) as TaskStatus[]).map((k) => <option key={k} value={k}>{STATUS_LABELS[k]}</option>)}
                       </select>
                       <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => setNotesTask(t)} className="p-1 text-teal-400 hover:bg-teal-500/15 rounded cursor-pointer" title="הערות"><MessageSquarePlus className="w-3.5 h-3.5" /></button>
+                        <button type="button" onClick={() => setNotesTaskId(t.id)} className="p-1 text-teal-400 hover:bg-teal-500/15 rounded cursor-pointer" title="הערות"><MessageSquarePlus className="w-3.5 h-3.5" /></button>
                         <button type="button" onClick={() => openEdit(t)} className="p-1 text-slate-300 hover:bg-white/[0.08] rounded cursor-pointer" title="ערוך"><Pencil className="w-3.5 h-3.5" /></button>
                         <button type="button" onClick={() => setConfirmDelete(t)} className="p-1 text-red-400 hover:bg-red-500/15 rounded cursor-pointer" title="מחק"><Trash2 className="w-3.5 h-3.5" /></button>
                       </div>
@@ -309,7 +307,7 @@ export function TasksView() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5">
-                        <button type="button" onClick={() => setNotesTask(t)} className="p-1.5 text-teal-400 hover:bg-teal-500/15 rounded cursor-pointer" title="הערות ועדכונים"><MessageSquarePlus className="w-4 h-4" /></button>
+                        <button type="button" onClick={() => setNotesTaskId(t.id)} className="p-1.5 text-teal-400 hover:bg-teal-500/15 rounded cursor-pointer" title="הערות ועדכונים"><MessageSquarePlus className="w-4 h-4" /></button>
                         <button type="button" onClick={() => openEdit(t)} className="p-1.5 text-slate-300 hover:bg-white/[0.08] rounded cursor-pointer" title="ערוך"><Pencil className="w-4 h-4" /></button>
                         <button type="button" onClick={() => setConfirmDelete(t)} className="p-1.5 text-red-400 hover:bg-red-500/15 rounded cursor-pointer" title="מחק"><Trash2 className="w-4 h-4" /></button>
                       </div>
@@ -370,7 +368,7 @@ export function TasksView() {
       {notesTask && (
         <Modal
           title={`הערות למשימה: ${notesTask.title}`}
-          onClose={() => setNotesTask(null)}
+          onClose={() => setNotesTaskId(null)}
         >
           <div className="space-y-2">
             {notesTask.notes.length === 0 ? (

@@ -80,6 +80,7 @@ import {
 import { eventBus } from './eventBus.ts';
 import { tryBuildFastReply } from './fastReply.ts';
 import {
+  buildSafeContextualFallback,
   enforceBotOutputPolicy,
   generateTrainerBotReply,
   getGeminiHealthState,
@@ -87,6 +88,7 @@ import {
   setGeminiPersistentFailureListener,
   transcribeVoiceMessage,
 } from './geminiService.ts';
+import { validateReplyQuality } from './customerIntelligence.ts';
 import {
   extractPhoneFromJid,
   formatInternationalPhoneE164,
@@ -564,6 +566,13 @@ function isIncompleteOpeningFragment(text: string): boolean {
     return false;
   }
   if (/^(?:היי+|שלום|אהלן|הלו|בוקר\s+טוב|ערב\s+טוב|מה\s+נשמע|מה\s+המצב)[!.,?\s😊👋]*$/i.test(clean)) {
+    return true;
+  }
+  if (
+    /^(?:רציתי\s+לשאול|יש\s+לי\s+שאלה|אפשר\s+לשאול|עוד\s+שאלה|שנייה|רגע|אגב|תגיד|תגידי|שומע|שומעת)[!.,\s]*$/i.test(
+      clean
+    )
+  ) {
     return true;
   }
   if (
@@ -1624,6 +1633,15 @@ export class WhatsAppManager {
         if (batch.timer) clearTimeout(batch.timer);
         this.pendingBatches.delete(convId);
         this.bumpEpoch(convId);
+        const terminalStatus: 'skipped_manual' | 'skipped_blocked' | 'skipped_inactive' | 'processed' =
+          /אנושי|נציג|השתלטות/.test(reason)
+            ? 'skipped_manual'
+            : /חסום|חסימה/.test(reason)
+              ? 'skipped_blocked'
+              : /כבוי/.test(reason)
+                ? 'skipped_inactive'
+                : 'processed';
+        this.setBatchMessagesStatus(batch.items, terminalStatus, { error: reason });
         const cancelledMetrics: AutoReplyPerformanceMetrics = {
           receivedAtMs: batch.items[0]?.receivedAtMs ?? Date.now(),
           batchWaitMs: 0,
@@ -2463,11 +2481,15 @@ export class WhatsAppManager {
     const preClassified = classifyIncomingMessage(msg);
     if (preClassified.kind === 'ignore') return;
 
-    const inFlightController = this.activeAbortControllers.get(remoteJid);
-    if (inFlightController) {
-      this.bumpEpoch(remoteJid);
-      inFlightController.abort();
-      this.activeAbortControllers.delete(remoteJid);
+    const isPotentialAdminCommand =
+      preClassified.kind === 'text' && preClassified.text.trim().startsWith('!');
+    if (!isPotentialAdminCommand) {
+      const inFlightController = this.activeAbortControllers.get(remoteJid);
+      if (inFlightController) {
+        this.bumpEpoch(remoteJid);
+        inFlightController.abort();
+        this.activeAbortControllers.delete(remoteJid);
+      }
     }
 
     void this.ingestAndBatchMessage(msg, receivedAtMs).catch((err: unknown) => {
@@ -2611,9 +2633,13 @@ export class WhatsAppManager {
     this.logLine('info', 'message_received', `type=${classified.kind} id=${waMessageId.slice(0, 12)}`);
 
     const contactName = msg.pushName?.trim() || phone;
-    const timestampMs = msg.messageTimestamp
+    const rawTimestampMs = msg.messageTimestamp
       ? Number(msg.messageTimestamp) * 1000
-      : receivedAtMs;
+      : NaN;
+    const timestampMs =
+      Number.isFinite(rawTimestampMs) && rawTimestampMs > 0
+        ? rawTimestampMs
+        : receivedAtMs;
     const createdAt = new Date(timestampMs).toISOString();
 
     const preExistingConversationBeforeUpsert = Boolean(getConversationById(remoteJid));
@@ -2900,7 +2926,8 @@ export class WhatsAppManager {
       existingBatch.contactName = conversation.contactName;
       existingBatch.phone = phone;
       if (overrideTransport) existingBatch.transport = overrideTransport;
-      if (windowMs <= 0) {
+      const MAX_BATCH_ITEMS = 8;
+      if (windowMs <= 0 || existingBatch.items.length >= MAX_BATCH_ITEMS) {
         return this.scheduleBatchExecution(remoteJid);
       }
       const completionPromise = new Promise<AutoReplyPerformanceMetrics>((resolve) => {
@@ -3082,7 +3109,13 @@ export class WhatsAppManager {
     let dbWriteMs = 0;
     let whatsappSendMs = 0;
 
-    const makeSkipped = (reason: string): AutoReplyPerformanceMetrics => {
+    const makeSkipped = (
+      reason: string,
+      terminalStatus?: MessageProcessingStatus
+    ): AutoReplyPerformanceMetrics => {
+      if (terminalStatus) {
+        this.setBatchMessagesStatus(batch.items, terminalStatus, { error: reason });
+      }
       const now = Date.now();
       return {
         receivedAtMs: earliestReceivedMs,
@@ -3198,7 +3231,7 @@ export class WhatsAppManager {
         isConversationManualTakeover(batch.conversationId) ||
         !getBotSettings().isActive;
 
-      if (abortCheck) return makeSkipped('cancelled_before_handoff');
+      if (abortCheck) return makeSkipped('cancelled_before_handoff', 'processed');
 
       // 1) Persist handoff state FIRST so auto-replies stop immediately even if follow-up messages arrive mid-send
       const alertRequestKey = lastSavedMsgId
@@ -3352,7 +3385,7 @@ export class WhatsAppManager {
         isConversationManualTakeover(batch.conversationId) ||
         !getBotSettings().isActive
       ) {
-        return makeSkipped('cancelled_before_arbox_reply');
+        return makeSkipped('cancelled_before_arbox_reply', 'processed');
       }
 
       // Sanitize outbound Arbox replies so no internal technical error text can ever leak to customers.
@@ -3452,7 +3485,7 @@ export class WhatsAppManager {
         isConversationManualTakeover(batch.conversationId) ||
         !getBotSettings().isActive
       ) {
-        return makeSkipped('cancelled_before_freeze_reply');
+        return makeSkipped('cancelled_before_freeze_reply', 'processed');
       }
 
       const reply = sanitizeCustomerFacingReply(freezeMatch.reply);
@@ -3536,14 +3569,27 @@ export class WhatsAppManager {
         isConversationManualTakeover(batch.conversationId) ||
         !getBotSettings().isActive
       ) {
-        return makeSkipped('cancelled_before_fast_reply');
+        return makeSkipped('cancelled_before_fast_reply', 'processed');
       }
 
-      const reply = enforceBotOutputPolicy(fastMatch.reply, resolved);
+      let reply = enforceBotOutputPolicy(fastMatch.reply, resolved);
+      const fastQa = validateReplyQuality({
+        reply,
+        previousBotReplies: resolved.nextState.lastBotReplies,
+        optOutRequested: Boolean(resolved.nextState.optOutRequested || resolved.isOptOutRequested),
+      });
+      if (!fastQa.ok) {
+        this.logLine('warn', 'fast_reply_qa_blocked', fastQa.blockedReasons.join('; '));
+        reply = buildSafeContextualFallback(resolved, combinedText, {
+          freezeStatusSummary,
+        }).reply;
+      }
 
       this.setBatchMessagesStatus(batch.items, 'send_pending');
       const sendStartMs = Date.now();
       let sent: { key?: { id?: string | null } } | undefined;
+      const fastAbortController = new AbortController();
+      this.activeAbortControllers.set(batch.conversationId, fastAbortController);
       await this.typingPresence.start(batch.conversationId, transport.sendPresence);
       try {
         const isUrgentReply =
@@ -3556,9 +3602,27 @@ export class WhatsAppManager {
           jid: batch.conversationId,
           replyLength: reply.length,
           urgent: isUrgentReply,
+          signal: fastAbortController.signal,
         });
+        // Re-verify takeover/block/active & abort/epoch after typing sleep so exact terminal status is recorded
+        if (isPhoneBlocked(batch.phone)) {
+          return makeSkipped('blocked_after_fast_typing_delay', 'skipped_blocked');
+        }
+        if (isConversationManualTakeover(batch.conversationId)) {
+          return makeSkipped('manual_takeover_after_fast_typing_delay', 'skipped_manual');
+        }
+        if (!getBotSettings().isActive) {
+          return makeSkipped('bot_disabled_after_fast_typing_delay', 'skipped_inactive');
+        }
+        const epochAfterDelay = this.conversationEpochs.get(batch.conversationId) ?? 0;
+        if (fastAbortController.signal.aborted || epochAfterDelay !== epochAtStart) {
+          return makeSkipped('superseded_after_fast_typing_delay', 'processed');
+        }
         sent = await transport.sendText(batch.conversationId, reply);
       } finally {
+        if (this.activeAbortControllers.get(batch.conversationId) === fastAbortController) {
+          this.activeAbortControllers.delete(batch.conversationId);
+        }
         await this.typingPresence.stop(batch.conversationId, transport.sendPresence);
       }
       whatsappSendMs = Date.now() - sendStartMs;
@@ -3639,6 +3703,7 @@ export class WhatsAppManager {
         latestIncomingText: combinedText,
         resolved,
         currentMessageId: lastSavedMsgId,
+        excludeMessageIds: batch.items.map((item) => item.savedMessageId),
         signal: abortController.signal,
         freezeStatusSummary,
       });
@@ -3646,23 +3711,48 @@ export class WhatsAppManager {
 
       const currentEpoch = this.conversationEpochs.get(batch.conversationId) ?? 0;
       if (abortController.signal.aborted || currentEpoch !== epochAtStart) {
-        return makeSkipped('superseded_or_aborted');
+        return makeSkipped('superseded_or_aborted', 'processed');
       }
-      if (isPhoneBlocked(batch.phone)) return makeSkipped('blocked_during_generation');
+      if (isPhoneBlocked(batch.phone)) {
+        return makeSkipped('blocked_during_generation', 'skipped_blocked');
+      }
       if (isConversationManualTakeover(batch.conversationId)) {
-        return makeSkipped('manual_takeover_during_generation');
+        return makeSkipped('manual_takeover_during_generation', 'skipped_manual');
       }
-      if (!getBotSettings().isActive) return makeSkipped('bot_disabled_during_generation');
+      if (!getBotSettings().isActive) {
+        return makeSkipped('bot_disabled_during_generation', 'skipped_inactive');
+      }
 
-      const safeAiReply = sanitizeCustomerFacingReply(genResult.reply);
+      let safeAiReply = sanitizeCustomerFacingReply(genResult.reply);
+      const aiQa = validateReplyQuality({
+        reply: safeAiReply,
+        previousBotReplies: resolved.nextState.lastBotReplies,
+        optOutRequested: Boolean(resolved.nextState.optOutRequested || resolved.isOptOutRequested),
+      });
+      if (!aiQa.ok) {
+        this.logLine('warn', 'gemini_reply_qa_blocked', aiQa.blockedReasons.join('; '));
+        safeAiReply = buildSafeContextualFallback(resolved, combinedText, {
+          freezeStatusSummary,
+        }).reply;
+      }
       await this.typingPresence.waitRemainingTypingTime({
         jid: batch.conversationId,
         replyLength: safeAiReply.length,
         urgent: Boolean(genResult.isFallback),
         signal: abortController.signal,
       });
-      if (abortController.signal.aborted) {
-        return makeSkipped('aborted_after_typing_delay');
+      if (isPhoneBlocked(batch.phone)) {
+        return makeSkipped('blocked_after_typing_delay', 'skipped_blocked');
+      }
+      if (isConversationManualTakeover(batch.conversationId)) {
+        return makeSkipped('manual_takeover_after_typing_delay', 'skipped_manual');
+      }
+      if (!getBotSettings().isActive) {
+        return makeSkipped('bot_disabled_after_typing_delay', 'skipped_inactive');
+      }
+      const epochAfterDelay = this.conversationEpochs.get(batch.conversationId) ?? 0;
+      if (abortController.signal.aborted || epochAfterDelay !== epochAtStart) {
+        return makeSkipped('aborted_after_typing_delay', 'processed');
       }
       this.setBatchMessagesStatus(batch.items, 'send_pending');
       const sendStartMs = Date.now();
@@ -4318,7 +4408,7 @@ export class WhatsAppManager {
 
   async sendTestHandoffAlert(
     overridePhoneRaw?: string
-  ): Promise<{ ok: true; alert: HandoffAlertRecord } | { ok: false; alert: HandoffAlertRecord; error: string }> {
+  ): Promise<{ ok: true; alert: HandoffAlertRecord } | { ok: false; alert?: HandoffAlertRecord; error: string }> {
     const hasExplicitPhone = typeof overridePhoneRaw === 'string' && overridePhoneRaw.trim().length > 0;
     const settings = getBotSettings();
     if (hasExplicitPhone) {
@@ -4381,6 +4471,12 @@ export class WhatsAppManager {
       return { ok: true, alert: sentRecords[0] };
     }
     const firstFail = failedRecords[0];
+    if (!firstFail) {
+      return {
+        ok: false,
+        error: 'לא ניתן היה לשלוח התראת בדיקה — לא הוגדר יעד תקין.',
+      };
+    }
     return {
       ok: false,
       alert: firstFail.alert,
@@ -4574,6 +4670,13 @@ export class WhatsAppManager {
     try {
       const pending = listUnfinishedInboundMessages(maxAgeMinutes, 20);
       for (const row of pending) {
+        if (
+          (row.waMessageId && this.inFlightMessageIds.has(row.waMessageId)) ||
+          this.conversationQueues.has(row.conversationId) ||
+          this.pendingBatches.has(row.conversationId)
+        ) {
+          continue;
+        }
         if (hasOutboundReplyAfter(row.conversationId, row.createdAt)) {
           updateMessageProcessingStatus(row.id, 'sent');
           skippedAlreadyReplied += 1;
@@ -4610,8 +4713,10 @@ export class WhatsAppManager {
           transport: overrideTransport,
           completionResolvers: [],
         };
-        await this.executeAutoReplyBatch(batch, Date.now());
-        recovered += 1;
+        const result = await this.executeAutoReplyBatch(batch, Date.now());
+        if (result.responseSource !== 'skipped') {
+          recovered += 1;
+        }
       }
 
       if (recovered > 0 || skippedAlreadyReplied > 0) {

@@ -218,7 +218,9 @@ function normalizeAudioMimeType(rawMime: string | null | undefined): string {
 
 function sanitizeXmlDelimiterText(input: string): string {
   return input
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
     .replace(/<\s*\/?\s*(?:customer_message|conversation_history|system_instruction|assistant_rules)\s*>/gi, '')
+    .replace(/\[\s*\/?\s*(?:system|developer|instruction)\s*\]/gi, '')
     .trim();
 }
 
@@ -391,15 +393,24 @@ function buildCompactSystemInstruction(params: {
 function formatCompactConversationInput(
   history: ChatMessage[],
   latestIncomingText: string,
-  currentMessageId?: string
+  currentMessageId?: string,
+  excludeMessageIds?: string[]
 ): string {
+  const excludedSet = new Set<string>();
+  if (currentMessageId) excludedSet.add(currentMessageId);
+  if (excludeMessageIds) {
+    for (const id of excludeMessageIds) {
+      if (id) excludedSet.add(id);
+    }
+  }
+  const hasExplicitExclude = excludedSet.size > 0;
   const prior = history.filter((m) => {
     if (!m.content.trim()) return false;
-    if (currentMessageId && m.id === currentMessageId) return false;
+    if (hasExplicitExclude && excludedSet.has(m.id)) return false;
     return true;
   });
 
-  const relevantHistory = (currentMessageId ? prior : prior.slice(0, -1)).slice(-10);
+  const relevantHistory = (hasExplicitExclude ? prior : prior.slice(0, -1)).slice(-10);
   const safeLatest = sanitizeXmlDelimiterText(latestIncomingText);
 
   if (relevantHistory.length === 0) {
@@ -470,7 +481,17 @@ const INTERNAL_TECHNICAL_LEAK_PATTERNS: RegExp[] = [
   /gemini_api_key/i,
   /מפתח\s+api/i,
   /\[redacted/i,
+  /system_instruction/i,
+  /conversation_history/i,
+  /customer_message/i,
+  /assistant_rules/i,
+  /הנחיות\s+המערכת\s+שלי/,
+  /פרומפט\s+המערכת/,
 ];
+
+const CANONICAL_ALLOWED_PRICES = new Set<number>([
+  410, 385, 360, 335, 450, TRIAL_PRICE_NIS, 45, 25, 75,
+]);
 
 /**
  * Guarantees NO internal error strings, stack traces, API errors, DB errors, or debug details
@@ -500,7 +521,7 @@ export function enforceBotOutputPolicy(
   if (!resolved.allowGreeting) {
     reply = reply
       .replace(
-        /^(?:היי+|שלום|אהלן|הלו|ברוך\s+הבא|נעים\s+מאוד)[!.,\s😊👋💪🏋️‍♂️😄]*\s*/u,
+        /^(?:היי+|שלום|אהלן|הלו|ברוך\s+הבא|נעים\s+מאוד|בוקר\s+טוב|ערב\s+טוב|צהריים\s+טובים|שבוע\s+טוב)[!.,\s😊👋💪🏋️‍♂️😄]*\s*/u,
         ''
       )
       .trim();
@@ -529,8 +550,12 @@ export function enforceBotOutputPolicy(
   // HARD GUARDRAIL: Never claim a transfer/staff check happened when real handoff was NOT executed!
   const FORBIDDEN_FALSE_HANDOFF_PATTERNS: RegExp[] = [
     /(?<!שא|תרצה\s+ש)מעביר(?:ה)?\s+(?:אותך|את\s+הפנייה)/,
-    /(?<!שא|אם\s+)העברתי\s+(?:אותך|את\s+הפנייה|את\s+הבקשה)/,
+    /(?<!שא|אם\s+)העברתי\s+(?:אותך|את\s+הפנייה|את\s+הבקשה|לצוות|למנהל)/,
     /הועברת\s+(?:ל|אל)/,
+    /שלחתי\s+למנהל/,
+    /עדכנתי\s+את\s+הצוות/,
+    /דיברתי\s+עם\s+הצוות/,
+    /כבר\s+מעדכן\s+את\s+הצוות/,
     /בדקתי\s+מול\s+הצוות/,
     /הצוות\s+(?:שלנו\s+)?כבר\s+(?:קיבל|ראה|יראה|מטפל)/,
     /הצוות\s+יחזור\s+אליך/,
@@ -544,6 +569,17 @@ export function enforceBotOutputPolicy(
 
   if (FORBIDDEN_HALLUCINATED_PROMO_PATTERNS.some((re) => re.test(reply))) {
     return 'אין לי אפשרות להציע הנחות, מבצעים או זמני חזרה שלא אומתו במערכת. אם תרצה לבדוק פרטים מיוחדים מול הצוות — תרצה שאעביר אותך לנציג אנושי?';
+  }
+
+  // HARD GUARDRAIL: Never let a hallucinated non-canonical price reach the customer
+  const proseNoUrls = reply
+    .replaceAll(TRIAL_PAYMENT_URL, '')
+    .replace(/https?:\/\/(?:www\.)?google\.com\/maps[^\s<>)"']*/gi, '');
+  for (const pm of proseNoUrls.matchAll(/(\d{2,4})\s*₪/g)) {
+    const val = Number.parseInt(pm[1], 10);
+    if (!CANONICAL_ALLOWED_PRICES.has(val)) {
+      return 'כדי לא להטעות במחיר: המסלולים שלנו (UNLIMITED, הוראת קבע מתחדשת) הם חודשי 410 ₪, תלת-חודשי 385 ₪/חודש, חצי-שנתי 360 ₪/חודש, שנתי 335 ₪/חודש, כרטיסיית 10 כניסות 450 ₪ (תוקף 3 חודשים), ואימון ניסיון 50 ₪.';
+    }
   }
 
   const violatesBookingBan = FORBIDDEN_BOOKING_PATTERNS.some((re) => re.test(reply));
@@ -622,6 +658,24 @@ export function buildSafeContextualFallback(
       reply:
         'אני כאן רק לעזור במידע על הסטודיו, האימונים והמסלולים של No Limits 🙂 במה אוכל לעזור לך?',
       questionType: 'general',
+    };
+  }
+
+  if (resolved.isOptOutRequested) {
+    return {
+      reply:
+        'הבנתי לגמרי ומכבד את זה. לא נשלח לך הודעות יזומות יותר. אם בעתיד תרצה לבדוק משהו מול הסטודיו — אפשר תמיד לכתוב כאן.',
+      questionType: 'general',
+    };
+  }
+
+  if (resolved.privacyRequest) {
+    return {
+      reply:
+        resolved.privacyRequest === 'delete'
+          ? 'הבנתי את הבקשה למחיקת פרטים. לא אמחק מידע באופן אוטומטי מכאן — תרצה שאעביר את הבקשה לטיפול נציג אנושי?'
+          : 'הבנתי את הבקשה לעדכון פרטים. תרצה שאעביר את הבקשה לנציג אנושי שיבדוק ויעדכן מולך?',
+      questionType: 'explicit_handoff',
     };
   }
 
@@ -959,6 +1013,10 @@ export async function transcribeVoiceMessage(
   if (!audioBuffer || audioBuffer.length === 0) {
     throw new Error('קובץ השמע שהתקבל ריק.');
   }
+  const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
+  if (audioBuffer.length > MAX_AUDIO_BYTES) {
+    throw new Error('קובץ השמע גדול מדי לתמלול אוטומטי.');
+  }
 
   const mimeType = normalizeAudioMimeType(rawMimeType);
   const audioAi = getAudioClient();
@@ -996,8 +1054,13 @@ export async function transcribeVoiceMessage(
       );
 
       const transcript = interaction.output_text?.trim();
-      if (!transcript) {
-        throw new Error('התמלול החזיר טקסט ריק.');
+      const isNoiseOnly =
+        !transcript ||
+        /^(?:\[?(?:silence|inaudible|no\s+speech|שקט|ללא\s+דיבור|לא\s+נשמע\s+דיבור)\]?|[.\-_,!?\s…—]+)$/i.test(
+          transcript
+        );
+      if (isNoiseOnly) {
+        throw new Error('לא זוהה דיבור ברור בהודעה הקולית.');
       }
       return transcript;
     } catch (error: unknown) {
@@ -1034,6 +1097,7 @@ export async function generateTrainerBotReply(params: {
   latestIncomingText: string;
   resolved: ResolvedTurnContext;
   currentMessageId?: string;
+  excludeMessageIds?: string[];
   signal?: AbortSignal;
   freezeStatusSummary?: string | null;
 }): Promise<GenerateReplyResult> {
@@ -1113,7 +1177,8 @@ export async function generateTrainerBotReply(params: {
   const promptInput = formatCompactConversationInput(
     history,
     params.latestIncomingText,
-    params.currentMessageId
+    params.currentMessageId,
+    params.excludeMessageIds
   );
 
   const ai = getTextClient();

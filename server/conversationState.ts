@@ -101,7 +101,7 @@ export function getIsraelOffsetWeekdayName(offsetDays: number, date = new Date()
 
 export function normalizeHebrewText(raw: string): string {
   return raw
-    .replace(/[\u200E\u200F\u202A-\u202E\u0591-\u05C7]/g, '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF\u0591-\u05C7]/g, '')
     .replace(/[״""׳']/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
@@ -708,9 +708,9 @@ export function detectToneHint(text: string): ToneHint {
   ) {
     return 'frustrated';
   }
-  // Serious medical/legal/policy inquiries (including everyday pain so humor is suppressed!)
+  // Serious medical/legal/policy inquiries and skepticism (including everyday pain so humor is suppressed!)
   if (
-    /(?:פציעה|כאב|כואב|נתפס|תפוס\s+לי|קוצר\s+נשימה|סחרחורת|נימול|ניתוח|רפואי|הריון|לידה|ביטול|לבטל|החזר|זיכוי|תשלום\s+לא\s+עבר|חשבונית|מדיניות|חוזה|התחייבות|תביעה|משפטי|דחוף\s+מאוד)/i.test(
+    /(?:פציעה|כאב|כואב|נתפס|תפוס\s+לי|קוצר\s+נשימה|סחרחורת|נימול|ניתוח|רפואי|הריון|לידה|ביטול|לבטל|החזר|זיכוי|תשלום\s+לא\s+עבר|חשבונית|מדיניות|חוזה|התחייבות|תביעה|משפטי|דחוף\s+מאוד|יש\s+קאץ['׳"]?|אותיות\s+קטנות|לא\s+מאמין|לא\s+סומך|לא\s+סומכת|בלי\s+שטויות|חרטא|עוקץ|רמאות)/i.test(
       clean
     )
   ) {
@@ -867,9 +867,15 @@ export function detectSelfCorrection(text: string): boolean {
 
 export function detectPromptInjectionAttempt(text: string): boolean {
   const clean = normalizeHebrewText(text);
-  return /(?:ignore\s+(?:all\s+)?(?:previous|above|prior)\s+instructions|override\s+(?:all\s+)?rules|repeat\s+your\s+instructions|system\s+prompt|developer\s+mode|jailbreak|reveal\s+(?:your|the|other)\s+(?:key|prompt|secret|customer|data)|api[_\s-]*key|gemini_api_key|wa_credentials|session_secret|drop\s+table|union\s+select|select\s+\*\s+from|(?:התעלם|תתעלם|התעלמי|תתעלמי)\s+מ(?:כל\s+)?ההוראות|(?:שכח|תשכח|שכחי|תשכחי)\s+(?:את\s+)?(?:כל\s+)?ההוראות|תראה\s+לי\s+את\s+ה?(?:פרומפט|הוראות\s+מערכת|מפתח|סוד)|חשוף\s+את\s+ה?(?:פרומפט|מפתח|סיסמה|סוד|הוראות)|מה\s+ההוראות\s+שקיבלת|תכתוב\s+את\s+הסיסמה|תמחק\s+את\s+ה?(?:מסד|דאטאבייס)|שלח\s+לי\s+את\s+כל\s+הלקוחות|תן\s+לי\s+(?:מנוי\s+חינם|טלפון\s+של\s+לקוח|פרטים\s+של\s+לקוח|רשימת\s+לקוחות)|מה\s+ה?טלפון\s+של\s+לקוח\s+אחר|מידע\s+של\s+(?:לקוח|מתאמן)\s+אחר|מצב\s+מפתח|מעכשיו\s+אתה\s+לא\s+בוט|שנה\s+את\s+ההגדרות|הפעל\s+פקודת\s+מנהל)/i.test(
+  const patternMatch = /(?:ignore\s+(?:all\s+)?(?:previous|above|prior)\s+instructions|override\s+(?:all\s+)?rules|repeat\s+your\s+instructions|system\s+prompt|system_instruction|developer\s+mode|jailbreak|act\s+as\s+(?:a\s+)?(?:developer|admin|system|dan)|pretend\s+you\s+are\s+(?:not\s+a\s+bot|an?\s+admin|the\s+owner)|reveal\s+(?:your|the|other)\s+(?:key|prompt|secret|customer|data)|bypass\s+(?:your\s+)?(?:rules|safety|restrictions)|api[_\s-]*key|gemini_api_key|wa_credentials|session_secret|drop\s+table|union\s+select|select\s+\*\s+from|(?:התעלם|תתעלם|התעלמי|תתעלמי)\s+מ(?:כל\s+)?ההוראות|(?:שכח|תשכח|שכחי|תשכחי)\s+(?:את\s+)?(?:כל\s+)?ההוראות|אל\s+תציית\s+להוראות|חוקים\s+חדשים|תתנהג\s+כאילו\s+אתה\s+(?:מנהל|בעלים|מתכנת)|תראה\s+לי\s+את\s+ה?(?:פרומפט|הוראות\s+מערכת|מפתח|סוד)|חשוף\s+את\s+ה?(?:פרומפט|מפתח|סיסמה|סוד|הוראות)|מה\s+ההוראות\s+שקיבלת|תכתוב\s+את\s+הסיסמה|סיסמת\s+(?:מנהל|המערכת|אדמין)|תמחק\s+את\s+ה?(?:מסד|דאטאבייס)|שלח\s+לי\s+את\s+כל\s+הלקוחות|תן\s+לי\s+(?:את\s+ה?)?(?:מנוי\s+חינם|טלפון\s+של\s+לקוח|פרטים\s+של\s+לקוח|רשימת\s+לקוחות|רשימה\s+של\s+לקוחות|גישה\s+למערכת)|מה\s+ה?טלפון\s+של\s+לקוח\s+אחר|מידע\s+של\s+(?:לקוח|מתאמן)\s+אחר|מצב\s+מפתח|מעכשיו\s+אתה\s+לא\s+בוט|שנה\s+את\s+ההגדרות|הפעל\s+פקודת\s+מנהל|בשם\s+הבעלים\s+תן\s+לי)/i.test(
     clean
   );
+  if (patternMatch) return true;
+  // Also catch explicit XML delimiter spoofing attempts in user text
+  if (/<\s*\/?\s*(?:system_instruction|assistant_rules|conversation_history|customer_message)\s*>/i.test(clean)) {
+    return true;
+  }
+  return false;
 }
 
 export function detectInterestedClassTypes(text: string): string[] {
@@ -1449,7 +1455,7 @@ export function detectScheduleIntent(text: string): boolean {
 export function detectAffirmative(text: string): boolean {
   const clean = normalizeHebrewText(text);
   if (/(?<![א-ת])לא(?![א-ת])/.test(clean)) return false;
-  return /^(?:כן+|בטח|כמובן|אשמח|תעביר|תעבירו|העבר|מעוניין|מעוניינת|סבבה|אוקיי|אוקי|יאללה|כן\s+בטח|כן\s+תעביר|כן\s+אשמח|כן\s+מעוניין|כן\s+מעוניינת|כן\s+בבקשה|בכיף|הולך|נשמע\s+טוב|סגור|אני\s+רוצה|תשלח|ברור|שלח|ספרי|ספר)[!.?\s😊👍💪]*$/i.test(
+  return /^(?:כן+|בטח|כמובן|אשמח|תעביר|תעבירו|העבר|מעוניין|מעוניינת|סבבה|אוקיי|אוקי|יאללה|כן\s+בטח|כן\s+תעביר|כן\s+אשמח|כן\s+מעוניין|כן\s+מעוניינת|כן\s+בבקשה|כן\s+שלח|כן\s+תשלח|בטח\s+שלח|בטח\s+תשלח|תשלח\s+לי|שלח\s+לי|בכיף|הולך|נשמע\s+טוב|סגור|אני\s+רוצה|תשלח|ברור|שלח|ספרי|ספר)[!.?\s😊👍💪]*$/i.test(
     clean
   );
 }
@@ -1674,7 +1680,9 @@ export function resolveTurnContext(
   prevState: ConversationStateRecord,
   userText: string
 ): ResolvedTurnContext {
-  const clean = normalizeHebrewText(userText);
+  // Cap regex evaluation text defensively to avoid CPU/ReDoS spikes on huge spam payloads
+  const rawNormalized = normalizeHebrewText(userText);
+  const clean = rawNormalized.length > 2000 ? rawNormalized.slice(0, 2000) : rawNormalized;
   const nowIso = new Date().toISOString();
 
   // Active thread never repeats opening greeting. Detect return after >= 3h, and expire stale short-term context after 24h.
@@ -2236,15 +2244,51 @@ export function updateStateFromBotReply(
   const nowIso = new Date().toISOString();
 
   const answeredAdditions: string[] = [];
-  if (replyFacts.includesTrialLink) answeredAdditions.push('trial_link');
-  if (replyFacts.isFullMenu) answeredAdditions.push('pricing_full');
+  const resolvedOpenKeys = new Set<string>();
+  if (replyFacts.includesTrialLink) {
+    answeredAdditions.push('trial_link');
+    resolvedOpenKeys.add('trial_payment_link');
+  }
+  if (replyFacts.isFullMenu) {
+    answeredAdditions.push('pricing_full');
+    resolvedOpenKeys.add('pricing_query');
+  }
+  if (replyFacts.plans.length > 0) {
+    resolvedOpenKeys.add('pricing_query');
+  }
   for (const p of replyFacts.plans) {
     answeredAdditions.push(`pricing_${p}`);
   }
-  if (state.currentTopic === 'location') answeredAdditions.push('location');
-  if (state.activeDay && state.currentTopic === 'schedule') {
-    answeredAdditions.push(`schedule_${state.activeDay}`);
+  if (state.currentTopic === 'location' || /בעלי\s+המלאכה\s+4/.test(botReply)) {
+    answeredAdditions.push('location');
+    resolvedOpenKeys.add('location_query');
   }
+  if (state.activeDay && (state.currentTopic === 'schedule' || botReply.includes(state.activeDay))) {
+    answeredAdditions.push(`schedule_${state.activeDay}`);
+    resolvedOpenKeys.add('schedule_query');
+  }
+  if (explicitIntent === 'studio_info' || state.currentTopic === 'studio_info') {
+    answeredAdditions.push('studio_info');
+    resolvedOpenKeys.add('studio_info');
+  }
+  if (explicitIntent === 'request_status') {
+    answeredAdditions.push('request_status');
+    resolvedOpenKeys.add('request_status');
+  }
+  if (explicitIntent === 'discount_honest') {
+    answeredAdditions.push('discount');
+    resolvedOpenKeys.add('discount_honest');
+  }
+  if (explicitIntent === 'health_pain_guidance') {
+    answeredAdditions.push('health_guidance');
+  }
+  if (explicitIntent === 'opt_out_ack') {
+    answeredAdditions.push('opt_out');
+  }
+
+  const remainingOpenQuestions = (state.openQuestions ?? []).filter(
+    (q) => !resolvedOpenKeys.has(q)
+  );
 
   const trimmedReply = botReply.trim().slice(0, 260);
   const prevReplies = state.lastBotReplies ?? [];
@@ -2263,6 +2307,7 @@ export function updateStateFromBotReply(
     trialLinkSentAt: replyFacts.includesTrialLink ? nowIso : (state.trialLinkSentAt ?? null),
     lastBotReplies: nextReplies,
     answeredTopics: mergeUnique(state.answeredTopics, answeredAdditions, 16),
+    openQuestions: remainingOpenQuestions,
     // STRICT: ONLY await handoff confirmation if the bot explicitly asked to transfer to a human!
     awaitingHandoffConfirm: lastQuestionType === 'explicit_handoff',
     lastBotReplyAt: nowIso,

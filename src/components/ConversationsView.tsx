@@ -72,6 +72,8 @@ export function ConversationsView({
   const [summaryData, setSummaryData] = useState<StructuredConversationInsight | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const selectedIdRef = useRef<string | null>(selectedId);
+  selectedIdRef.current = selectedId;
 
   const selectedConversation =
     conversations.find((c) => c.id === selectedId) ?? null;
@@ -106,41 +108,53 @@ export function ConversationsView({
     setSendError(null);
     setSummaryData(null);
     setSummaryError(null);
+    setSummaryLoading(false);
+    setSummaryGenerating(false);
     setSummaryOpen(false);
   }, [selectedId]);
 
   async function handleToggleSummaryPanel() {
+    const reqConvId = selectedId;
     const nextOpen = !summaryOpen;
     setSummaryOpen(nextOpen);
-    if (nextOpen && selectedId && !summaryData && !summaryLoading) {
+    if (nextOpen && reqConvId && !summaryData && !summaryLoading) {
       setSummaryLoading(true);
       setSummaryError(null);
       try {
-        const res = await api.getConversationSummary(selectedId);
+        const res = await api.getConversationSummary(reqConvId);
+        if (selectedIdRef.current !== reqConvId) return;
         setSummaryData(res.exists ? res.insight : null);
       } catch (err) {
+        if (selectedIdRef.current !== reqConvId) return;
         setSummaryError(err instanceof Error ? err.message : 'שגיאה בטעינת סיכום השיחה.');
       } finally {
-        setSummaryLoading(false);
+        if (selectedIdRef.current === reqConvId) {
+          setSummaryLoading(false);
+        }
       }
     }
   }
 
   async function handleGenerateSummary() {
-    if (!selectedId || summaryGenerating) return;
+    const reqConvId = selectedId;
+    if (!reqConvId || summaryGenerating) return;
     setSummaryGenerating(true);
     setSummaryError(null);
     try {
-      const res = await api.generateConversationSummary(selectedId);
+      const res = await api.generateConversationSummary(reqConvId);
+      if (selectedIdRef.current !== reqConvId) return;
       if (res.exists && res.insight) {
         setSummaryData(res.insight);
       } else {
         setSummaryError(res.message || 'אין עדיין מספיק הודעות להפקת סיכום אמיתי.');
       }
     } catch (err) {
+      if (selectedIdRef.current !== reqConvId) return;
       setSummaryError(err instanceof Error ? err.message : 'שגיאה בהפקת סיכום.');
     } finally {
-      setSummaryGenerating(false);
+      if (selectedIdRef.current === reqConvId) {
+        setSummaryGenerating(false);
+      }
     }
   }
 

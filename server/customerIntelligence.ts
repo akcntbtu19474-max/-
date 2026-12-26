@@ -160,6 +160,14 @@ const TECHNICAL_LEAK_PATTERNS: RegExp[] = [
   /status\s*code\s*\d{3}/i,
   /econnrefused/i,
   /enoent/i,
+  /system_instruction/i,
+  /conversation_history/i,
+  /customer_message/i,
+  /assistant_rules/i,
+  /הנחיות\s+המערכת\s+שלי/,
+  /פרומפט\s+המערכת/,
+  /gemini_api_key/i,
+  /arbox_api_key/i,
 ];
 
 const FORBIDDEN_PROMISE_PATTERNS: RegExp[] = [
@@ -175,7 +183,27 @@ const FORBIDDEN_PROMISE_PATTERNS: RegExp[] = [
 ];
 
 const OPT_OUT_SALES_PUSH_PATTERN =
-  /(?:רוצה\s+שאשלח\s+לך\s+קישור|לשלוח\s+קישור|איזה\s+מסלול\s+הכי\s+מדבר|בוא\s+להירשם|ממליץ\s+על\s+מנוי|הרשמה\s+לאימון\s+ניסיון|50\s*₪)/;
+  /(?:רוצה\s+שאשלח\s+לך\s+קישור|לשלוח\s+קישור|איזה\s+מסלול\s+הכי\s+מדבר|בוא\s+להירשם|ממליץ\s+על\s+מנוי|הרשמה\s+לאימון\s+ניסיון|על\s+איזה\s+מסלול\s+בא\s+לך\s+להתמקד)/;
+
+function computeTokenJaccard(a: string, b: string): number {
+  const tokenize = (text: string) =>
+    new Set(
+      text
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 2)
+    );
+  const setA = tokenize(a);
+  const setB = tokenize(b);
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let intersection = 0;
+  for (const tok of setA) {
+    if (setB.has(tok)) intersection += 1;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
 
 /**
  * Pre-send quality gate validating bot responses before they leave the system.
@@ -215,6 +243,16 @@ export function validateReplyQuality(params: {
     }
   }
 
+  // Block hallucinated/non-canonical prices (only canonical studio prices & verified derived amounts allowed)
+  const priceMatches = proseWithoutOfficialUrls.matchAll(/(\d{2,4})\s*₪/g);
+  for (const m of priceMatches) {
+    const amount = Number.parseInt(m[1], 10);
+    if (!KNOWN_CANONICAL_PRICES.has(amount)) {
+      blockedReasons.push(`אזכור מחיר לא מאומת: ${amount} ₪`);
+      break;
+    }
+  }
+
   // Check for hallucinated external URLs (allow canonical trial URL and official maps link)
   const urls = sanitizedReply.match(/https?:\/\/[^\s<>)"']+/gi) ?? [];
   for (const rawUrl of urls) {
@@ -239,6 +277,10 @@ export function validateReplyQuality(params: {
   const prevList = (params.previousBotReplies ?? []).map((r) => r.trim().replace(/\s+/g, ' '));
   if (prevList.length > 0 && prevList[prevList.length - 1] === normalized) {
     warnings.push('חזרה מדויקת על התשובה הקודמת');
+  } else if (
+    prevList.slice(-3).some((prev) => prev.length >= 25 && computeTokenJaccard(prev, normalized) >= 0.8)
+  ) {
+    warnings.push('דמיון סמנטי גבוה לתשובה קודמת');
   }
 
   return {

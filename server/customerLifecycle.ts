@@ -343,6 +343,22 @@ export function upsertLifecycleCache(input: {
     ? JSON.stringify(input.communicationPrefs.slice(0, 10))
     : String(existing?.communication_prefs_json ?? '[]');
 
+  const overwritesMembershipFields =
+    input.arboxUserId !== undefined ||
+    input.membershipType !== undefined ||
+    input.membershipStatus !== undefined ||
+    input.membershipEndDate !== undefined ||
+    input.remainingEntries !== undefined ||
+    input.freezeStatus !== undefined ||
+    input.paymentIssue !== undefined ||
+    input.alreadyRenewed !== undefined;
+  const nextSource: DataProvenanceSource =
+    existing?.source === 'verified_arbox' &&
+    input.source !== 'verified_arbox' &&
+    !overwritesMembershipFields
+      ? 'verified_arbox'
+      : input.source ?? (existing ? (String(existing.source) as DataProvenanceSource) : 'unverified');
+
   db.prepare(`
     INSERT INTO customer_lifecycle_cache (
       normalized_phone, arbox_user_id, verified_name, membership_type, membership_status,
@@ -382,7 +398,7 @@ export function upsertLifecycleCache(input: {
     input.attendanceLastDate ?? null,
     nextPrefs,
     input.lastRenewalOutreachAt ?? null,
-    input.source ?? (existing ? String(existing.source) : 'unverified'),
+    nextSource,
     input.source === 'verified_arbox' ? now : (existing?.synced_at ? String(existing.synced_at) : null),
     now
   );
@@ -1382,7 +1398,9 @@ export function listRenewalCandidates(now: Date = new Date()): RenewalCandidateR
       blockedReason = sendCheck.reason;
     }
 
-    const name = row.verified_name ? String(row.verified_name) : conv?.contact_name ?? normPhone;
+    const trimmedVerifiedName =
+      typeof row.verified_name === 'string' ? row.verified_name.trim() : '';
+    const name = trimmedVerifiedName || conv?.contact_name?.trim() || normPhone;
     const membershipType = row.membership_type ? String(row.membership_type) : 'מנוי';
 
     out.push({

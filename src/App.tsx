@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Menu, QrCode, Search } from 'lucide-react';
 import type {
   ActivityCategory,
@@ -125,6 +125,10 @@ export default function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [loadingConversations, setLoadingConversations] = useState(false);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
+  const selectedConversationIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    selectedConversationIdRef.current = selectedConversationId;
+  }, [selectedConversationId]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [conversationSearch, setConversationSearch] = useState('');
@@ -285,11 +289,15 @@ export default function App() {
       setLoadingMessages(true);
       try {
         const data = await api.getConversationMessages(conversationId);
+        if (selectedConversationIdRef.current !== conversationId) return;
         setMessages(data.messages);
       } catch {
+        if (selectedConversationIdRef.current !== conversationId) return;
         setMessages([]);
       } finally {
-        setLoadingMessages(false);
+        if (selectedConversationIdRef.current === conversationId) {
+          setLoadingMessages(false);
+        }
       }
     },
     [authenticated]
@@ -302,6 +310,8 @@ export default function App() {
       const data = await api.getSettings();
       setSettings(data.settings);
       setGeminiConfigured(data.geminiConfigured);
+    } catch {
+      // Handled gracefully in UI
     } finally {
       setLoadingSettings(false);
     }
@@ -331,6 +341,8 @@ export default function App() {
       try {
         const data = await api.listLogs({ category, search, limit: 150 });
         setLogs(data.logs);
+      } catch {
+        // Handled gracefully in UI
       } finally {
         setLoadingLogs(false);
       }

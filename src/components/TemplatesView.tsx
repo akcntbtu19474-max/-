@@ -49,6 +49,7 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
   const [sendTarget, setSendTarget] = useState<MessageTemplateRecord | null>(null);
   const [conversationId, setConversationId] = useState('');
   const [vars, setVars] = useState<Record<string, string>>({ name: '', date: '', time: '', className: '', link: '' });
+  const [autoFilledName, setAutoFilledName] = useState('');
   const [sendRequestKey, setSendRequestKey] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<MessageTemplateRecord | null>(null);
 
@@ -91,8 +92,10 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
   function openSendModal(t: MessageTemplateRecord) {
     setSendTarget(t);
     const firstConv = conversations[0];
+    const initialName = firstConv?.contactName ?? '';
     setConversationId(firstConv?.id ?? '');
-    setVars({ name: firstConv?.contactName ?? '', date: '', time: '', className: '', link: '' });
+    setAutoFilledName(initialName);
+    setVars({ name: initialName, date: '', time: '', className: '', link: '' });
     setSendRequestKey(`tmpl_${t.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
   }
 
@@ -398,7 +401,12 @@ export function TemplatesView({ conversations, waConnected }: TemplatesViewProps
                 const id = e.target.value;
                 setConversationId(id);
                 const conv = conversations.find((c) => c.id === id);
-                if (conv) setVars((prev) => ({ ...prev, name: prev.name || conv.contactName }));
+                const nextName = conv?.contactName ?? '';
+                setVars((prev) => ({
+                  ...prev,
+                  name: !prev.name || prev.name === autoFilledName ? nextName : prev.name,
+                }));
+                setAutoFilledName(nextName);
               }}
               className="nl-input w-full px-3 py-2 text-sm"
             >

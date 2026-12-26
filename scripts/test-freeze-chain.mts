@@ -638,7 +638,9 @@ try {
     assert.ok(authIdx > 0 && holdsIdx > authIdx, 'GET /arbox/holds must be registered after requireAdminAuth');
     assert.ok(routesSrc.includes("!/^[1-9]\\d{0,19}$/.test(rawMembershipUserId)"));
     assert.ok(routesSrc.includes('arboxService.getMembershipHolds(rawMembershipUserId)'));
-    assert.ok(routesSrc.includes("res.setHeader('Cache-Control', 'no-store');"));
+    assert.ok(routesSrc.includes("no-store, no-cache, must-revalidate, proxy-revalidate"));
+    const holdsSlice = routesSrc.slice(holdsIdx, holdsIdx + 200);
+    assert.ok(holdsSlice.includes('setNoStoreHeaders(res);'));
   });
 
   console.log(`\nALL ${passed} FREEZE/UNFREEZE CHAIN TESTS PASSED`);

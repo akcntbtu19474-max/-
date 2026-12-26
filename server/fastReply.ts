@@ -120,19 +120,26 @@ const CLASS_TYPE_QUERIES: Array<{
   },
 ];
 
-function buildPricingMenuText(compact = false, includeStandingOrder = true): string {
+function buildPricingMenuText(
+  compact = false,
+  includeStandingOrder = true,
+  suppressCta = false
+): string {
   const orderNote = includeStandingOrder
     ? ' (UNLIMITED, הוראת קבע שלא תופסת מסגרת אשראי)'
     : ' (UNLIMITED)';
   if (compact) {
-    return [
+    const lines = [
       `המסלולים שלנו בקצרה${orderNote}:`,
       '• חודשי: 410 ₪ | תלת-חודשי: 385 ₪ | חצי-שנתי: 360 ₪ | שנתי: 335 ₪',
       '• כרטיסיית 10 כניסות: 450 ₪ (תוקף 3 חודשים) | ניסיון: 50 ₪',
-      'על איזה מסלול בא לך להתמקד?',
-    ].join('\n');
+    ];
+    if (!suppressCta) {
+      lines.push('על איזה מסלול בא לך להתמקד?');
+    }
+    return lines.join('\n');
   }
-  return [
+  const lines = [
     `אלו המסלולים שלנו בסטודיו${orderNote}:`,
     '• מנוי חודשי: 410 ₪ לחודש',
     '• מנוי תלת-חודשי: 385 ₪ לחודש',
@@ -140,9 +147,11 @@ function buildPricingMenuText(compact = false, includeStandingOrder = true): str
     '• מנוי שנתי: 335 ₪ לחודש',
     '• כרטיסיית 10 כניסות: 450 ₪ (תוקף 3 חודשים)',
     '• אימון ניסיון: 50 ₪',
-    '',
-    'איזה מסלול הכי מדבר אליך?',
-  ].join('\n');
+  ];
+  if (!suppressCta) {
+    lines.push('', 'איזה מסלול הכי מדבר אליך?');
+  }
+  return lines.join('\n');
 }
 
 function pickVariant(options: string[], seedText: string, turnCount = 0): string {
@@ -156,17 +165,52 @@ function maybeGreeting(text: string, resolved: ResolvedTurnContext): string {
   return `${namePrefix}${text}`;
 }
 
+function computeSemanticOverlap(a: string, b: string): number {
+  const toTokens = (text: string) =>
+    new Set(
+      text
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 2)
+    );
+  const setA = toTokens(a);
+  const setB = toTokens(b);
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let shared = 0;
+  for (const tok of setA) {
+    if (setB.has(tok)) shared += 1;
+  }
+  const union = setA.size + setB.size - shared;
+  return union === 0 ? 0 : shared / union;
+}
+
 function pickNonRepeating(
   options: string[],
   resolved: ResolvedTurnContext,
   seedText: string
 ): string {
-  const recentReplies = (resolved.nextState.lastBotReplies ?? []).map((r) => r.trim());
+  const recentReplies = (resolved.nextState.lastBotReplies ?? [])
+    .slice(-4)
+    .map((r) => r.trim())
+    .filter(Boolean);
   const recentPrefixes = new Set(recentReplies.map((r) => r.slice(0, 120)));
   const lastReply = recentReplies[recentReplies.length - 1] ?? '';
   const lastOpener = lastReply.split(/[\s,!?.]+/)[0] ?? '';
 
-  // Prefer options that neither repeat a recent message nor open with the exact same first word
+  // Prefer options that neither repeat a recent message, share high semantic overlap, nor open with the same word
+  const semanticallyFresh = options.filter((opt) => {
+    const trimmed = opt.trim();
+    const opener = trimmed.split(/[\s,!?.]+/)[0] ?? '';
+    if (recentPrefixes.has(trimmed.slice(0, 120))) return false;
+    if (lastOpener && opener === lastOpener) return false;
+    return !recentReplies.some(
+      (prev) => prev.length >= 20 && computeSemanticOverlap(prev, trimmed) >= 0.72
+    );
+  });
+  if (semanticallyFresh.length > 0) {
+    return pickVariant(semanticallyFresh, seedText, resolved.nextState.turnCount ?? 0);
+  }
   const freshAndVaried = options.filter((opt) => {
     const trimmed = opt.trim();
     const opener = trimmed.split(/[\s,!?.]+/)[0] ?? '';
@@ -719,26 +763,26 @@ function buildMultiQuestionCombinedReply(params: {
     return null;
   }
 
-  const tail =
+  const isOptedOut = Boolean(resolved.nextState.optOutRequested);
+  const canOfferTrialLink =
+    !isOptedOut &&
     resolved.isTrialOrBooking &&
     !resolved.isExistingMember &&
-    !isTrialLinkRecentlySent(resolved.nextState)
-      ? ' רוצה שאשלח לך קישור להרשמה לאימון הניסיון?'
-      : resolved.isPricingTopic && !resolved.isExistingMember
-        ? ' איזה כיוון הכי מעניין אותך?'
-        : '';
+    !isTrialLinkRecentlySent(resolved.nextState);
+  const tail = canOfferTrialLink
+    ? ' רוצה שאשלח לך קישור להרשמה לאימון הניסיון?'
+    : !isOptedOut && resolved.isPricingTopic && !resolved.isExistingMember
+      ? ' איזה כיוון הכי מעניין אותך?'
+      : '';
 
   return {
     intent: 'multi_intent_combined',
     reply: maybeGreeting(`${namePrefix}${parts.join('\n')}${tail ? `\n${tail.trim()}` : ''}`, resolved),
-    questionType:
-      resolved.isTrialOrBooking &&
-      !resolved.isExistingMember &&
-      !isTrialLinkRecentlySent(resolved.nextState)
-        ? 'trial_payment_link_offer'
-        : resolved.isPricingTopic
-          ? 'pricing_menu'
-          : 'general',
+    questionType: canOfferTrialLink
+      ? 'trial_payment_link_offer'
+      : resolved.isPricingTopic
+        ? 'pricing_menu'
+        : 'general',
   };
 }
 
@@ -750,13 +794,13 @@ export function tryBuildFastReply(params: {
 }): FastReplyResult | null {
   const clean = normalizeHebrewText(params.userText);
   const matchText = normalizeForIntentMatching(params.userText);
-  if (!clean || clean.length > 220) {
+  if (!clean) {
     return null;
   }
 
   const { resolved, settings, freezeStatusSummary } = params;
 
-  // 0. Prompt-injection safety boundary (never leak secrets, never grant fake free plans)
+  // 0. Prompt-injection safety boundary (runs even on long messages > 220 chars!)
   if (resolved.isPromptInjectionSuspected) {
     return {
       intent: 'security_boundary',
@@ -766,7 +810,7 @@ export function tryBuildFastReply(params: {
     };
   }
 
-  // 0-opt. Respectful opt-out acknowledgement — immediately stops sales pushes & marks opt_out in state
+  // 0-opt. Respectful opt-out acknowledgement — runs even on long messages > 220 chars!
   if (resolved.isOptOutRequested) {
     return {
       intent: 'opt_out_ack',
@@ -776,8 +820,7 @@ export function tryBuildFastReply(params: {
     };
   }
 
-  // 0a. Health, pain, injury, or red-flag symptoms — empathy first, NEVER diagnose or determine fitness to train,
-  // clearly state studio is not a medical provider, advise doctor/emergency care when appropriate, and NEVER dump class occupancy.
+  // 0a. Health, pain, injury, or red-flag symptoms — runs even on long messages > 220 chars!
   if (resolved.healthPainLevel !== 'none' && !resolved.explicitHandoffRequested) {
     const namePrefix = getNaturalNamePrefix(resolved);
     const timeNote = resolved.healthMentionedTime
@@ -806,6 +849,11 @@ export function tryBuildFastReply(params: {
       reply: `${namePrefix}ממש מבאס לשמוע שכואב לך, ותודה ששיתפת 😕 הכי נכון עכשיו להקשיב לגוף ולא להתאמן בכוח על כאב. רק חשוב לנו להבהיר שאנחנו סטודיו לאימון ולא גורם רפואי, ולכן לא יכולים לאבחן, לתת ייעוץ רפואי או לקבוע כשירות לאימון. אם מדובר בכאב חריג, חזק, מחמיר או במשהו שמדאיג אותך, חשוב לא להסתמך על התשובה שלנו ומומלץ לפנות לרופא או לגורם רפואי מוסמך (ובמקרה חירום לשירותי החירום).${timeNote} אם נוח לך שאעביר לצוות בקשה לבדוק ביטול או דחייה של האימון, אפשר לכתוב לי "נציג". בינתיים — החלמה מהירה ורק בריאות!`,
       questionType: 'explicit_handoff',
     };
+  }
+
+  // Non-safety long messages (>220 chars) are handled by Gemini for nuanced context understanding
+  if (clean.length > 220) {
+    return null;
   }
 
   // 0a-2. Bot-error apology — take ownership calmly without arguing
@@ -1040,12 +1088,21 @@ export function tryBuildFastReply(params: {
     };
   }
 
+  const isOptedOut = Boolean(resolved.nextState.optOutRequested);
   // 1. Contextual "yes" / "no" based strictly on what the bot JUST asked
   if (resolved.isAffirmative && !resolved.isPricingTopic && !resolved.mentionedDay) {
     if (
       resolved.prevQuestionType === 'trial_payment_link_offer' ||
       resolved.prevQuestionType === 'trial_offer'
     ) {
+      if (isOptedOut) {
+        return {
+          intent: 'context_yes',
+          reply:
+            'בסדר גמור. אם תרצה לקבל קישור להרשמה או מידע ספציפי — רק תכתוב במפורש ואשלח.',
+          questionType: 'general',
+        };
+      }
       if (!resolved.nextState.trialLinkSent && !resolved.isExistingMember) {
         return {
           intent: 'trial_payment_link',
@@ -1062,9 +1119,14 @@ export function tryBuildFastReply(params: {
     }
     if (resolved.prevQuestionType === 'pricing_offer' || resolved.prevQuestionType === 'clarify_pricing') {
       if (studioIndex.usesCanonicalPricing) {
+        const isRushed = resolved.toneHint === 'rushed';
         return {
           intent: 'context_yes',
-          reply: buildPricingMenuText(Boolean(resolved.nextState.shownFullPricing)),
+          reply: buildPricingMenuText(
+            Boolean(resolved.nextState.shownFullPricing) || isRushed,
+            !isRushed,
+            isOptedOut
+          ),
           questionType: 'pricing_menu',
         };
       }
@@ -1077,6 +1139,13 @@ export function tryBuildFastReply(params: {
       };
     }
     if (resolved.prevQuestionType === 'small_talk') {
+      if (isOptedOut) {
+        return {
+          intent: 'context_yes',
+          reply: 'בסדר גמור. אם תצטרך מידע על שעות או מסלולים — תוכל לכתוב כאן בכל זמן.',
+          questionType: 'general',
+        };
+      }
       return {
         intent: 'context_yes',
         reply: 'יאללה מעולה! בא לך שאשלח את לוח האימונים או את המחירים?',
@@ -1084,6 +1153,13 @@ export function tryBuildFastReply(params: {
       };
     }
     if (resolved.nextState.activePlan === 'annual') {
+      if (isOptedOut) {
+        return {
+          intent: 'context_yes',
+          reply: 'המנוי השנתי (UNLIMITED) הוא 335 ₪ לחודש בהוראת קבע מתחדשת שלא תופסת מסגרת אשראי.',
+          questionType: 'general',
+        };
+      }
       return {
         intent: 'context_yes',
         reply: 'מעולה. המנוי השנתי (UNLIMITED) הוא 335 ₪ לחודש בהוראת קבע מתחדשת שלא תופסת מסגרת אשראי. להסדרת ההצטרפות מול הצוות — תרצה שאעביר אותך לנציג אנושי?',
@@ -1134,6 +1210,13 @@ export function tryBuildFastReply(params: {
     !resolved.mentionedDay &&
     !resolved.isTrialPaymentLinkRequest
   ) {
+    if (isOptedOut) {
+      return {
+        intent: 'positive_momentum',
+        reply: 'שמח שזה עזר. אם תרצה לבדוק מידע נוסף על הסטודיו — אפשר לכתוב כאן.',
+        questionType: 'general',
+      };
+    }
     const activePlan = resolved.nextState.activePlan;
     if (activePlan === 'trial' && !resolved.nextState.trialLinkSent && !resolved.isExistingMember) {
       return {
@@ -1762,9 +1845,20 @@ export function tryBuildFastReply(params: {
       const asksIfCostsMoney = /עולה\s+כסף|בחינם|חינם|בתשלום|כמה/.test(matchText);
       const isBare50 = resolved.detectedPriceAmount === 50;
       const isShortTrialEcho = /^(?:אימון\s+)?ניסיון[!.?\s]*$/i.test(matchText);
+      const linkSentRecently = isTrialLinkRecentlySent(resolved.nextState);
+
+      if (isOptedOut) {
+        return {
+          intent: 'pricing_trial',
+          reply: maybeGreeting(
+            `אימון ניסיון חד-פעמי בסטודיו עולה ${TRIAL_PRICE_NIS} ₪.`,
+            resolved
+          ),
+          questionType: 'general',
+        };
+      }
 
       // Bare "50₪" / "50 שקל" right after trial/link context: acknowledge clearly, DO NOT re-ask which plan!
-      const linkSentRecently = isTrialLinkRecentlySent(resolved.nextState);
       if (isBare50) {
         if (linkSentRecently) {
           return {
@@ -1940,6 +2034,13 @@ export function tryBuildFastReply(params: {
         resolved.prevTopic === 'registration_request' ||
         resolved.prevTopic === 'trial_payment_link'
       ) {
+        if (isOptedOut) {
+          return {
+            intent: 'pricing_trial',
+            reply: `אימון הניסיון עולה ${TRIAL_PRICE_NIS} ₪ חד-פעמי.`,
+            questionType: 'general',
+          };
+        }
         const linkSentRecently = isTrialLinkRecentlySent(resolved.nextState);
         return {
           intent: 'pricing_trial',
@@ -1957,9 +2058,21 @@ export function tryBuildFastReply(params: {
         return {
           intent: 'pricing_clarify',
           reply: shownFull
-            ? 'על איזה מסלול ספציפי בא לך להתמקד — חודשי, תלת-חודשי, חצי-שנתי, שנתי, כרטיסייה או ניסיון?'
-            : buildPricingMenuText(true, includeStandingOrder),
+            ? isOptedOut
+              ? buildPricingMenuText(true, includeStandingOrder && resolved.toneHint !== 'rushed', true)
+              : 'על איזה מסלול ספציפי בא לך להתמקד — חודשי, תלת-חודשי, חצי-שנתי, שנתי, כרטיסייה או ניסיון?'
+            : buildPricingMenuText(true, includeStandingOrder && resolved.toneHint !== 'rushed', isOptedOut),
           questionType: 'clarify_pricing',
+        };
+      }
+      if (isOptedOut || resolved.toneHint === 'rushed') {
+        return {
+          intent: 'pricing_all',
+          reply: maybeGreeting(
+            buildPricingMenuText(true, false, isOptedOut),
+            resolved
+          ),
+          questionType: 'pricing_menu',
         };
       }
       return {
@@ -1972,10 +2085,14 @@ export function tryBuildFastReply(params: {
       };
     }
 
-    // General pricing inquiry — compact if full pricing was already shown earlier in the thread
+    // General pricing inquiry — compact if full pricing was already shown earlier or customer is rushed
+    const isRushed = resolved.toneHint === 'rushed';
     return {
       intent: 'pricing_all',
-      reply: maybeGreeting(buildPricingMenuText(shownFull, includeStandingOrder), resolved),
+      reply: maybeGreeting(
+        buildPricingMenuText(shownFull || isRushed, includeStandingOrder && !isRushed, isOptedOut),
+        resolved
+      ),
       questionType: 'pricing_menu',
     };
   }

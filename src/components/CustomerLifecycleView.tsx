@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarOff,
@@ -173,32 +173,62 @@ export function CustomerLifecycleView() {
     void loadSnapshot();
   }, [loadSnapshot]);
 
+  const noticeTimerRef = useRef<number | null>(null);
+  const selectedProfilePhoneRef = useRef<string | null>(null);
+  selectedProfilePhoneRef.current = selectedProfile?.normalizedPhone ?? null;
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice((prev) => (prev === msg ? null : prev)), 4000);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice((prev) => (prev === msg ? null : prev));
+    }, 4000);
   }, []);
 
   const handleSelectProfile = async (profile: CustomerLifecycle360Profile) => {
+    const reqPhone = profile.normalizedPhone;
+    selectedProfilePhoneRef.current = reqPhone;
     setSelectedProfile(profile);
     setCorrectNameInput(profile.verifiedName.value ?? '');
     setClassPreviewResult(null);
     try {
-      const detail = await api.getLifecycleProfile(profile.normalizedPhone);
+      const detail = await api.getLifecycleProfile(reqPhone);
+      if (selectedProfilePhoneRef.current !== reqPhone) return;
       setSelectedProfile(detail.profile);
       setOnboardingDrafts(detail.onboardingDrafts);
     } catch {
+      if (selectedProfilePhoneRef.current !== reqPhone) return;
       setOnboardingDrafts([]);
     }
   };
 
   const handleCorrectProfile = async () => {
     if (!selectedProfile || !correctNameInput.trim()) return;
+    const reqPhone = selectedProfile.normalizedPhone;
     try {
-      await api.correctLifecycleProfile(selectedProfile.normalizedPhone, {
+      await api.correctLifecycleProfile(reqPhone, {
         verifiedName: correctNameInput.trim(),
       });
       showNotice('השם עודכן ונשמר עם מקור "נמסר ע״י הלקוח".');
-      await loadSnapshot();
+      const [_, detail] = await Promise.all([
+        loadSnapshot(),
+        api.getLifecycleProfile(reqPhone).catch(() => null),
+      ]);
+      if (detail && selectedProfilePhoneRef.current === reqPhone) {
+        setSelectedProfile(detail.profile);
+        setCorrectNameInput(detail.profile.verifiedName.value ?? '');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בעדכון פרטים.');
     }

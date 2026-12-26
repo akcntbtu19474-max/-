@@ -813,12 +813,27 @@ apiRouter.put('/settings', (req: Request, res: Response) => {
 
   const updated = updateBotSettings({
     isActive: nextActive,
-    botName: asBoundedString(body.botName, 120),
-    personality: asBoundedString(body.personality, 1500),
-    systemInstructions: asBoundedString(body.systemInstructions, 4000),
-    businessInfo: asBoundedString(body.businessInfo, 8000),
-    pricingInfo: asBoundedString(body.pricingInfo, 4000),
-    workingHours: asBoundedString(body.workingHours, 4000),
+    botName: typeof body.botName === 'string' ? asBoundedString(body.botName, 120) : previous.botName,
+    personality:
+      typeof body.personality === 'string'
+        ? asBoundedString(body.personality, 1500)
+        : previous.personality,
+    systemInstructions:
+      typeof body.systemInstructions === 'string'
+        ? asBoundedString(body.systemInstructions, 4000)
+        : previous.systemInstructions,
+    businessInfo:
+      typeof body.businessInfo === 'string'
+        ? asBoundedString(body.businessInfo, 8000)
+        : previous.businessInfo,
+    pricingInfo:
+      typeof body.pricingInfo === 'string'
+        ? asBoundedString(body.pricingInfo, 4000)
+        : previous.pricingInfo,
+    workingHours:
+      typeof body.workingHours === 'string'
+        ? asBoundedString(body.workingHours, 4000)
+        : previous.workingHours,
     handoffAlertPhone: nextHandoffAlertPhone,
     handoffAlertPhones: nextHandoffAlertPhones,
   });
@@ -1198,7 +1213,6 @@ function mapSafeArboxError(
 
 apiRouter.get('/arbox/hold-reasons', async (_req: Request, res: Response) => {
   setNoStoreHeaders(res);
-  res.setHeader('Cache-Control', 'no-store');
   try {
     const result = await arboxService.getHoldReasons();
     if (!result.ok) {
@@ -1235,7 +1249,6 @@ apiRouter.get('/arbox/hold-reasons', async (_req: Request, res: Response) => {
 
 apiRouter.get('/arbox/holds', async (req: Request, res: Response) => {
   setNoStoreHeaders(res);
-  res.setHeader('Cache-Control', 'no-store');
 
   const rawMembershipUserId =
     typeof req.query.membership_user_id === 'string'
@@ -2327,4 +2340,9 @@ apiRouter.get('/events', (req: Request, res: Response) => {
 
   req.on('close', cleanup);
   req.on('error', cleanup);
+});
+
+// Return JSON 404 for unknown API endpoints instead of falling through to SPA index.html
+apiRouter.use((_req: Request, res: Response) => {
+  res.status(404).json({ error: 'נתיב API לא נמצא.' });
 });

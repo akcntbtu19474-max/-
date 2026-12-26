@@ -78,6 +78,8 @@ const summaryGenerationMap = new Map<string, number>();
 
 let flushInFlight = false;
 let flushPendingAgain = false;
+let flushIgnoreBackoffAgain = false;
+let flushLimitAgain = 0;
 let schedulerTimer: NodeJS.Timeout | null = null;
 let transportGetter: (() => ManagerAlertTransport) | null = null;
 let activeAlertTransport: ManagerAlertTransport | null = null;
@@ -1101,10 +1103,16 @@ export async function flushPendingManagerAlerts(
   }
   if (flushInFlight) {
     flushPendingAgain = true;
+    if (options?.ignoreBackoff) flushIgnoreBackoffAgain = true;
+    if (options?.limit && options.limit > flushLimitAgain) {
+      flushLimitAgain = options.limit;
+    }
     return { attempted: 0, sent: 0, retried: 0, failed: 0 };
   }
 
   flushInFlight = true;
+  let nextIgnoreBackoff = options?.ignoreBackoff ?? false;
+  let nextLimit = options?.limit ?? 30;
   let attempted = 0;
   let sent = 0;
   let retried = 0;
@@ -1113,7 +1121,11 @@ export async function flushPendingManagerAlerts(
   try {
     do {
       flushPendingAgain = false;
-      const due = listDuePendingManagerAlerts(options?.limit ?? 30, options?.ignoreBackoff ?? false);
+      const runIgnoreBackoff = nextIgnoreBackoff;
+      const runLimit = nextLimit;
+      nextIgnoreBackoff = false;
+      nextLimit = 30;
+      const due = listDuePendingManagerAlerts(runLimit, runIgnoreBackoff);
       if (due.length === 0 || !transport.isConnected()) break;
 
       // Deliver alerts across recipients concurrently in bounded waves so a failure or slow send
@@ -1187,8 +1199,20 @@ export async function flushPendingManagerAlerts(
           }
         }
       }
+      if (flushPendingAgain) {
+        if (flushIgnoreBackoffAgain) {
+          nextIgnoreBackoff = true;
+          flushIgnoreBackoffAgain = false;
+        }
+        if (flushLimitAgain > 0) {
+          nextLimit = Math.max(nextLimit, flushLimitAgain);
+          flushLimitAgain = 0;
+        }
+      }
     } while (flushPendingAgain && transport.isConnected());
   } finally {
+    flushIgnoreBackoffAgain = false;
+    flushLimitAgain = 0;
     flushInFlight = false;
   }
 
