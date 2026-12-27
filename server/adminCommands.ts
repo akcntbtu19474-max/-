@@ -10,7 +10,13 @@ import {
 import {
   formatDailyReportMessage,
   getManagerConversationSummaryPreview,
+  getSystemAlertRecipients,
 } from './alertService.ts';
+import {
+  computeSystemHealthScore,
+  detectKnowledgeGaps,
+  detectProactiveIssuesAndFailures,
+} from './intelligenceLabDb.ts';
 import {
   getDatabaseHealthInfo,
   listBackups,
@@ -184,63 +190,697 @@ function formatUptimeHe(ms: number): string {
   return parts.join(' ');
 }
 
+export type AdminCommandCategory =
+  | 'עזרה ומדריך'
+  | 'מערכת ובריאות'
+  | 'דוחות וסטטיסטיקות'
+  | 'לקוחות, שיחות ולידים'
+  | 'בינה מלאכותית ואיכות'
+  | 'שליטה בבוט ובשיחות'
+  | 'התראות ושני מנהלים'
+  | 'מידע רשמי'
+  | 'הקפאות והחזרות';
+
+export interface AdminCommandDefinition {
+  id: string;
+  name: string;
+  aliases: string[];
+  category: AdminCommandCategory;
+  description: string;
+  syntax: string;
+  example: string;
+  readOnly: boolean;
+  requiresConfirm: boolean;
+  hasParams: boolean;
+  supportsBareHebrew: boolean;
+  errorHint?: string;
+}
+
+export const ADMIN_COMMAND_REGISTRY: AdminCommandDefinition[] = [
+  {
+    id: 'help_menu',
+    name: '!פקודות',
+    aliases: ['!פקדות', '!עזרה', 'פקודות', 'פקודות עזרה'],
+    category: 'עזרה ומדריך',
+    description: 'מציג את קטלוג פקודות המנהל המלא לפי קטגוריות.',
+    syntax: '!פקודות | פקודות | פקודות עזרה',
+    example: 'פקודות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'help_search',
+    name: 'פקודות חיפוש',
+    aliases: ['!פקודות חיפוש'],
+    category: 'עזרה ומדריך',
+    description: 'מחפש פקודות ניהול לפי מילה חופשית או נושא.',
+    syntax: 'פקודות חיפוש [מילה]',
+    example: 'פקודות חיפוש התראות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: true,
+    supportsBareHebrew: true,
+    errorHint: '⚠️ שימוש תקין: פקודות חיפוש [מילה]. לדוגמה: פקודות חיפוש סטטוס',
+  },
+  {
+    id: 'help_category',
+    name: 'פקודות קטגוריה',
+    aliases: ['!פקודות קטגוריה'],
+    category: 'עזרה ומדריך',
+    description: 'מציג פקודות בקטגוריה מסוימת (מערכת, דוחות, שיחות, AI, התראות, הקפאות).',
+    syntax: 'פקודות קטגוריה [שם]',
+    example: 'פקודות קטגוריה התראות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: true,
+    supportsBareHebrew: true,
+    errorHint: '⚠️ שימוש תקין: פקודות קטגוריה [שם]. לדוגמה: פקודות קטגוריה מערכת',
+  },
+  {
+    id: 'help_command',
+    name: 'פקודה',
+    aliases: ['!פקודה'],
+    category: 'עזרה ומדריך',
+    description: 'מציג הסבר מפורט, תחביר, דוגמה והרשאות עבור פקודה מסוימת.',
+    syntax: 'פקודה [שם]',
+    example: 'פקודה !השהה',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: true,
+    supportsBareHebrew: true,
+    errorHint: '⚠️ שימוש תקין: פקודה [שם]. לדוגמה: פקודה סטטוס',
+  },
+  {
+    id: 'status_main',
+    name: '!סטטוס',
+    aliases: ['!סטוטס', '!סטטס', 'סטטוס בוט'],
+    category: 'מערכת ובריאות',
+    description: 'מצב כללי של הבוט, WhatsApp, Gemini, תקלות והתראות ממתינות.',
+    syntax: '!סטטוס | סטטוס בוט',
+    example: 'סטטוס בוט',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'status_whatsapp',
+    name: '!חיבור',
+    aliases: ['!חיבר', 'סטטוס וואטסאפ'],
+    category: 'מערכת ובריאות',
+    description: 'פרטי חיבור WhatsApp, מצב סשן ושגיאה אחרונה מסוננת.',
+    syntax: '!חיבור | סטטוס וואטסאפ',
+    example: 'סטטוס וואטסאפ',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'status_arbox',
+    name: '!ארבוקס',
+    aliases: ['!ארבקס', '!ארבקוס', '!arbox'],
+    category: 'מערכת ובריאות',
+    description: 'סטטוס סנכרון, אימונים, עדכניות נתונים ויכולות הקפאה מול Arbox.',
+    syntax: '!ארבוקס',
+    example: '!ארבוקס',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'system_health',
+    name: '!בריאות',
+    aliases: ['!בריות', 'בריאות מערכת'],
+    category: 'מערכת ובריאות',
+    description: 'בריאות שרת, SQLite, זיכרון, זמן פעילות, ציון בריאות 0-100 ותור התראות.',
+    syntax: '!בריאות | בריאות מערכת',
+    example: 'בריאות מערכת',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'system_faults',
+    name: '!תקלות',
+    aliases: ['!תקלה', 'מה נכשל לאחרונה'],
+    category: 'מערכת ובריאות',
+    description: 'תקלות פעילות ושגיאות אחרונות מסוננות מסודות.',
+    syntax: '!תקלות | מה נכשל לאחרונה',
+    example: 'מה נכשל לאחרונה',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'system_anomalies',
+    name: 'הצג חריגות',
+    aliases: ['!חריגות', 'מה דורש טיפול'],
+    category: 'מערכת ובריאות',
+    description: 'מציג חריגות פרואקטיביות, פריטים ממתינים והתראות הדורשים תשומת לב מנהל.',
+    syntax: 'מה דורש טיפול | הצג חריגות',
+    example: 'מה דורש טיפול',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'system_logs',
+    name: '!לוגים',
+    aliases: ['!לוג'],
+    category: 'מערכת ובריאות',
+    description: '10 לוגי פעילות אחרונים מסוננים ממפתחות וסודות.',
+    syntax: '!לוגים',
+    example: '!לוגים',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'system_backup',
+    name: '!גיבוי',
+    aliases: ['!בקאפ', '!גיבויים'],
+    category: 'מערכת ובריאות',
+    description: 'מצב קבצי גיבוי ותקינות DB (קריאה בלבד).',
+    syntax: '!גיבוי',
+    example: '!גיבוי',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'report_today',
+    name: '!היום',
+    aliases: ['מה קרה היום'],
+    category: 'דוחות וסטטיסטיקות',
+    description: 'סיכום פעילות להיום לפי שעון ישראל (לקוחות, הודעות, בקשות נציג ושגיאות).',
+    syntax: '!היום | מה קרה היום',
+    example: 'מה קרה היום',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'report_daily',
+    name: '!דוח',
+    aliases: ['!דוחיומי', '!דו״ח', "!דו'ח", 'דוח יומי'],
+    category: 'דוחות וסטטיסטיקות',
+    description: 'דוח פעילות יומי מלא עם לקוחות חדשים ונושאים מובילים.',
+    syntax: '!דוח | דוח יומי',
+    example: 'דוח יומי',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'queues_status',
+    name: '!תורים',
+    aliases: ['!תור'],
+    category: 'דוחות וסטטיסטיקות',
+    description: 'עומס שיחות, הודעות ותורי התראות מנהל.',
+    syntax: '!תורים',
+    example: '!תורים',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'customers_summary',
+    name: '!לקוחות',
+    aliases: ['!לקוח'],
+    category: 'לקוחות, שיחות ולידים',
+    description: 'סיכום מספרי של אנשי קשר, לקוחות CRM, לידים, שיחות והודעות.',
+    syntax: '!לקוחות',
+    example: '!לקוחות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'customers_new',
+    name: '!חדשים',
+    aliases: ['!חדש'],
+    category: 'לקוחות, שיחות ולידים',
+    description: '8 אנשי הקשר החדשים האחרונים במערכת.',
+    syntax: '!חדשים',
+    example: '!חדשים',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'conversations_recent',
+    name: '!שיחות',
+    aliases: ['!שיח'],
+    category: 'לקוחות, שיחות ולידים',
+    description: 'השיחות הפעילות האחרונות ומצב בוט/נציג לכל שיחה.',
+    syntax: '!שיחות',
+    example: '!שיחות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'conversations_waiting',
+    name: 'שיחות ממתינות',
+    aliases: ['!ממתינות'],
+    category: 'לקוחות, שיחות ולידים',
+    description: 'מציג שיחות שהודעתן האחרונה מלקוח טרם נענתה או ממתינות לנציג.',
+    syntax: 'שיחות ממתינות',
+    example: 'שיחות ממתינות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'conversation_summary',
+    name: '!סיכום',
+    aliases: ['סיכום שיחות'],
+    category: 'לקוחות, שיחות ולידים',
+    description: 'מציג סיכום מובנה של השיחה הפעילה האחרונה.',
+    syntax: '!סיכום | סיכום שיחות',
+    example: 'סיכום שיחות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'leads_recent',
+    name: '!לידים',
+    aliases: ['!ליד', 'לידים חדשים'],
+    category: 'לקוחות, שיחות ולידים',
+    description: 'מציג את 8 הלידים האחרונים במערכת וסטטוס כל ליד.',
+    syntax: '!לידים | לידים חדשים',
+    example: 'לידים חדשים',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'tasks_summary',
+    name: '!משימות',
+    aliases: ['!משימה'],
+    category: 'לקוחות, שיחות ולידים',
+    description: 'סיכום משימות פתוחות, בטיפול ובאיחור.',
+    syntax: '!משימות',
+    example: '!משימות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'search_phone',
+    name: '!חיפוש',
+    aliases: ['!חיפוס'],
+    category: 'לקוחות, שיחות ולידים',
+    description: 'חיפוש לקוח ושיחה לפי מספר טלפון.',
+    syntax: '!חיפוש 05XXXXXXXX',
+    example: '!חיפוש 0501234567',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: true,
+    supportsBareHebrew: false,
+    errorHint: '⚠️ שימוש תקין: !חיפוש 05XXXXXXXX',
+  },
+  {
+    id: 'view_conversation',
+    name: '!שיחה',
+    aliases: [],
+    category: 'לקוחות, שיחות ולידים',
+    description: 'צפייה ב-8 ההודעות האחרונות של שיחה לפי מספר טלפון.',
+    syntax: '!שיחה 05XXXXXXXX',
+    example: '!שיחה 0501234567',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: true,
+    supportsBareHebrew: false,
+    errorHint: '⚠️ שימוש תקין: !שיחה 05XXXXXXXX',
+  },
+  {
+    id: 'ai_status',
+    name: '!גמיני',
+    aliases: ['!גמינ', 'סטטוס AI', 'סטטוס ai'],
+    category: 'בינה מלאכותית ואיכות',
+    description: 'סטטוס Gemini AI, שיהוי, Timeouts ו-Fallbacks.',
+    syntax: '!גמיני | סטטוס AI',
+    example: 'סטטוס AI',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'ai_ping',
+    name: '!בדיקתAI',
+    aliases: ['!בדיקתai', '!בדיקהai'],
+    category: 'בינה מלאכותית ואיכות',
+    description: 'מבצע בדיקת זמינות חיה של Gemini AI.',
+    syntax: '!בדיקתAI',
+    example: '!בדיקתAI',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'quality_score',
+    name: 'ציון איכות',
+    aliases: ['!איכות'],
+    category: 'בינה מלאכותית ואיכות',
+    description: 'מציג את ציון בריאות ואיכות המערכת (0-100) והמרכיבים המרכזיים.',
+    syntax: 'ציון איכות',
+    example: 'ציון איכות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'knowledge_gaps',
+    name: 'פערי ידע',
+    aliases: ['!פערים'],
+    category: 'בינה מלאכותית ואיכות',
+    description: 'מזהה שאלות חוזרות או פערים שדורשים הרחבת מאגר הידע (קריאה בלבד).',
+    syntax: 'פערי ידע',
+    example: 'פערי ידע',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'alerts_queue',
+    name: '!התראות',
+    aliases: ['!התראה'],
+    category: 'התראות ושני מנהלים',
+    description: 'מצב תור התראות המנהל ו-5 ההתראות האחרונות.',
+    syntax: '!התראות',
+    example: '!התראות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'alerts_failed',
+    name: 'התראות שנכשלו',
+    aliases: ['!התראותנכשלו'],
+    category: 'התראות ושני מנהלים',
+    description: 'מציג התראות מנהל שנכשלו סופית או פג תוקפן (ללא חשיפת מספרי מנהלים).',
+    syntax: 'התראות שנכשלו',
+    example: 'התראות שנכשלו',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'alerts_pending',
+    name: 'התראות ממתינות',
+    aliases: ['!התראותממתינות'],
+    category: 'התראות ושני מנהלים',
+    description: 'מציג התראות מנהל הממתינות לשליחה או לניסיון חוזר.',
+    syntax: 'התראות ממתינות',
+    example: 'התראות ממתינות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'alerts_two_managers_check',
+    name: 'בדיקת שני מנהלים',
+    aliases: ['!בדיקתמנהלים'],
+    category: 'התראות ושני מנהלים',
+    description: 'בדיקת מוכנות תפעולית לשליחה לשני המנהלים (קריאה בלבד, ללא שליחת הודעה).',
+    syntax: 'בדיקת שני מנהלים',
+    example: 'בדיקת שני מנהלים',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: true,
+  },
+  {
+    id: 'bot_mode',
+    name: '!מצבבוט',
+    aliases: ['!מצב'],
+    category: 'שליטה בבוט ובשיחות',
+    description: 'מציג אם המענה האוטומטי פעיל או מושהה וכמה שיחות במצב נציג.',
+    syntax: '!מצבבוט',
+    example: '!מצבבוט',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'bot_enable',
+    name: '!הפעל',
+    aliases: ['!הפעלה'],
+    category: 'שליטה בבוט ובשיחות',
+    description: 'מפעיל מחדש את המענה האוטומטי הגלובלי של הבוט.',
+    syntax: '!הפעל',
+    example: '!הפעל',
+    readOnly: false,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'bot_pause',
+    name: '!השהה',
+    aliases: ['!השה'],
+    category: 'שליטה בבוט ובשיחות',
+    description: 'משהה את המענה האוטומטי של הבוט (דורש !אישור).',
+    syntax: '!השהה',
+    example: '!השהה',
+    readOnly: false,
+    requiresConfirm: true,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'agents_info',
+    name: '!נציגים',
+    aliases: ['!נציג'],
+    category: 'שליטה בבוט ובשיחות',
+    description: 'מציג שיחות במצב נציג אנושי ומצב מנהלים מורשים.',
+    syntax: '!נציגים',
+    example: '!נציגים',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'conv_takeover',
+    name: '!סגירה',
+    aliases: ['!סגרה'],
+    category: 'שליטה בבוט ובשיחות',
+    description: 'מעביר שיחה למצב נציג אנושי (סגירה למענה בוט, דורש !אישור).',
+    syntax: '!סגירה 05XXXXXXXX',
+    example: '!סגירה 0501234567',
+    readOnly: false,
+    requiresConfirm: true,
+    hasParams: true,
+    supportsBareHebrew: false,
+    errorHint: '⚠️ שימוש תקין: !סגירה 05XXXXXXXX',
+  },
+  {
+    id: 'conv_return_bot',
+    name: '!חזרהלבוט',
+    aliases: ['!חזרה'],
+    category: 'שליטה בבוט ובשיחות',
+    description: 'מחזיר שיחה לטיפול הבוט האוטומטי (דורש !אישור).',
+    syntax: '!חזרהלבוט 05XXXXXXXX',
+    example: '!חזרהלבוט 0501234567',
+    readOnly: false,
+    requiresConfirm: true,
+    hasParams: true,
+    supportsBareHebrew: false,
+    errorHint: '⚠️ שימוש תקין: !חזרהלבוט 05XXXXXXXX',
+  },
+  {
+    id: 'confirm_cancel',
+    name: '!אישור / !ביטול',
+    aliases: ['!אישור', '!ביטול'],
+    category: 'שליטה בבוט ובשיחות',
+    description: 'מאשר או מבטל פעולה רגישה ממתינה שהותחלה על ידי אותו מנהל (תוקף 2 דק׳).',
+    syntax: '!אישור | !ביטול',
+    example: '!אישור',
+    readOnly: false,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'studio_knowledge',
+    name: '!ידע',
+    aliases: [],
+    category: 'מידע רשמי',
+    description: 'תקציר המידע הרשמי של No Limits Studio.',
+    syntax: '!ידע',
+    example: '!ידע',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'studio_prices',
+    name: '!מחירים',
+    aliases: ['!מחיר'],
+    category: 'מידע רשמי',
+    description: 'מחירון No Limits הרשמי.',
+    syntax: '!מחירים',
+    example: '!מחירים',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'studio_location',
+    name: '!מיקום',
+    aliases: ['!מיקם', '!כתובת'],
+    category: 'מידע רשמי',
+    description: 'כתובת הסטודיו וקישור ניווט Google Maps.',
+    syntax: '!מיקום',
+    example: '!מיקום',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'studio_schedule',
+    name: '!שעות',
+    aliases: ['!שעה'],
+    category: 'מידע רשמי',
+    description: 'לוח האימונים השבועי הרשמי.',
+    syntax: '!שעות',
+    example: '!שעות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'freeze_list',
+    name: '!הקפאות',
+    aliases: ['!החזרות'],
+    category: 'הקפאות והחזרות',
+    description: 'רשימת בקשות הקפאה או החזרה מהקפאה.',
+    syntax: '!הקפאות | !החזרות',
+    example: '!הקפאות',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: false,
+    supportsBareHebrew: false,
+  },
+  {
+    id: 'freeze_details',
+    name: '!הקפאה / !החזרה',
+    aliases: ['!הקפאה', '!החזרה'],
+    category: 'הקפאות והחזרות',
+    description: 'צפייה בפרטי בקשת הקפאה או החזרה לפי קוד.',
+    syntax: '!הקפאה פרטים FREEZE-XXXX',
+    example: '!הקפאה פרטים FREEZE-0001',
+    readOnly: true,
+    requiresConfirm: false,
+    hasParams: true,
+    supportsBareHebrew: false,
+    errorHint: '⚠️ שימוש תקין: !הקפאה פרטים FREEZE-0001 | !החזרה פרטים UNFREEZE-0001',
+  },
+  {
+    id: 'freeze_decision',
+    name: '!אשר / !דחה',
+    aliases: ['!אשר', '!דחה'],
+    category: 'הקפאות והחזרות',
+    description: 'אישור או דחיית בקשת הקפאה/החזרה (דורש !אישור).',
+    syntax: '!אשר הקפאה FREEZE-XXXX | !דחה הקפאה FREEZE-XXXX [סיבה]',
+    example: '!אשר הקפאה FREEZE-0001',
+    readOnly: false,
+    requiresConfirm: true,
+    hasParams: true,
+    supportsBareHebrew: false,
+    errorHint: '⚠️ שימוש תקין: !אשר הקפאה FREEZE-0001 | !דחה הקפאה FREEZE-0001 [סיבה]',
+  },
+];
+
+export function getAdminCommandCatalogData(): {
+  total: number;
+  readOnlyCount: number;
+  requiresConfirmCount: number;
+  categories: AdminCommandCategory[];
+  commands: AdminCommandDefinition[];
+} {
+  const categories = Array.from(new Set(ADMIN_COMMAND_REGISTRY.map((c) => c.category)));
+  return {
+    total: ADMIN_COMMAND_REGISTRY.length,
+    readOnlyCount: ADMIN_COMMAND_REGISTRY.filter((c) => c.readOnly).length,
+    requiresConfirmCount: ADMIN_COMMAND_REGISTRY.filter((c) => c.requiresConfirm).length,
+    categories,
+    commands: ADMIN_COMMAND_REGISTRY,
+  };
+}
+
 function formatCommandsCatalog(): string {
+  const byCategory = new Map<AdminCommandCategory, AdminCommandDefinition[]>();
+  for (const def of ADMIN_COMMAND_REGISTRY) {
+    const arr = byCategory.get(def.category) ?? [];
+    arr.push(def);
+    byCategory.set(def.category, arr);
+  }
+  const lines: string[] = [
+    `📋 מרכז פקודות ניהול — No Limits Bot (${ADMIN_COMMAND_REGISTRY.length} פקודות)`,
+    'זמינות למנהלים מורשים בלבד. ניתן לשלוח עם ! או בעברית חופשית לפקודות קריאה.',
+    '',
+  ];
+  for (const [cat, defs] of byCategory) {
+    lines.push(`▸ ${cat}:`);
+    for (const d of defs) {
+      const flag = d.requiresConfirm ? ' [דורש !אישור]' : '';
+      lines.push(`• ${d.name} — ${d.description}${flag}`);
+    }
+    lines.push('');
+  }
+  lines.push('💡 חיפוש ופירוט: "פקודות חיפוש [מילה]" | "פקודות קטגוריה [שם]" | "פקודה [שם]"');
+  return lines.join('\n');
+}
+
+function formatCommandDetail(def: AdminCommandDefinition): string {
   return [
-    '📋 פקודות ניהול — No Limits Bot',
-    '',
-    '1️⃣ מערכת ובריאות:',
-    '• !פקודות — רשימת כל הפקודות',
-    '• !סטטוס — מצב כללי של הבוט, השרת והחיבור',
-    '• !חיבור — פרטי חיבור WhatsApp והמספר המחובר',
-    '• !ארבוקס — סטטוס סנכרון, אימונים ושגיאות מול Arbox',
-    '• !בריאות — בריאות DB, זיכרון, זמן פעילות ותור',
-    '• !תקלות — תקלות פעילות ואחרונות במערכת',
-    '• !לוגים — לוגים אחרונים (מסוננים מסודות)',
-    '• !גיבוי — מצב גיבויים ותקינות (קריאה בלבד)',
-    '',
-    '2️⃣ דוחות וסטטיסטיקות:',
-    '• !היום — סיכום פעילות להיום (שעון ישראל)',
-    '• !דוח — דוח פעילות יומי מלא',
-    '• !התראות — מצב תור התראות המנהל',
-    '• !תורים — עומס שיחות, הודעות ותורי התראות',
-    '',
-    '3️⃣ לקוחות, שיחות ולידים:',
-    '• !לקוחות — סיכום לקוחות ואנשי קשר במערכת',
-    '• !חדשים — הלקוחות החדשים האחרונים',
-    '• !שיחות — השיחות הפעילות האחרונות',
-    '• !סיכום — סיכום השיחה הפעילה האחרונה',
-    '• !לידים — לידים אחרונים מהמערכת',
-    '• !משימות — סיכום משימות פתוחות, בטיפול ובאיחור',
-    '• !חיפוש 05XXXXXXXX — חיפוש לקוח/שיחה לפי מספר',
-    '• !שיחה 05XXXXXXXX — צפייה בהודעות אחרונות בשיחה',
-    '',
-    '4️⃣ Gemini / AI:',
-    '• !גמיני — סטטוס Gemini, שיהוי ו-Timeouts',
-    '• !בדיקתAI — בדיקת זמינות חיה של Gemini',
-    '',
-    '5️⃣ שליטה בבוט ובשיחות (פעולות רגישות דורשות אישור):',
-    '• !מצבבוט — האם הבוט פעיל או מושהה',
-    '• !הפעל — הפעלת מענה אוטומטי של הבוט',
-    '• !השהה — השהיית הבוט (דורש !אישור)',
-    '• !נציגים — שיחות במצב נציג אנושי ומספרי התרעה',
-    '• !סגירה 05XXXXXXXX — העברת שיחה למצב נציג/סגירה למענה בוט (דורש !אישור)',
-    '• !חזרהלבוט 05XXXXXXXX — החזרת שיחה לטיפול הבוט (דורש !אישור)',
-    '• !אישור / !ביטול — אישור או ביטול פעולה ממתינה (תוקף 2 דק׳)',
-    '',
-    '6️⃣ מידע רשמי של הסטודיו:',
-    '• !ידע — תקציר המידע הרשמי בבוט',
-    '• !מחירים — מחירון No Limits הרשמי',
-    '• !מיקום — כתובת וניווט Google Maps',
-    '• !שעות — לוח האימונים השבועי',
-    '',
-    '7️⃣ בקשות הקפאה והחזרת מנוי (מנהלים מורשים בלבד):',
-    '• !הקפאות — רשימת בקשות הקפאה | !החזרות — רשימת בקשות החזרה מהקפאה',
-    '• !הקפאה פרטים FREEZE-XXXX | !החזרה פרטים UNFREEZE-XXXX',
-    '• !אשר הקפאה FREEZE-XXXX | !דחה הקפאה FREEZE-XXXX [סיבה] (דורש !אישור)',
-    '• !אשר החזרה UNFREEZE-XXXX | !דחה החזרה UNFREEZE-XXXX [סיבה] (דורש !אישור)',
-    '',
-    '💡 טיפ: הפקודות תומכות גם בשגיאות הקלדה נפוצות (למשל !סטוטס, !פקדות, !ארבקס).',
-  ].join('\n');
+    `📌 פירוט פקודה: ${def.name}`,
+    `• קטגוריה: ${def.category}`,
+    `• תיאור: ${def.description}`,
+    `• תחביר: ${def.syntax}`,
+    `• דוגמה: ${def.example}`,
+    def.aliases.length > 0 ? `• כינויים: ${def.aliases.join(' | ')}` : '',
+    `• סוג: ${def.readOnly ? 'קריאה בלבד (בטוחה)' : 'פעולת שליטה'}`,
+    `• דורש אישור (!אישור): ${def.requiresConfirm ? 'כן ⚠️' : 'לא'}`,
+    def.supportsBareHebrew ? '• עובד גם ללא הסימן ! (למנהלים מורשים בלבד)' : '• דורש קידומת !',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function clearPendingConfirmationsForTest(): void {
@@ -253,12 +893,80 @@ export function resolveAdminCommandAlias(rawCmd: string): string {
   return COMMAND_ALIASES[lowered] ?? COMMAND_ALIASES[rawCmd.trim()] ?? rawCmd.trim();
 }
 
+const BARE_EXACT_COMMAND_MAP: Record<string, { command: string; args?: string }> = {
+  'פקודות': { command: '!פקודות' },
+  'פקודות עזרה': { command: '!פקודות' },
+  'סטטוס בוט': { command: '!סטטוס' },
+  'סטטוס וואטסאפ': { command: '!חיבור' },
+  'סטטוס ai': { command: '!גמיני' },
+  'בריאות מערכת': { command: '!בריאות' },
+  'שיחות ממתינות': { command: '!ממתינות' },
+  'סיכום שיחות': { command: '!סיכום' },
+  'לידים חדשים': { command: '!לידים' },
+  'ציון איכות': { command: '!איכות' },
+  'פערי ידע': { command: '!פערים' },
+  'התראות שנכשלו': { command: '!התראותנכשלו' },
+  'התראות ממתינות': { command: '!התראותממתינות' },
+  'בדיקת שני מנהלים': { command: '!בדיקתמנהלים' },
+  'דוח יומי': { command: '!דוח' },
+  'מה דורש טיפול': { command: '!חריגות' },
+  'מה קרה היום': { command: '!היום' },
+  'מה נכשל לאחרונה': { command: '!תקלות' },
+  'הצג חריגות': { command: '!חריגות' },
+};
+
 export function parseAdminCommandText(rawText: string): {
   isCommand: boolean;
   command: string;
   args: string;
+  isBareHebrew?: boolean;
 } {
   const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { isCommand: false, command: '', args: '' };
+  }
+  const cleanNormalized = trimmed.replace(/\s+/g, ' ');
+  const lower = cleanNormalized.toLowerCase();
+
+  // Bare Hebrew command guide prefix queries (strictly checked against isAuthorizedManagerPhone in tryHandleAdminCommand)
+  if (/^!?(?:פקודות)\s+חיפוש(?:\s+(.*))?$/.test(cleanNormalized)) {
+    const match = cleanNormalized.match(/^!?(?:פקודות)\s+חיפוש(?:\s+(.*))?$/);
+    return {
+      isCommand: true,
+      command: '!פקודות_חיפוש',
+      args: (match?.[1] ?? '').trim(),
+      isBareHebrew: !cleanNormalized.startsWith('!'),
+    };
+  }
+  if (/^!?(?:פקודות)\s+קטגוריה(?:\s+(.*))?$/.test(cleanNormalized)) {
+    const match = cleanNormalized.match(/^!?(?:פקודות)\s+קטגוריה(?:\s+(.*))?$/);
+    return {
+      isCommand: true,
+      command: '!פקודות_קטגוריה',
+      args: (match?.[1] ?? '').trim(),
+      isBareHebrew: !cleanNormalized.startsWith('!'),
+    };
+  }
+  if (/^!?פקודה(?:\s+(.*))?$/.test(cleanNormalized)) {
+    const match = cleanNormalized.match(/^!?פקודה(?:\s+(.*))?$/);
+    return {
+      isCommand: true,
+      command: '!פקודה_פירוט',
+      args: (match?.[1] ?? '').trim(),
+      isBareHebrew: !cleanNormalized.startsWith('!'),
+    };
+  }
+
+  const bareExact = BARE_EXACT_COMMAND_MAP[lower];
+  if (bareExact) {
+    return {
+      isCommand: true,
+      command: bareExact.command,
+      args: bareExact.args ?? '',
+      isBareHebrew: true,
+    };
+  }
+
   if (!trimmed.startsWith('!')) {
     return { isCommand: false, command: '', args: '' };
   }
@@ -443,6 +1151,71 @@ export async function tryHandleAdminCommand(
       }
     } else if (cmd === '!פקודות') {
       replyText = formatCommandsCatalog();
+    } else if (cmd === '!פקודות_חיפוש') {
+      const q = args.trim().toLowerCase();
+      if (!q) {
+        ok = false;
+        replyText = '⚠️ שימוש תקין: פקודות חיפוש [מילה]. לדוגמה: פקודות חיפוש התראות';
+      } else {
+        const matches = ADMIN_COMMAND_REGISTRY.filter(
+          (d) =>
+            d.name.toLowerCase().includes(q) ||
+            d.description.toLowerCase().includes(q) ||
+            d.category.toLowerCase().includes(q) ||
+            d.aliases.some((a) => a.toLowerCase().includes(q))
+        );
+        if (matches.length === 0) {
+          replyText = `ℹ️ לא נמצאו פקודות התואמות לחיפוש "${args.trim()}". שלח "פקודות" לרשימה המלאה.`;
+        } else {
+          replyText = [
+            `🔎 תוצאות חיפוש פקודות עבור "${args.trim()}" (${matches.length}):`,
+            ...matches.slice(0, 12).map((d) => `• ${d.name} (${d.category}) — ${d.description}`),
+          ].join('\n');
+        }
+      }
+    } else if (cmd === '!פקודות_קטגוריה') {
+      const q = args.trim().toLowerCase();
+      if (!q) {
+        ok = false;
+        replyText = '⚠️ שימוש תקין: פקודות קטגוריה [שם]. לדוגמה: פקודות קטגוריה התראות';
+      } else {
+        const matches = ADMIN_COMMAND_REGISTRY.filter((d) => d.category.toLowerCase().includes(q));
+        if (matches.length === 0) {
+          const cats = Array.from(new Set(ADMIN_COMMAND_REGISTRY.map((d) => d.category))).join(' | ');
+          replyText = `ℹ️ לא נמצאה קטגוריה "${args.trim()}".\nקטגוריות זמינות: ${cats}`;
+        } else {
+          replyText = [
+            `📂 פקודות בקטגוריה (${matches[0].category}):`,
+            ...matches.map((d) => `• ${d.name} — ${d.description}${d.requiresConfirm ? ' [דורש !אישור]' : ''}`),
+          ].join('\n');
+        }
+      }
+    } else if (cmd === '!פקודה_פירוט') {
+      const q = args.trim().toLowerCase();
+      if (!q) {
+        ok = false;
+        replyText = '⚠️ שימוש תקין: פקודה [שם]. לדוגמה: פקודה סטטוס';
+      } else {
+        const exact =
+          ADMIN_COMMAND_REGISTRY.find(
+            (d) =>
+              d.name.toLowerCase() === q ||
+              d.name.replace(/^!/, '').toLowerCase() === q ||
+              d.aliases.some((a) => a.toLowerCase() === q || a.replace(/^!/, '').toLowerCase() === q)
+          ) ??
+          ADMIN_COMMAND_REGISTRY.find(
+            (d) =>
+              d.name.toLowerCase().includes(q) ||
+              d.aliases.some((a) => a.toLowerCase().includes(q)) ||
+              d.description.toLowerCase().includes(q)
+          );
+        if (!exact) {
+          ok = false;
+          replyText = `ℹ️ לא נמצאה פקודה בשם "${args.trim()}". שלח "פקודות חיפוש ${args.trim()}" לחיפוש רחב.`;
+        } else {
+          replyText = formatCommandDetail(exact);
+        }
+      }
     } else if (cmd === '!סטטוס') {
       const wa = deps.getWaState();
       const settings = getBotSettings();
@@ -996,6 +1769,113 @@ export async function tryHandleAdminCommand(
         `• לא סומנו כטופלו: ${counts.unacknowledged}`,
         ...recent.map((a) => `• [${a.status}] ${a.title.slice(0, 60)}`),
       ].join('\n');
+    } else if (cmd === '!התראותנכשלו') {
+      const failed = listManagerAlertQueue({ status: 'failed', limit: 8 });
+      const expired = listManagerAlertQueue({ status: 'expired', limit: 4 });
+      if (failed.length === 0 && expired.length === 0) {
+        replyText = '✅ אין התראות שנכשלו סופית או שפג תוקפן.';
+      } else {
+        const recipients = getSystemAlertRecipients();
+        const maskTarget = (p: string) => {
+          const idx = recipients.indexOf(formatInternationalPhoneE164(p) ?? p);
+          return idx >= 0 ? `מנהל מורשה #${idx + 1}` : 'מנהל מורשה';
+        };
+        replyText = [
+          `🚨 התראות שנכשלו (${failed.length}) / פג תוקף (${expired.length}):`,
+          ...failed.map(
+            (a) =>
+              `• [נכשלה] #${a.id} ${a.title.slice(0, 45)} → ${maskTarget(a.targetPhone)} (${a.attempts}/${a.maxAttempts})`
+          ),
+          ...expired.map((a) => `• [פג תוקף] #${a.id} ${a.title.slice(0, 45)} → ${maskTarget(a.targetPhone)}`),
+        ].join('\n');
+      }
+    } else if (cmd === '!התראותממתינות') {
+      const pending = listManagerAlertQueue({ status: 'pending', limit: 10 });
+      if (pending.length === 0) {
+        replyText = '✅ אין התראות מנהל ממתינות בתור.';
+      } else {
+        replyText = [
+          `⏳ התראות ממתינות (${pending.length}):`,
+          ...pending.map((a) => `• #${a.id} [${a.severity}] ${a.title.slice(0, 55)} (ניסיון ${a.attempts}/${a.maxAttempts})`),
+        ].join('\n');
+      }
+    } else if (cmd === '!בדיקתמנהלים') {
+      const recipients = getSystemAlertRecipients();
+      const wa = deps.getWaState();
+      const queue = listManagerAlertQueue({ limit: 200 });
+      const lines = [
+        '🛡️ בדיקת מוכנות שני מנהלים (קריאה בלבד — ללא שליחה):',
+        `• מספר נמעני מערכת מוגדרים: ${recipients.length}`,
+        `• סטטוס WhatsApp: ${wa.status === 'connected' ? 'מחובר ✅' : wa.status}`,
+      ];
+      recipients.forEach((phone, idx) => {
+        const forRec = queue.filter((a) => (formatInternationalPhoneE164(a.targetPhone) ?? a.targetPhone) === phone);
+        const sent = forRec.filter((a) => a.status === 'sent').length;
+        const failed = forRec.filter((a) => a.status === 'failed').length;
+        const pending = forRec.filter((a) => a.status === 'pending').length;
+        lines.push(`• מנהל מורשה #${idx + 1}: נשלחו=${sent} | ממתינות=${pending} | נכשלו=${failed}`);
+      });
+      replyText = lines.join('\n');
+    } else if (cmd === '!ממתינות') {
+      const convs = listConversations();
+      const waiting = convs.filter(
+        (c) => c.manualTakeover || Boolean(c.waitingForHuman) || c.lastMessageDirection === 'inbound'
+      );
+      if (waiting.length === 0) {
+        replyText = '✅ אין שיחות ממתינות כרגע.';
+      } else {
+        replyText = [
+          `⏳ שיחות ממתינות לטיפול (${waiting.length}):`,
+          ...waiting.slice(0, 10).map((c, i) => {
+            const flag = c.manualTakeover ? 'נציג' : 'הודעת לקוח אחרונה';
+            return `${i + 1}. ${c.contactName || c.phone} [${flag}] — ${(c.lastMessageText || '').replace(/\s+/g, ' ').slice(0, 45)}`;
+          }),
+        ].join('\n');
+      }
+    } else if (cmd === '!איכות') {
+      const health = computeSystemHealthScore();
+      const healthLabel =
+        health.overallScore >= 80 ? 'תקין' : health.overallScore >= 60 ? 'דורש תשומת לב' : 'קריטי';
+      replyText = [
+        `🏆 ציון בריאות ואיכות מערכת: ${health.overallScore}/100 (${healthLabel})`,
+        health.cappedByCritical ? '⚠️ הציון הוגבל בגלל כשל קריטי פעיל.' : '',
+        ...health.components.slice(0, 6).map((c) => `• ${c.label}: ${c.score}/${c.maxScore} (${c.status})`),
+        health.criticalReasons.length > 0
+          ? `• גורמים קריטיים: ${health.criticalReasons.slice(0, 3).join(' | ')}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    } else if (cmd === '!פערים') {
+      const gaps = detectKnowledgeGaps();
+      if (gaps.length === 0) {
+        replyText = '✅ לא זוהו פערי ידע חוזרים כרגע.';
+      } else {
+        replyText = [
+          `🧩 פערי ידע שזוהו (${gaps.length}, קריאה בלבד):`,
+          ...gaps
+            .slice(0, 8)
+            .map((g, i) => `${i + 1}. ${g.topic} (${g.frequency}x) — ${g.suggestedAction.slice(0, 65)}`),
+        ].join('\n');
+      }
+    } else if (cmd === '!חריגות') {
+      const diag = detectProactiveIssuesAndFailures();
+      const alertCounts = countManagerAlertQueueByStatus();
+      const manualCount = listConversations().filter((c) => c.manualTakeover).length;
+      const lines = [
+        '🧭 מה דורש טיפול כרגע:',
+        `• שיחות במצב נציג אנושי: ${manualCount}`,
+        `• התראות שנכשלו: ${alertCounts.failed} | ממתינות: ${alertCounts.pending}`,
+        `• חריגות פרואקטיביות: ${diag.proactiveIssues.length}`,
+      ];
+      for (const issue of diag.proactiveIssues.slice(0, 5)) {
+        const rec = issue.safeFixSuggestion || issue.suggestedCheck;
+        lines.push(`  - [${issue.severity}] ${issue.component}: ${issue.signal} — ${rec.slice(0, 70)}`);
+      }
+      if (diag.proactiveIssues.length === 0 && alertCounts.failed === 0 && manualCount === 0) {
+        lines.push('✅ הכל נראה תקין כרגע — אין חריגות דחופות.');
+      }
+      replyText = lines.join('\n');
     } else {
       // Unknown !command from authorized manager — helpful safe hint
       ok = false;

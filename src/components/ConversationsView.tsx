@@ -89,6 +89,9 @@ export function ConversationsView({
   const [approvingTaskId, setApprovingTaskId] = useState<string | null>(null);
   const [approvedTaskIds, setApprovedTaskIds] = useState<Record<string, boolean>>({});
   const [copiedDraft, setCopiedDraft] = useState(false);
+  const [threadSearch, setThreadSearch] = useState('');
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const selectedIdRef = useRef<string | null>(selectedId);
@@ -604,15 +607,38 @@ export function ConversationsView({
                   <span className="font-display font-bold text-violet-200">
                     סיכום שיחה מבוסס הודעות אמיתיות
                   </span>
-                  <button
-                    type="button"
-                    disabled={summaryGenerating}
-                    onClick={() => void handleGenerateSummary()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-slate-950 bg-violet-400 hover:bg-violet-300 rounded-lg transition-colors disabled:opacity-50"
-                  >
-                    {summaryGenerating && <Loader2 className="w-3 h-3 animate-spin" />}
-                    <span>{summaryData ? 'רענן סיכום מהודעות' : 'הפק סיכום שיחה'}</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {summaryData && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const txt = [
+                            `בקשת הלקוח: ${summaryData.structured.customerRequest}`,
+                            `מענה הבוט: ${summaryData.structured.botResponse}`,
+                            `פרטים שנמסרו: ${summaryData.structured.detailsShared}`,
+                            `מה חסר: ${summaryData.structured.stillNeeded}`,
+                            `פעולה מומלצת: ${summaryData.structured.nextAction}`,
+                          ].join('\n');
+                          void navigator.clipboard?.writeText(txt);
+                          setCopiedSummary(true);
+                          window.setTimeout(() => setCopiedSummary(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 rounded-lg transition-colors"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>{copiedSummary ? 'הועתק' : 'העתק סיכום'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={summaryGenerating}
+                      onClick={() => void handleGenerateSummary()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-slate-950 bg-violet-400 hover:bg-violet-300 rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      {summaryGenerating && <Loader2 className="w-3 h-3 animate-spin" />}
+                      <span>{summaryData ? 'רענן סיכום מהודעות' : 'הפק סיכום שיחה'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {summaryError && (
@@ -854,6 +880,25 @@ export function ConversationsView({
                 </div>
               )}
 
+            {messages.length > 0 && (
+              <div className="bg-[#0a101d] border-b border-white/[0.06] px-4 py-2 flex items-center gap-2">
+                <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <input
+                  type="search"
+                  value={threadSearch}
+                  onChange={(e) => setThreadSearch(e.target.value)}
+                  placeholder="חיפוש בתוך הודעות השיחה..."
+                  aria-label="חיפוש בתוך השיחה"
+                  className="bg-transparent text-xs text-slate-200 placeholder:text-slate-500 flex-1 focus:outline-none"
+                />
+                {threadSearch.trim() && (
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    {messages.filter((m) => m.content.toLowerCase().includes(threadSearch.trim().toLowerCase())).length} / {messages.length}
+                  </span>
+                )}
+              </div>
+            )}
+
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
               {loadingMessages ? (
                 <div className="space-y-3">
@@ -865,7 +910,13 @@ export function ConversationsView({
                   אין הודעות מתועדות בשיחה זו.
                 </div>
               ) : (
-                messages.map((msg) => {
+                messages
+                  .filter((m) =>
+                    !threadSearch.trim()
+                      ? true
+                      : m.content.toLowerCase().includes(threadSearch.trim().toLowerCase())
+                  )
+                  .map((msg) => {
                   const isOutbound = msg.direction === 'outbound';
                   const senderLabel =
                     msg.senderType === 'trainee'
@@ -877,7 +928,7 @@ export function ConversationsView({
                   return (
                     <div
                       key={msg.id}
-                      className={`flex flex-col max-w-[85%] sm:max-w-[74%] nl-fade-in ${
+                      className={`group flex flex-col max-w-[85%] sm:max-w-[74%] nl-fade-in ${
                         isOutbound ? 'mr-auto items-end' : 'ml-auto items-start'
                       }`}
                     >
@@ -892,6 +943,34 @@ export function ConversationsView({
                         <span className="font-mono tabular-nums text-slate-500">
                           {formatDateTime(msg.createdAt)}
                         </span>
+                        {msg.processingStatus === 'failed' && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-semibold">
+                            כשל
+                          </span>
+                        )}
+                        {(msg.processingStatus === 'processing' ||
+                          msg.processingStatus === 'send_pending' ||
+                          msg.processingStatus === 'received') && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
+                            {msg.processingStatus === 'processing' ? 'בעיבוד' : 'ממתין'}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          title="העתק הודעה"
+                          aria-label="העתק הודעה"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(msg.content);
+                            setCopiedMsgId(msg.id);
+                            window.setTimeout(() => setCopiedMsgId((cur) => (cur === msg.id ? null : cur)), 1400);
+                          }}
+                          className="p-0.5 text-slate-500 hover:text-sky-300 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                        {copiedMsgId === msg.id && (
+                          <span className="text-[10px] text-emerald-300">הועתק</span>
+                        )}
                       </div>
                       <div
                         className={`px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
@@ -904,6 +983,9 @@ export function ConversationsView({
                       >
                         {msg.content}
                       </div>
+                      {msg.processingStatus === 'failed' && msg.processingError && (
+                        <p className="text-[10px] text-rose-300 mt-1 px-1">{msg.processingError}</p>
+                      )}
                     </div>
                   );
                 })

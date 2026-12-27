@@ -1285,6 +1285,135 @@ export const api = {
   runSmartSearch(query: string): Promise<SmartSearchReport> {
     return requestJson(`/api/lab/smart-search?q=${encodeURIComponent(query)}`);
   },
+
+  // --- Mega Upgrade: Commands Catalog, Bot Control, Masked Alerts Summary & Command Center ---
+  getLabCommands(): Promise<{
+    total: number;
+    readOnlyCount: number;
+    requiresConfirmCount: number;
+    categories: string[];
+    commands: Array<{
+      id: string;
+      name: string;
+      aliases: string[];
+      category: string;
+      description: string;
+      syntax: string;
+      example: string;
+      readOnly: boolean;
+      requiresConfirm: boolean;
+      hasParams: boolean;
+      supportsBareHebrew: boolean;
+      errorHint?: string;
+    }>;
+  }> {
+    return requestJson('/api/lab/commands');
+  },
+
+  getBotControlSnapshot(): Promise<{
+    botActive: boolean;
+    uptimeSeconds: number;
+    healthScore: number;
+    healthLabel: string;
+    whatBotIsDoing: string;
+    modules: {
+      whatsapp: { status: string; healthy: boolean; lastEventAt: string | null; lastError: string | null };
+      gemini: {
+        configured: boolean;
+        model: string;
+        inCooldown: boolean;
+        persistentFailureActive: boolean;
+        avgLatencyMs: number | null;
+        lastLatencyMs: number | null;
+        totalRequests: number;
+        totalFailures: number;
+        totalTimeouts: number;
+        totalFallbacks: number;
+        lastError: string | null;
+      };
+      fastReply: { active: boolean; label: string };
+      memory: { active: boolean; rssMb: number; heapMb: number };
+      knowledge: { active: boolean; pendingProposals: number };
+      database: { healthy: boolean; sizeKb: number };
+    };
+    counts: {
+      totalConversations: number;
+      manualTakeover: number;
+      waitingConversations: number;
+      processedInbound: number;
+      failedMessages: number;
+      fallbacks: number;
+      activeFaults: number;
+      pendingAlerts: number;
+      failedAlerts: number;
+      unacknowledgedAlerts: number;
+      pendingKnowledgeProposals: number;
+      pendingFeedback: number;
+    };
+    activeFaults: Array<{ alertKey: string; severity: string; occurrences: number; lastDetail: string | null }>;
+    recentErrors: Array<{ id: number; title: string; level: string; createdAt: string }>;
+    generatedAt: string;
+  }> {
+    return requestJson('/api/lab/bot-control');
+  },
+
+  getLabAlertsSummary(): Promise<{
+    counts: { pending: number; sent: number; failed: number; expired: number; unacknowledged: number };
+    recipientCount: number;
+    perRecipient: Array<{
+      label: string;
+      total: number;
+      sent: number;
+      pending: number;
+      failed: number;
+      expired: number;
+      unacknowledged: number;
+      lastSentAt: string | null;
+    }>;
+    generatedAt: string;
+  }> {
+    return requestJson('/api/lab/alerts-summary');
+  },
+
+  getCommandCenterSnapshot(days: 1 | 7 | 30 | 90 = 7): Promise<{
+    days: number;
+    sinceIso: string;
+    botActive: boolean;
+    whatsappStatus: string;
+    aiStatus: 'not_configured' | 'cooldown' | 'fault' | 'healthy';
+    avgLatencyMs: number | null;
+    uptimeSeconds: number;
+    healthScore: number;
+    healthLabel: string;
+    metrics: {
+      inboundMessages: number;
+      outboundBotMessages: number;
+      outboundManualMessages: number;
+      failedMessages: number;
+      fallbacks: number;
+      newContacts: number;
+      activeConversations: number;
+      waitingConversations: number;
+      manualTakeoverConversations: number;
+      errors: number;
+      openTasks: number;
+      overdueTasks: number;
+      pendingAlerts: number;
+      failedAlerts: number;
+      unacknowledgedAlerts: number;
+    };
+    topTopics: Array<{ topic: string; count: number }>;
+    proactiveIssues: Array<{
+      id: string;
+      severity: string;
+      title: string;
+      recommendation: string;
+    }>;
+    dailyTrend: Array<{ date: string; inbound: number; outbound: number }>;
+    generatedAt: string;
+  }> {
+    return requestJson(`/api/lab/command-center?days=${days}`);
+  },
 };
 
 export function subscribeToServerEvents(

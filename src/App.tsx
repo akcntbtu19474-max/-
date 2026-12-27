@@ -45,6 +45,9 @@ import { MonitoringView } from './components/MonitoringView.tsx';
 import { AlertsCenterView } from './components/AlertsCenterView.tsx';
 import { AiInsightsView } from './components/AiInsightsView.tsx';
 import { AiLabView } from './components/AiLabView.tsx';
+import { CommandCenterView } from './components/CommandCenterView.tsx';
+import { BotControlCenterView } from './components/BotControlCenterView.tsx';
+import { CapabilitiesMapView } from './components/CapabilitiesMapView.tsx';
 import { AutomationsView } from './components/AutomationsView.tsx';
 import { CustomerLifecycleView } from './components/CustomerLifecycleView.tsx';
 import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
@@ -52,7 +55,10 @@ import { AuthGate } from './components/AuthGate.tsx';
 import { ToastContainer, type ToastItem } from './components/ui.tsx';
 
 const SECTION_TITLES: Record<NavSection, string> = {
+  command_center: 'מרכז בקרה מאוחד',
   dashboard: 'לוח בקרה',
+  bot_control: 'מרכז שליטה בבוט',
+  capabilities: 'מפת יכולות ומפת דרכים',
   alerts: 'מרכז התראות',
   insights: 'תובנות AI',
   conversations: 'שיחות WhatsApp',
@@ -964,6 +970,22 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+          {activeSection === 'command_center' && (
+            <CommandCenterView onNavigate={handleNavigate} />
+          )}
+
+          {activeSection === 'bot_control' && (
+            <BotControlCenterView
+              togglingBot={togglingBot}
+              onToggleBot={handleToggleBot}
+              onNavigate={handleNavigate}
+            />
+          )}
+
+          {activeSection === 'capabilities' && (
+            <CapabilitiesMapView onNavigate={handleNavigate} />
+          )}
+
           {activeSection === 'dashboard' && (
             <DashboardView
               summary={dashboard}

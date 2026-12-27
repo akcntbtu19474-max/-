@@ -693,6 +693,7 @@ export function resetManagerAlertForManualRetry(id: number): ManagerAlertQueueRe
   db.prepare(`
     UPDATE manager_alert_queue
     SET status = 'pending',
+        max_attempts = CASE WHEN attempts >= max_attempts THEN attempts + 1 ELSE max_attempts END,
         next_retry_at = NULL,
         error_message = NULL,
         updated_at = ?

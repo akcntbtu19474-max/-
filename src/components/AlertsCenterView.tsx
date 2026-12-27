@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -10,6 +10,8 @@ import {
   MessageSquare,
   RefreshCw,
   RotateCcw,
+  Search,
+  ShieldCheck,
   UserPlus,
   WifiOff,
 } from 'lucide-react';
@@ -20,8 +22,9 @@ import type {
   ManagerAlertQueueRecord,
   WhatsAppState,
 } from '../../shared/types.ts';
+import { api } from '../lib/api.ts';
 import { formatDateTime } from '../lib/formatters.ts';
-import { EmptyState, InlineBanner, KpiCard, PageHeader } from './ui.tsx';
+import { ConfirmModal, EmptyState, InlineBanner, KpiCard, PageHeader } from './ui.tsx';
 
 type AlertFilter =
   | 'all'
@@ -92,10 +95,29 @@ export function AlertsCenterView({
   onRefresh,
 }: AlertsCenterViewProps) {
   const [filter, setFilter] = useState<AlertFilter>('all');
+  const [severityFilter, setSeverityFilter] = useState<'all' | 'critical' | 'warning' | 'info'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [hideAcked, setHideAcked] = useState(false);
   const [localAcked, setLocalAcked] = useState<Record<string, boolean>>(() => readLocalAcked());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [pendingRetry, setPendingRetry] = useState<{ kind: 'handoff' | 'persistent'; id: number; title: string } | null>(null);
+  const [alertsSummary, setAlertsSummary] = useState<Awaited<ReturnType<typeof api.getLabAlertsSummary>> | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getLabAlertsSummary()
+      .then((res) => {
+        if (active) setAlertsSummary(res);
+      })
+      .catch(() => {
+        // Non-blocking summary fetch
+      });
+    return () => {
+      active = false;
+    };
+  }, [managerAlerts.length, handoffAlerts.length]);
 
   function toggleLocalAck(key: string) {
     setLocalAcked((prev) => {
@@ -117,7 +139,7 @@ export function AlertsCenterView({
     try {
       const res = await onRetryAlert(alertId);
       if (res.status === 'sent' && res.waMessageId) {
-        setFeedback({ type: 'success', text: `ההתראה נשלחה מחדש בהצלחה אל ${res.targetPhone}.` });
+        setFeedback({ type: 'success', text: 'ההתראה נשלחה מחדש בהצלחה למנהל מורשה.' });
       } else {
         setFeedback({ type: 'error', text: res.errorMessage || 'הניסיון החוזר נכשל.' });
       }
@@ -269,9 +291,16 @@ export function AlertsCenterView({
       });
     }
 
+    const maskedPhones = Array.from(new Set(handoffAlerts.map((x) => x.targetPhone).filter(Boolean)));
+    const getMaskedManagerLabel = (phone: string) => {
+      const idx = maskedPhones.indexOf(phone);
+      return idx >= 0 ? `מנהל מורשה #${idx + 1}` : 'מנהל מורשה';
+    };
+
     for (const a of handoffAlerts) {
       if (a.status === 'sent' && a.kind === 'test') continue;
       const k = `alert:${a.id}`;
+      const recipientLabel = getMaskedManagerLabel(a.targetPhone);
       list.push({
         key: k,
         category: 'handoff',
@@ -280,10 +309,10 @@ export function AlertsCenterView({
         statusLabel: a.status === 'sent' ? 'נשלחה' : a.status === 'pending' ? 'ממתינה' : 'נכשלה',
         title:
           a.status === 'failed'
-            ? `כשל בשליחת התראה למנהל (${a.targetPhone})`
+            ? `כשל בשליחת התראה (${recipientLabel})`
             : a.status === 'pending'
-              ? `התראה בהמתנה לניסיון חוזר (${a.targetPhone})`
-              : `התראת נציג נשלחה (${a.targetPhone})`,
+              ? `התראה בהמתנה לניסיון חוזר (${recipientLabel})`
+              : `התראת נציג נשלחה (${recipientLabel})`,
         detail:
           a.errorMessage ||
           (a.customerName ? `לקוח: ${a.customerName} (${a.customerPhone || ''})` : a.customerMessage),
@@ -316,7 +345,16 @@ export function AlertsCenterView({
 
   const filtered = items.filter((item) => {
     if (filter !== 'all' && item.category !== filter) return false;
+    if (severityFilter !== 'all' && item.severity !== severityFilter) return false;
     if (hideAcked && item.isAcked) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      const hit =
+        item.title.toLowerCase().includes(q) ||
+        item.detail.toLowerCase().includes(q) ||
+        item.tagLabel.toLowerCase().includes(q);
+      if (!hit) return false;
+    }
     return true;
   });
 
@@ -395,33 +433,86 @@ export function AlertsCenterView({
         />
       </div>
 
-      <div className="nl-card p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFilter(f.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-                filter === f.id
-                  ? 'bg-sky-500/20 text-sky-300 border border-sky-400/30'
-                  : 'bg-white/[0.04] text-slate-300 border border-white/[0.06] hover:bg-white/[0.08]'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
+      {alertsSummary && alertsSummary.perRecipient.length > 0 && (
+        <div className="nl-card p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-slate-200 flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              סטטוס מסירה לשני המנהלים (מספרים מוסתרים מטעמי פרטיות)
+            </span>
+            <span className="text-slate-400">{alertsSummary.recipientCount} נמענים מורשים</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            {alertsSummary.perRecipient.map((rec) => (
+              <div
+                key={rec.label}
+                className="rounded-xl bg-[#080d17] border border-white/[0.06] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+              >
+                <span className="font-semibold text-white">{rec.label}</span>
+                <div className="flex items-center gap-3 font-mono tabular-nums text-[11px]">
+                  <span className="text-emerald-300">נשלחו {rec.sent}</span>
+                  <span className={rec.pending > 0 ? 'text-amber-300' : 'text-slate-500'}>ממתינות {rec.pending}</span>
+                  <span className={rec.failed > 0 ? 'text-rose-300' : 'text-slate-500'}>נכשלו {rec.failed}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="nl-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFilter(f.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  filter === f.id
+                    ? 'bg-sky-500/20 text-sky-300 border border-sky-400/30'
+                    : 'bg-white/[0.04] text-slate-300 border border-white/[0.06] hover:bg-white/[0.08]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={hideAcked}
+              onChange={(e) => setHideAcked(e.target.checked)}
+              className="rounded border-white/20 bg-white/[0.05] text-sky-400 focus:ring-sky-400"
+            />
+            <span>הסתר שסומנו כטופלו</span>
+          </label>
         </div>
 
-        <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={hideAcked}
-            onChange={(e) => setHideAcked(e.target.checked)}
-            className="rounded border-white/20 bg-white/[0.05] text-sky-400 focus:ring-sky-400"
-          />
-          <span>הסתר שסומנו כטופלו</span>
-        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="חיפוש בהתראות לפי כותרת, לקוח או סיבה..."
+              className="w-full pr-9 pl-3 py-1.5 text-xs nl-input"
+            />
+          </div>
+          <select
+            value={severityFilter}
+            onChange={(e) => setSeverityFilter(e.target.value as typeof severityFilter)}
+            aria-label="סינון לפי חומרה"
+            className="px-3 py-1.5 text-xs nl-input"
+          >
+            <option value="all">כל החומרות</option>
+            <option value="critical">קריטית בלבד</option>
+            <option value="warning">אזהרה / בינונית</option>
+            <option value="info">מידע</option>
+          </select>
+        </div>
       </div>
 
       <section className="nl-card overflow-hidden">
@@ -481,7 +572,7 @@ export function AlertsCenterView({
                       <button
                         type="button"
                         disabled={busyId === `mgr_retry:${item.persistentId}`}
-                        onClick={() => void handleRetryPersistent(item.persistentId!)}
+                        onClick={() => setPendingRetry({ kind: 'persistent', id: item.persistentId!, title: item.title })}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#060a12] bg-amber-400 hover:bg-amber-300 rounded-lg disabled:opacity-50"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
@@ -492,7 +583,7 @@ export function AlertsCenterView({
                       <button
                         type="button"
                         disabled={busyId === `handoff:${item.handoffAlertId}`}
-                        onClick={() => void handleRetryHandoff(item.handoffAlertId!)}
+                        onClick={() => setPendingRetry({ kind: 'handoff', id: item.handoffAlertId!, title: item.title })}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#060a12] bg-amber-400 hover:bg-amber-300 rounded-lg disabled:opacity-50"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
@@ -557,6 +648,26 @@ export function AlertsCenterView({
       <p className="text-[11px] text-slate-500">
         סימון ״טופל״ על התראות תור המנהל (לקוח חדש, סיכום שיחה, תקלת מערכת, דוח יומי) נשמר בשרת ומסונכרן בין המחשב לטלפון. סימון על שורות לוג וסטטוס זמני נשמר מקומית בדפדפן.
       </p>
+
+      {pendingRetry && (
+        <ConfirmModal
+          title="אישור שליחה חוזרת של התראה"
+          description={`האם לאשר ניסיון שליחה חוזר עבור ההתראה: "${pendingRetry.title}"?`}
+          confirmLabel="אשר שליחה חוזרת"
+          confirmTone="amber"
+          busy={Boolean(busyId)}
+          onClose={() => setPendingRetry(null)}
+          onConfirm={() => {
+            const target = pendingRetry;
+            setPendingRetry(null);
+            if (target.kind === 'persistent') {
+              void handleRetryPersistent(target.id);
+            } else {
+              void handleRetryHandoff(target.id);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

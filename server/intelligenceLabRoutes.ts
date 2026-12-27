@@ -5,15 +5,35 @@ import {
   compareSimulationVariants,
   runIsolatedSimulation,
 } from './agentCore.ts';
+import { getAdminCommandCatalogData } from './adminCommands.ts';
+import {
+  countManagerAlertQueueByStatus,
+  getIsraelDailyActivityStats,
+  listActiveFaults,
+  listManagerAlertQueue,
+} from './alertsDb.ts';
+import { getSystemAlertRecipients } from './alertService.ts';
 import { createRateLimiter } from './auth.ts';
+import { getDatabaseHealthInfo } from './backupService.ts';
+import {
+  db,
+  getBotSettings,
+  listActivityLogs,
+  listConversations,
+} from './db.ts';
+import { getGeminiHealthState } from './geminiService.ts';
+import { formatInternationalPhoneE164 } from './phone.ts';
+import { whatsappManager } from './whatsappService.ts';
 import {
   approveTaskProposal,
   buildConversationReplay,
   buildHumanCopilotReport,
+  computeSystemHealthScore,
   createAiFeedback,
   createKnowledgeProposal,
   decideKnowledgeProposal,
   deleteSavedSimulation,
+  detectProactiveIssuesAndFailures,
   duplicateSavedSimulation,
   getAiLabOverview,
   getReleaseReadinessReport,
@@ -476,3 +496,343 @@ intelligenceLabRouter.get('/smart-search', labRateLimit, (req: Request, res: Res
   const q = typeof req.query.q === 'string' ? req.query.q : '';
   res.json(runSmartSearch(q));
 });
+
+// --- Mega Upgrade: Command Catalog, Bot Control, Masked Alerts Summary & Command Center ---
+
+function sanitizePublicError(input: string | null | undefined): string | null {
+  if (!input) return null;
+  return input
+    .replace(/(?:AIza|sk-|ghp_|xox[baprs]-)[A-Za-z0-9_-]{8,}/g, '[REDACTED]')
+    .replace(/(SESSION_SECRET|WA_CREDENTIALS_KEY|GEMINI_API_KEY|ARBOX_API_KEY|PASSWORD|SECRET|TOKEN)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
+    .replace(/[A-Fa-f0-9]{48,}/g, '[REDACTED_HEX]')
+    .slice(0, 220);
+}
+
+function tableExistsLocal(name: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
+  );
+}
+
+intelligenceLabRouter.get('/commands', labRateLimit, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(getAdminCommandCatalogData());
+});
+
+intelligenceLabRouter.get('/bot-control', labRateLimit, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const settings = getBotSettings();
+  const wa = whatsappManager.getState();
+  const gemini = getGeminiHealthState();
+  const dbHealth = getDatabaseHealthInfo();
+  const activeFaults = listActiveFaults();
+  const alertCounts = countManagerAlertQueueByStatus();
+  const health = computeSystemHealthScore();
+  const convs = listConversations();
+  const manualCount = convs.filter((c) => c.manualTakeover).length;
+  const waitingCount = convs.filter(
+    (c) => c.manualTakeover || Boolean(c.waitingForHuman) || c.lastMessageDirection === 'inbound'
+  ).length;
+
+  let processedCount = 0;
+  let failedMessagesCount = 0;
+  let fallbackCount = 0;
+  if (tableExistsLocal('messages')) {
+    const msgStats = db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN sender_type = 'trainee' THEN 1 ELSE 0 END), 0) AS inbound_cnt,
+           COALESCE(SUM(CASE WHEN processing_status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_cnt
+         FROM messages`
+      )
+      .get() as { inbound_cnt: number; failed_cnt: number };
+    processedCount = msgStats.inbound_cnt;
+    failedMessagesCount = msgStats.failed_cnt;
+  }
+  fallbackCount = gemini.totalFallbacks;
+
+  let pendingProposalsCount = 0;
+  if (tableExistsLocal('ai_knowledge_proposals')) {
+    const pRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM ai_knowledge_proposals WHERE status = 'pending_approval'")
+      .get() as { cnt: number };
+    pendingProposalsCount = pRow.cnt;
+  }
+  let pendingFeedbackCount = 0;
+  if (tableExistsLocal('ai_feedback_entries')) {
+    const fRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM ai_feedback_entries WHERE review_status = 'pending'")
+      .get() as { cnt: number };
+    pendingFeedbackCount = fRow.cnt;
+  }
+
+  const recentErrors = listActivityLogs({ category: 'error', limit: 6 }).map((e) => ({
+    id: e.id,
+    title: sanitizePublicError(e.title) ?? e.title,
+    level: e.level,
+    createdAt: e.createdAt,
+  }));
+
+  const whatBotIsDoing = !settings.isActive
+    ? 'הבוט מושהה כרגע — הודעות נכנסות נשמרות במערכת אך לא נשלח מענה אוטומטי עד להפעלה מחדש.'
+    : wa.status !== 'connected'
+      ? `הבוט מוגדר כפעיל, אך WhatsApp במצב "${wa.status}" ולכן ממתין לחיבור פעיל כדי לענות.`
+      : gemini.inCooldown
+        ? 'הבוט פעיל ומשתמש במנוע התשובות המהירות והמידע הרשמי בזמן ש-Gemini בהמתנת עומס (Cooldown).'
+        : waitingCount > 0
+          ? `הבוט פעיל ומטפל בשיחות חדשות. יש כרגע ${waitingCount} שיחות שממתינות למעקב או לנציג אנושי.`
+          : 'הבוט פעיל ומחובר — מאזין להודעות WhatsApp, משיב לפי מאגר הידע הרשמי ומעביר חריגות לשני המנהלים.';
+
+  const healthLabel =
+    health.overallScore >= 80 ? 'תקין' : health.overallScore >= 60 ? 'דורש תשומת לב' : 'קריטי';
+
+  res.json({
+    botActive: settings.isActive,
+    uptimeSeconds: Math.floor(process.uptime()),
+    healthScore: health.overallScore,
+    healthLabel,
+    whatBotIsDoing,
+    modules: {
+      whatsapp: {
+        status: wa.status,
+        healthy: wa.status === 'connected',
+        lastEventAt: wa.lastEventAt,
+        lastError: sanitizePublicError(wa.lastError),
+      },
+      gemini: {
+        configured: gemini.configured,
+        model: gemini.model,
+        inCooldown: gemini.inCooldown,
+        persistentFailureActive: gemini.persistentFailureActive,
+        avgLatencyMs: gemini.avgLatencyMs,
+        lastLatencyMs: gemini.lastLatencyMs,
+        totalRequests: gemini.totalRequests,
+        totalFailures: gemini.totalFailures,
+        totalTimeouts: gemini.totalTimeouts,
+        totalFallbacks: gemini.totalFallbacks,
+        lastError: sanitizePublicError(gemini.lastErrorMessage),
+      },
+      fastReply: {
+        active: true,
+        label: 'פעיל (מענה מהיר לשאלות נפוצות)',
+      },
+      memory: {
+        active: true,
+        rssMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
+        heapMb: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
+      },
+      knowledge: {
+        active: true,
+        pendingProposals: pendingProposalsCount,
+      },
+      database: {
+        healthy: dbHealth.ok,
+        sizeKb: Math.round(dbHealth.sizeBytes / 1024),
+      },
+    },
+    counts: {
+      totalConversations: convs.length,
+      manualTakeover: manualCount,
+      waitingConversations: waitingCount,
+      processedInbound: processedCount,
+      failedMessages: failedMessagesCount,
+      fallbacks: fallbackCount,
+      activeFaults: activeFaults.length,
+      pendingAlerts: alertCounts.pending,
+      failedAlerts: alertCounts.failed,
+      unacknowledgedAlerts: alertCounts.unacknowledged,
+      pendingKnowledgeProposals: pendingProposalsCount,
+      pendingFeedback: pendingFeedbackCount,
+    },
+    activeFaults: activeFaults.slice(0, 8).map((f) => ({
+      alertKey: f.alertKey,
+      severity: f.severity,
+      occurrences: f.occurrences,
+      lastDetail: sanitizePublicError(f.lastDetail),
+    })),
+    recentErrors,
+    generatedAt: new Date().toISOString(),
+  });
+});
+
+intelligenceLabRouter.get('/alerts-summary', labRateLimit, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const counts = countManagerAlertQueueByStatus();
+  const recipients = getSystemAlertRecipients();
+  const queue = listManagerAlertQueue({ limit: 500 });
+
+  // Strictly mask manager phone numbers — never expose raw numbers to the frontend UI
+  const perRecipient = recipients.map((phone, index) => {
+    const norm = formatInternationalPhoneE164(phone) ?? phone;
+    const rows = queue.filter((q) => (formatInternationalPhoneE164(q.targetPhone) ?? q.targetPhone) === norm);
+    return {
+      label: `מנהל מורשה #${index + 1}`,
+      total: rows.length,
+      sent: rows.filter((r) => r.status === 'sent').length,
+      pending: rows.filter((r) => r.status === 'pending').length,
+      failed: rows.filter((r) => r.status === 'failed').length,
+      expired: rows.filter((r) => r.status === 'expired').length,
+      unacknowledged: rows.filter((r) => !r.acknowledgedAt).length,
+      lastSentAt: rows.find((r) => r.sentAt)?.sentAt ?? null,
+    };
+  });
+
+  res.json({
+    counts,
+    recipientCount: recipients.length,
+    perRecipient,
+    generatedAt: new Date().toISOString(),
+  });
+});
+
+intelligenceLabRouter.get('/command-center', labRateLimit, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const rawDays = Number(req.query.days ?? 7);
+  const days = rawDays === 1 || rawDays === 7 || rawDays === 30 || rawDays === 90 ? rawDays : 7;
+  const sinceIso = new Date(Date.now() - days * 86_400_000).toISOString();
+
+  const settings = getBotSettings();
+  const wa = whatsappManager.getState();
+  const gemini = getGeminiHealthState();
+  const health = computeSystemHealthScore();
+  const diag = detectProactiveIssuesAndFailures();
+  const alertCounts = countManagerAlertQueueByStatus();
+  const daily = getIsraelDailyActivityStats();
+  const convs = listConversations();
+
+  let inboundMessages = 0;
+  let outboundBotMessages = 0;
+  let outboundManualMessages = 0;
+  let failedMessages = 0;
+  let dailyTrend: Array<{ date: string; inbound: number; outbound: number }> = [];
+
+  if (tableExistsLocal('messages')) {
+    const totals = db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN sender_type = 'trainee' THEN 1 ELSE 0 END), 0) AS inbound_cnt,
+           COALESCE(SUM(CASE WHEN sender_type = 'bot' THEN 1 ELSE 0 END), 0) AS bot_cnt,
+           COALESCE(SUM(CASE WHEN sender_type = 'trainer' THEN 1 ELSE 0 END), 0) AS manual_cnt,
+           COALESCE(SUM(CASE WHEN processing_status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_cnt
+         FROM messages
+         WHERE created_at >= ?`
+      )
+      .get(sinceIso) as {
+      inbound_cnt: number;
+      bot_cnt: number;
+      manual_cnt: number;
+      failed_cnt: number;
+    };
+    inboundMessages = totals.inbound_cnt;
+    outboundBotMessages = totals.bot_cnt;
+    outboundManualMessages = totals.manual_cnt;
+    failedMessages = totals.failed_cnt;
+
+    const trendRows = db
+      .prepare(
+        `SELECT
+           SUBSTR(created_at, 1, 10) AS day_str,
+           COALESCE(SUM(CASE WHEN sender_type = 'trainee' THEN 1 ELSE 0 END), 0) AS inbound_cnt,
+           COALESCE(SUM(CASE WHEN sender_type IN ('bot','trainer') THEN 1 ELSE 0 END), 0) AS outbound_cnt
+         FROM messages
+         WHERE created_at >= ?
+         GROUP BY SUBSTR(created_at, 1, 10)
+         ORDER BY day_str ASC
+         LIMIT 30`
+      )
+      .all(sinceIso) as Array<{ day_str: string; inbound_cnt: number; outbound_cnt: number }>;
+
+    dailyTrend = trendRows.map((r) => ({
+      date: r.day_str,
+      inbound: r.inbound_cnt,
+      outbound: r.outbound_cnt,
+    }));
+  }
+
+  let newContactsInRange = 0;
+  if (tableExistsLocal('contact_profiles')) {
+    const r = db
+      .prepare('SELECT COUNT(*) AS cnt FROM contact_profiles WHERE first_contact_at >= ?')
+      .get(sinceIso) as { cnt: number };
+    newContactsInRange = r.cnt;
+  }
+
+  let errorsInRange = 0;
+  if (tableExistsLocal('activity_logs')) {
+    const r = db
+      .prepare("SELECT COUNT(*) AS cnt FROM activity_logs WHERE level = 'error' AND created_at >= ?")
+      .get(sinceIso) as { cnt: number };
+    errorsInRange = r.cnt;
+  }
+
+  let overdueTasks = 0;
+  let openTasks = 0;
+  if (tableExistsLocal('tasks')) {
+    const todayIso = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jerusalem',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    const t = db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN status != 'completed' THEN 1 ELSE 0 END), 0) AS open_cnt,
+           COALESCE(SUM(CASE WHEN status != 'completed' AND due_date IS NOT NULL AND due_date < ? THEN 1 ELSE 0 END), 0) AS overdue_cnt
+         FROM tasks`
+      )
+      .get(todayIso) as { open_cnt: number; overdue_cnt: number };
+    openTasks = t.open_cnt;
+    overdueTasks = t.overdue_cnt;
+  }
+
+  const commandCenterHealthLabel =
+    health.overallScore >= 80 ? 'תקין' : health.overallScore >= 60 ? 'דורש תשומת לב' : 'קריטי';
+
+  res.json({
+    days,
+    sinceIso,
+    botActive: settings.isActive,
+    whatsappStatus: wa.status,
+    aiStatus: !gemini.configured
+      ? 'not_configured'
+      : gemini.inCooldown
+        ? 'cooldown'
+        : gemini.persistentFailureActive
+          ? 'fault'
+          : 'healthy',
+    avgLatencyMs: gemini.avgLatencyMs,
+    uptimeSeconds: Math.floor(process.uptime()),
+    healthScore: health.overallScore,
+    healthLabel: commandCenterHealthLabel,
+    metrics: {
+      inboundMessages,
+      outboundBotMessages,
+      outboundManualMessages,
+      failedMessages,
+      fallbacks: gemini.totalFallbacks,
+      newContacts: newContactsInRange,
+      activeConversations: convs.length,
+      waitingConversations: convs.filter(
+        (c) => c.manualTakeover || Boolean(c.waitingForHuman) || c.lastMessageDirection === 'inbound'
+      ).length,
+      manualTakeoverConversations: convs.filter((c) => c.manualTakeover).length,
+      errors: errorsInRange,
+      openTasks,
+      overdueTasks,
+      pendingAlerts: alertCounts.pending,
+      failedAlerts: alertCounts.failed,
+      unacknowledgedAlerts: alertCounts.unacknowledged,
+    },
+    topTopics: daily.topTopics.slice(0, 6),
+    proactiveIssues: diag.proactiveIssues.slice(0, 6).map((issue) => ({
+      id: issue.id,
+      severity: issue.severity,
+      title: `${issue.component}: ${issue.signal}`,
+      recommendation: issue.safeFixSuggestion || issue.suggestedCheck,
+    })),
+    dailyTrend,
+    generatedAt: new Date().toISOString(),
+  });
+});
+

@@ -28,19 +28,25 @@ interface GlobalSearchModalProps {
 }
 
 const QUICK_NAV_ITEMS: Array<{ section: NavSection; label: string; keywords: string }> = [
-  { section: 'dashboard', label: 'סקירה כללית', keywords: 'לוח בקרה דאשבורד ראשי' },
-  { section: 'conversations', label: 'שיחות WhatsApp', keywords: 'וואטסאפ הודעות צאט' },
+  { section: 'command_center', label: 'מרכז בקרה מאוחד', keywords: 'command center home בית מדריך פקודות' },
+  { section: 'dashboard', label: 'לוח בקרה', keywords: 'דאשבורד ראשי סקירה כללית' },
+  { section: 'bot_control', label: 'מרכז שליטה בבוט', keywords: 'בוט בריאות השהיה שגיאות' },
+  { section: 'capabilities', label: 'מפת יכולות', keywords: 'roadmap קטלוג תכונות' },
+  { section: 'conversations', label: 'שיחות WhatsApp', keywords: 'וואטסאפ הודעות צאט copilot' },
   { section: 'leads', label: 'לידים', keywords: 'מתעניינים משפך מכירות' },
   { section: 'customers', label: 'לקוחות', keywords: 'crm מתאמנים' },
   { section: 'tasks', label: 'משימות', keywords: 'לוח קנבן צוות מעקב' },
   { section: 'automations', label: 'אוטומציות', keywords: 'חוקים התראות' },
   { section: 'arbox', label: 'Arbox', keywords: 'ארבוקס הקפאות מנויים' },
+  { section: 'ai_lab', label: 'מעבדת AI ובקרה', keywords: 'סימולטור דגלים replay ידע' },
   { section: 'analytics', label: 'אנליטיקה', keywords: 'דוחות גרפים סטטיסטיקה' },
   { section: 'insights', label: 'תובנות AI', keywords: 'בינה מלאכותית המלצות' },
   { section: 'monitoring', label: 'ניטור מערכת', keywords: 'גיבויים שרת בריאות db' },
   { section: 'alerts', label: 'מרכז התראות', keywords: 'פקודות מנהלים' },
   { section: 'settings', label: 'הגדרות', keywords: 'בוט תצורה' },
 ];
+
+const SEARCH_HISTORY_KEY = 'nl_global_search_history';
 
 const TASK_STATUS_HE: Record<string, string> = {
   open: 'פתוחה',
@@ -61,7 +67,29 @@ export function GlobalSearchModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<GlobalSearchResult | null>(null);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const pushSearchHistory = (term: string) => {
+    const clean = term.trim();
+    if (clean.length < 2) return;
+    setRecentSearches((prev) => {
+      const next = [clean, ...prev.filter((x) => x !== clean)].slice(0, 5);
+      try {
+        localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -81,7 +109,10 @@ export function GlobalSearchModal({
       setError(null);
       try {
         const res = await api.globalSearch(trimmed);
-        if (!cancelled) setResult(res);
+        if (!cancelled) {
+          setResult(res);
+          pushSearchHistory(trimmed);
+        }
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : 'שגיאה בחיפוש.');
       } finally {
@@ -163,9 +194,26 @@ export function GlobalSearchModal({
         )}
 
         {query.trim().length < 2 ? (
-          <p className="text-xs text-slate-400 text-center py-2">
-            הקלד לפחות 2 תווים לחיפוש בשיחות, לקוחות, לידים, משימות, הקפאות ויומני פעילות.
-          </p>
+          <div className="space-y-2 py-2">
+            {recentSearches.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
+                <span className="text-slate-500">חיפושים אחרונים:</span>
+                {recentSearches.map((term) => (
+                  <button
+                    key={term}
+                    type="button"
+                    onClick={() => setQuery(term)}
+                    className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-slate-300"
+                  >
+                    {term}
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="text-xs text-slate-400 text-center">
+              הקלד לפחות 2 תווים לחיפוש בשיחות, לקוחות, לידים, משימות, הקפאות ויומני פעילות. (Ctrl/Cmd+K)
+            </p>
+          </div>
         ) : result && totalHits === 0 && matchedNavItems.length === 0 ? (
           <p className="text-xs text-slate-400 text-center py-6">
             לא נמצאו תוצאות עבור &quot;{result.query}&quot;.
