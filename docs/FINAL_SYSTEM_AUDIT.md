@@ -19,9 +19,20 @@
 - `scripts/test-ultimate-master-suite.mts` (112 בדיקות חדשות, מבודדות).
 - 13 מסמכי ביקורת ותיעוד תחת `docs/` (כולל מטריצת 200 החלקים המלאה `docs/MASTER_200_PARTS_STATUS.md`).
 
+### קבצי פרודקשן שנערכו בסבב שדרוג מנוע השיחות
+1. `server/studioKnowledge.ts` — `VERIFIED_PLAN_PRICING`, `calculateStudioPlanCost`, `compareStudioPlans`, ושדרוג `buildStudioInfoAnswer` (`hours`/`overview`).
+2. `server/conversationState.ts` — שדרוג `detectStudioInfoIntent`, `detectPlanComparison`, `detectComparedPlans` (סריקה לאחור + ניקוי `לעומת חודשי` + דירוג לפי אינדקס ראשון), `detectComparisonPeriodMonths`, `detectBarePriceMention`, `detectNewCustomerSignal`, `detectExistingServiceTopic` (`unfreeze`/`billing`), ו-`detectObjection` (`consistency_doubt`).
+3. `server/fastReply.ts` — ניקוי קלישאות, תגובות חכמות ל-`consistency_doubt` ו-`monthly`, איסוף פרטים בטוח ל-`billing` (ללא CVV/סיסמה/OTP ועם הצהרת אי-גישה), מענה מעשי ל-`freeze`/`unfreeze`/`update_details`, וחישוב השוואות וסה"כ מדויק.
+4. `server/geminiService.ts` — חידוד פרומפט המערכת ותיקון `buildSafeContextualFallback` (ללא ברכת מתאמן קיים כוזבת + שירות בטוח offline).
+5. `server/masterIntelligence.ts` — זיהוי `generic_filler_cliche`, הרחבת `UNVERIFIED_PROMISE_REGEX`, והסרת `הכול בסדר`.
+
+### קבצים חדשים בסבב זה
+- `scripts/test-conversation-overhaul-150.mts` (170 בדיקות חדשות, מבודדות, קבוצות A–H ו-Q).
+- `docs/CONVERSATION_ENGINE_OVERHAUL.md` (פירוט ארכיטקטוני, מיפוי 12 הכשלים המקוריים, מגבלות ו-Rollback).
+
 ### מדדי אימות (סופיים ומדויקים)
-- **בדיקות אוטומטיות:** **1,887 / 1,887 PASS (0 כשלים)** על פני 12 חבילות (1,775 רגרסיה + 112 חדשות).
-- **Typecheck / Build:** `tsc --noEmit` PASS, `vite build` PASS, `esbuild` server PASS (`1.9mb`, 251ms).
+- **בדיקות אוטומטיות:** **2,057 / 2,057 PASS (0 כשלים)** על פני 13 חבילות (1,887 רגרסיה + 170 חדשות).
+- **Typecheck / Build:** `tsc --noEmit` PASS, `vite build` PASS, `esbuild` server PASS (`1.9mb`).
 - **DB חי (קריאה בלבד):** `integrity_check=ok`, 38 טבלאות, 65 אינדקסים, `persistenceMigrated=false`, `biMigrated=false`.
 
 ### למה הפסק דין הוא `READY_FOR_APPROVAL` ולא `LIVE_VERIFIED`

@@ -15,7 +15,6 @@ import {
   Pencil,
   Phone,
   Plus,
-  Search,
   Snowflake,
   Tag,
   Terminal,
@@ -37,10 +36,12 @@ import { Modal } from './Modal.tsx';
 import {
   ConfirmModal,
   EmptyState,
+  ErrorState,
   InitialsAvatar,
   InlineBanner,
   KpiCard,
   PageHeader,
+  SearchField,
   SkeletonRows,
 } from './ui.tsx';
 
@@ -89,6 +90,7 @@ const TIMELINE_META: Record<
 export function CustomersView({ onOpenConversation }: CustomersViewProps) {
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<CustomerStatus | 'all'>('all');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -115,11 +117,14 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await api.listCustomers({ search, status: statusFilter });
       setCustomers(res.customers);
     } catch (err) {
-      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'שגיאה בטעינת לקוחות.' });
+      const msg = err instanceof Error ? err.message : 'שגיאה בטעינת לקוחות.';
+      setLoadError(msg);
+      setFeedback({ type: 'error', text: msg });
     } finally {
       setLoading(false);
     }
@@ -330,19 +335,16 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
       </div>
 
       <div className="nl-card p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="חיפוש לפי שם, טלפון, מייל או תגית..."
-            className="nl-input w-full pr-9 pl-3 py-2 text-sm"
-          />
-        </div>
+        <SearchField
+          value={search}
+          onChange={setSearch}
+          placeholder="חיפוש לפי שם, טלפון, מייל או תגית..."
+          className="flex-1 min-w-[200px]"
+        />
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as CustomerStatus | 'all')}
+          aria-label="סינון לפי סטטוס לקוח"
           className="nl-input px-3 py-2 text-sm"
         >
           <option value="all">כל הסטטוסים</option>
@@ -354,6 +356,14 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
         </select>
       </div>
 
+      {loadError && customers.length === 0 && !loading ? (
+        <ErrorState
+          title="שגיאה בטעינת רשימת הלקוחות"
+          description={loadError}
+          onRetry={() => void load()}
+          retrying={loading}
+        />
+      ) : (
       <div className="nl-card overflow-hidden">
         {loading ? (
           <SkeletonRows rows={5} />
@@ -361,15 +371,32 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
           <EmptyState
             icon={Users}
             title="אין לקוחות להצגה"
-            description="ניתן להוסיף לקוח חדש ידנית או לייבא אנשי קשר משיחות WhatsApp הקיימות."
+            description={
+              search.trim() || statusFilter !== 'all'
+                ? 'לא נמצאו לקוחות התואמים לסינון או לחיפוש שנבחרו.'
+                : 'ניתן להוסיף לקוח חדש ידנית או לייבא אנשי קשר משיחות WhatsApp הקיימות.'
+            }
             action={
-              <button
-                type="button"
-                onClick={openCreate}
-                className="px-4 py-2 text-xs font-semibold text-[#060a12] bg-sky-400 hover:bg-sky-300 rounded-xl transition-colors"
-              >
-                הוסף לקוח ראשון
-              </button>
+              search.trim() || statusFilter !== 'all' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setStatusFilter('all');
+                  }}
+                  className="nl-btn-secondary"
+                >
+                  אפס סינון וחיפוש
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={openCreate}
+                  className="nl-btn-primary"
+                >
+                  הוסף לקוח ראשון
+                </button>
+              )
             }
           />
         ) : (
@@ -424,6 +451,7 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
                           onClick={() => openDetail(c)}
                           className="p-1.5 text-slate-300 hover:bg-white/[0.08] rounded-lg transition-colors"
                           title="צפה בפרטים והיסטוריית שיחה"
+                          aria-label={`צפה בפרטים של ${c.fullName}`}
                         >
                           <Eye className="w-4 h-4" />
                         </button>
@@ -433,6 +461,7 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
                             onClick={() => onOpenConversation(c.conversationId!)}
                             className="p-1.5 text-teal-400 hover:bg-teal-500/15 rounded-lg transition-colors"
                             title="פתח שיחת WhatsApp"
+                            aria-label={`פתח שיחת WhatsApp עם ${c.fullName}`}
                           >
                             <MessageSquare className="w-4 h-4" />
                           </button>
@@ -442,6 +471,7 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
                           onClick={() => openEdit(c)}
                           className="p-1.5 text-slate-300 hover:bg-white/[0.08] rounded-lg transition-colors"
                           title="ערוך"
+                          aria-label={`ערוך את ${c.fullName}`}
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
@@ -450,6 +480,7 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
                           onClick={() => setConfirmDelete(c)}
                           className="p-1.5 text-red-400 hover:bg-red-500/15 rounded-lg transition-colors"
                           title="מחק"
+                          aria-label={`מחק את ${c.fullName}`}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -462,6 +493,7 @@ export function CustomersView({ onOpenConversation }: CustomersViewProps) {
           </div>
         )}
       </div>
+      )}
 
       {/* Customer Detail Modal with real linked WhatsApp history */}
       {detailCustomer && (

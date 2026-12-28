@@ -150,27 +150,249 @@ export const STUDIO_OVERVIEW_BLOCK = [
   '- חשוב: אל תמציא פרטים שלא מופיעים כאן (כמו חניה, מקלחות, לוקרים, מזגן, ציוד מפורט, אורך שיעור בדקות, מספר אנשים קבוע בקבוצה או שעות קבלה כלליות).',
 ].join('\n');
 
+export type StudioPlanId =
+  | 'monthly'
+  | 'quarterly'
+  | 'half_year'
+  | 'annual'
+  | 'ten_pass'
+  | 'trial';
+
+export interface VerifiedPlanMeta {
+  id: StudioPlanId;
+  labelHe: string;
+  shortLabelHe: string;
+  priceNis: number;
+  commitmentMonths: number | null;
+  isRecurringUnlimited: boolean;
+  validityNoteHe?: string;
+}
+
+export const VERIFIED_PLAN_PRICING: Record<StudioPlanId, VerifiedPlanMeta> = {
+  monthly: {
+    id: 'monthly',
+    labelHe: 'מנוי חודשי',
+    shortLabelHe: 'חודשי',
+    priceNis: 410,
+    commitmentMonths: 1,
+    isRecurringUnlimited: true,
+  },
+  quarterly: {
+    id: 'quarterly',
+    labelHe: 'מנוי תלת-חודשי',
+    shortLabelHe: 'תלת-חודשי',
+    priceNis: 385,
+    commitmentMonths: 3,
+    isRecurringUnlimited: true,
+  },
+  half_year: {
+    id: 'half_year',
+    labelHe: 'מנוי חצי-שנתי',
+    shortLabelHe: 'חצי-שנתי',
+    priceNis: 360,
+    commitmentMonths: 6,
+    isRecurringUnlimited: true,
+  },
+  annual: {
+    id: 'annual',
+    labelHe: 'מנוי שנתי',
+    shortLabelHe: 'שנתי',
+    priceNis: 335,
+    commitmentMonths: 12,
+    isRecurringUnlimited: true,
+  },
+  ten_pass: {
+    id: 'ten_pass',
+    labelHe: 'כרטיסיית 10 כניסות',
+    shortLabelHe: 'כרטיסיית 10 כניסות',
+    priceNis: 450,
+    commitmentMonths: null,
+    isRecurringUnlimited: false,
+    validityNoteHe: 'תוקף 3 חודשים',
+  },
+  trial: {
+    id: 'trial',
+    labelHe: 'אימון ניסיון',
+    shortLabelHe: 'אימון ניסיון',
+    priceNis: 50,
+    commitmentMonths: null,
+    isRecurringUnlimited: false,
+    validityNoteHe: 'חד-פעמי',
+  },
+};
+
+function formatNis(amount: number): string {
+  return `${Math.round(amount).toLocaleString('en-US')} ₪`;
+}
+
+export interface PlanCostCalculation {
+  planId: StudioPlanId;
+  monthlyPriceNis: number;
+  months: number;
+  totalNis: number;
+  monthlySavingsVsMonthlyNis: number;
+  periodSavingsVsMonthlyNis: number;
+  formattedReply: string;
+}
+
+export function calculateStudioPlanCost(
+  planId: StudioPlanId,
+  customMonths?: number
+): PlanCostCalculation | null {
+  const meta = VERIFIED_PLAN_PRICING[planId];
+  if (!meta) return null;
+  if (planId === 'trial') {
+    return {
+      planId,
+      monthlyPriceNis: meta.priceNis,
+      months: 1,
+      totalNis: meta.priceNis,
+      monthlySavingsVsMonthlyNis: 0,
+      periodSavingsVsMonthlyNis: 0,
+      formattedReply: `אימון ניסיון חד-פעמי עולה ${formatNis(meta.priceNis)}.`,
+    };
+  }
+  if (planId === 'ten_pass') {
+    return {
+      planId,
+      monthlyPriceNis: meta.priceNis,
+      months: 3,
+      totalNis: meta.priceNis,
+      monthlySavingsVsMonthlyNis: 0,
+      periodSavingsVsMonthlyNis: 0,
+      formattedReply: `כרטיסיית 10 כניסות עולה ${formatNis(meta.priceNis)} (${formatNis(meta.priceNis / 10)} לאימון, תוקף 3 חודשים).`,
+    };
+  }
+  const months = customMonths ?? meta.commitmentMonths ?? 1;
+  const totalNis = meta.priceNis * months;
+  const baseMonthly = VERIFIED_PLAN_PRICING.monthly.priceNis;
+  const monthlySavings = baseMonthly - meta.priceNis;
+  const periodSavings = monthlySavings * months;
+  const mathExpr =
+    months > 1 ? `${meta.priceNis} × ${months} = ${formatNis(totalNis)}` : formatNis(totalNis);
+  const savingsNote =
+    monthlySavings > 0
+      ? ` (חיסכון של ${formatNis(monthlySavings)} לחודש / ${formatNis(periodSavings)} ל-${months} חודשים לעומת חודשי רגיל ב-${formatNis(baseMonthly)})`
+      : '';
+  return {
+    planId,
+    monthlyPriceNis: meta.priceNis,
+    months,
+    totalNis,
+    monthlySavingsVsMonthlyNis: monthlySavings,
+    periodSavingsVsMonthlyNis: periodSavings,
+    formattedReply: `${meta.labelHe} (UNLIMITED): ${mathExpr}${savingsNote}.`,
+  };
+}
+
+export interface PlanComparisonResult {
+  planA: StudioPlanId;
+  planB: StudioPlanId;
+  monthlyDiffNis: number;
+  equalPeriodMonths: number | null;
+  equalPeriodDiffNis: number | null;
+  formattedReply: string;
+}
+
+export function compareStudioPlans(
+  planA: StudioPlanId,
+  planB: StudioPlanId,
+  requestedPeriodMonths?: number
+): PlanComparisonResult | null {
+  if (planA === planB) return null;
+  const metaA = VERIFIED_PLAN_PRICING[planA];
+  const metaB = VERIFIED_PLAN_PRICING[planB];
+  if (!metaA || !metaB) return null;
+
+  // Order recurring plans from shorter commitment (higher price) to longer commitment (lower price)
+  if (metaA.isRecurringUnlimited && metaB.isRecurringUnlimited) {
+    const shorter =
+      (metaA.commitmentMonths ?? 0) <= (metaB.commitmentMonths ?? 0) ? metaA : metaB;
+    const longer = shorter.id === metaA.id ? metaB : metaA;
+    const monthlyDiff = Math.abs(shorter.priceNis - longer.priceNis);
+    const shortMonths = shorter.commitmentMonths ?? 1;
+    const periodMonths = requestedPeriodMonths && requestedPeriodMonths > 0
+      ? requestedPeriodMonths
+      : shortMonths > 1
+        ? shortMonths
+        : null;
+    const periodDiff = periodMonths ? monthlyDiff * periodMonths : null;
+    const periodText =
+      periodMonths && periodDiff !== null
+        ? requestedPeriodMonths
+          ? ` בהשוואת ${periodMonths} חודשים לפי המחירים החודשיים, ההפרש הוא ${formatNis(periodDiff)}.`
+          : ` על פני ${periodMonths} חודשים לפי המחירים החודשיים, מדובר בהפרש של ${formatNis(periodDiff)}.`
+        : '';
+
+    const assumptionNote =
+      periodMonths && shortMonths < periodMonths
+        ? ' (חישוב תיאורטי לפי המחירים החודשיים — המסלולים שונים באורך ההתחייבות)'
+        : '';
+
+    const commitmentNote =
+      longer.commitmentMonths !== shorter.commitmentMonths
+        ? ` ב${longer.labelHe} המחיר החודשי נמוך יותר, אבל תקופת ההתחייבות ארוכה יותר (${longer.commitmentMonths} חודשים לעומת ${shorter.commitmentMonths === 1 ? 'חודש' : `${shorter.commitmentMonths} חודשים`}).`
+        : '';
+
+    return {
+      planA: shorter.id,
+      planB: longer.id,
+      monthlyDiffNis: monthlyDiff,
+      equalPeriodMonths: periodMonths,
+      equalPeriodDiffNis: periodDiff,
+      formattedReply: `${shorter.labelHe} עולה ${formatNis(shorter.priceNis)} לחודש, ו${longer.labelHe} ${formatNis(longer.priceNis)} לחודש — הפרש של ${formatNis(monthlyDiff)} לחודש.${periodText}${assumptionNote}${commitmentNote}`,
+    };
+  }
+
+  // Punch card vs recurring unlimited plan
+  if (metaA.id === 'ten_pass' || metaB.id === 'ten_pass') {
+    const pass = metaA.id === 'ten_pass' ? metaA : metaB;
+    const sub = metaA.id === 'ten_pass' ? metaB : metaA;
+    const perClassPass = pass.priceNis / 10;
+    return {
+      planA: pass.id,
+      planB: sub.id,
+      monthlyDiffNis: Math.abs(pass.priceNis - sub.priceNis),
+      equalPeriodMonths: null,
+      equalPeriodDiffNis: null,
+      formattedReply: `${pass.labelHe} עולה ${formatNis(pass.priceNis)} (${formatNis(perClassPass)} לאימון, תוקף 3 חודשים), לעומת ${sub.labelHe} (UNLIMITED) ב-${formatNis(sub.priceNis)} לחודש. אם מגיעים בערך פעם בשבוע ומעדיפים גמישות בלי הוראת קבע — הכרטיסייה משתלמת; לפעמיים בשבוע ויותר המנוי החודשי נותן עלות נמוכה יותר לאימון.`,
+    };
+  }
+
+  // Trial vs any plan
+  const trial = metaA.id === 'trial' ? metaA : metaB;
+  const other = trial.id === metaA.id ? metaB : metaA;
+  return {
+    planA: trial.id,
+    planB: other.id,
+    monthlyDiffNis: Math.abs(other.priceNis - trial.priceNis),
+    equalPeriodMonths: null,
+    equalPeriodDiffNis: null,
+    formattedReply: `אימון ניסיון הוא חד-פעמי ב-${formatNis(trial.priceNis)} כדי להכיר את הסטודיו לפני בחירת מסלול. ${other.labelHe} עולה ${formatNis(other.priceNis)}${other.isRecurringUnlimited ? ' לחודש (UNLIMITED)' : other.validityNoteHe ? ` (${other.validityNoteHe})` : ''}.`,
+  };
+}
+
 export function buildStudioInfoAnswer(subType: StudioInfoSubType, variantSeed = 0): string {
   switch (subType) {
     case 'classes':
       return variantSeed % 2 === 0
-        ? `יש אצלנו מגוון של אימונים בלוח השבועי: אימון פונקציונלי, אימוני כוח וכוח תחנות, פילאטיס, קיקבוקס (ושקי איגרוף / כוח וגומיות), טאבאטה, עיצוב ישבן ובטן וגם OPEN GYM. מעניין אותך יום מסוים או סוג אימון ספציפי?`
-        : `בסטודיו יש אימון פונקציונלי, כוח, כוח תחנות, פילאטיס, קיקבוקס, טאבאטה, עיצוב ישבן ובטן ו-OPEN GYM. אם תרצה לבדוק מתי יש שיעור מסוים, תגיד לי.`;
+        ? `בלוח השבועי של הסטודיו יש אימון פונקציונלי, אימוני כוח וכוח תחנות, פילאטיס, קיקבוקס (ושקי איגרוף / כוח וגומיות), טאבאטה, עיצוב ישבן ובטן וגם OPEN GYM. מעניין אותך יום מסוים או סוג אימון ספציפי?`
+        : `סוגי האימונים אצלנו: פונקציונלי, כוח, כוח תחנות, פילאטיס, קיקבוקס, טאבאטה, עיצוב ישבן ובטן ו-OPEN GYM.`;
     case 'unique':
-      return `ב-No Limits משלבים באותו סטודיו (בעלי המלאכה 4, גדרה) מגוון רחב של סגנונות — מפונקציונלי וכוח, דרך קיקבוקס וטאבאטה ועד פילאטיס, עיצוב ו-OPEN GYM — עם אימוני בוקר, ערב ושישי, ואפשרות לבחור בין מנויי UNLIMITED לכרטיסיית 10 כניסות. איזה סוג אימונים אתה הכי מחפש?`;
+      return `ב-No Limits (בעלי המלאכה 4, גדרה) יש באותו מקום שילוב של פונקציונלי, כוח, קיקבוקס, טאבאטה, פילאטיס, עיצוב ו-OPEN GYM — בשעות בוקר, ערב ושישי, עם בחירה בין מנויי UNLIMITED לכרטיסיית 10 כניסות. מה הסגנון שאתה מחפש?`;
     case 'who_fits':
-      return `בגלל שיש בלוח שילוב של פילאטיס, עיצוב, פונקציונלי, כוח, טאבאטה, קיקבוקס ו-OPEN GYM — בשעות בוקר, ערב ושישי — הרבה אנשים מוצאים כאן סגנון שמתאים ללו"ז ולמטרה שלהם. מה הסגנון או המטרה שאתה מחפש?`;
+      return `הסטודיו מציע מגוון רחב של סגנונות — מפילאטיס ועיצוב ועד פונקציונלי, כוח, קיקבוקס וטאבאטה — בבוקר, בערב ובשישי. כך אפשר לבחור את השיעורים שמתאימים לקצב ולמטרה שלך.`;
     case 'first_workout':
-      return `בפעם הראשונה מתחילים באימון ניסיון חד-פעמי בעלות של ${TRIAL_PRICE_NIS} ₪, שההרשמה והתשלום עליו נעשים דרך הקישור הרשמי שלנו. פרטים כמו מה כדאי להביא או כמה זמן נמשך כל שיעור לא מופיעים לי כאן במדויק — אם תרצה לבדוק את זה מול הצוות, פשוט תגיד.`;
+      return `פעם ראשונה מתחילים באימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪ דרך הקישור הרשמי שלנו. פרטים כמו מה להביא או משך מדויק של שיעור אינם מופיעים לי כאן — אם תרצה שאבדוק מול הצוות, תגיד.`;
     case 'hours':
-      return `לפי לוח האימונים השבועי שלנו: יש אימונים מראשון עד שישי — בבוקר (החל מ-06:00 או 08:30), בערב (בין 17:30 ל-20:00), ובשישי ב-08:30 ו-13:00. בשבת אין אימונים בלוח. לגבי שעות פתיחה או מענה מעבר ללוח האימונים, אין לי כאן שעות כלליות מדויקות.`;
+      return `לפי לוח האימונים השבועי (ראשון עד שישי): אימוני בוקר מ-06:00 או 08:30 (ראשון, שלישי, רביעי וחמישי גם ב-06:00; שני ושישי מ-08:30), אימוני ערב בין 17:30 ל-20:00 (ראשון–חמישי), ובשישי ב-08:30 ו-13:00. בשבת אין אימונים בלוח. אין לי כאן שעות קבלה כלליות מעבר ללוח האימונים.`;
     case 'missing_facility':
-      return `את הפרט הזה אין לי כאן במדויק, ואני לא רוצה לנחש. אם זה חשוב לך לבדוק לפני שמגיעים, תרצה שאעביר את השאלה לנציג מהצוות?`;
+      return `את הפרט הזה אין לי כאן במדויק, ואני לא רוצה לנחש. אפשר לברר מול צוות הסטודיו אם תרצה.`;
     case 'overview':
     default:
       return variantSeed % 2 === 0
-        ? `No Limits הוא סטודיו לאימונים ברחוב בעלי המלאכה 4, גדרה. יש אצלנו פונקציונלי, אימוני כוח, פילאטיס, קיקבוקס, טאבאטה, עיצוב ישבן ובטן ו-OPEN GYM, בימים ראשון עד שישי (בוקר, ערב ושישי). מה הכי מעניין אותך לדעת — סוגי אימונים, שעות או מסלולים?`
-        : `אנחנו סטודיו לאימונים בבעלי המלאכה 4, גדרה. הלוח כולל פונקציונלי, כוח, פילאטיס, קיקבוקס, טאבאטה, עיצוב ישבן ובטן ו-OPEN GYM, לאורך ראשון עד שישי. יש משהו ספציפי שבא לך לבדוק על המקום?`;
+        ? `No Limits הוא סטודיו לאימונים בבעלי המלאכה 4, גדרה. בלוח השבועי יש אימון פונקציונלי, אימוני כוח, פילאטיס, קיקבוקס, טאבאטה, עיצוב ישבן ובטן ו-OPEN GYM, בימים ראשון עד שישי (בוקר, ערב ושישי). אפשרויות הצטרפות: אימון ניסיון (${TRIAL_PRICE_NIS} ₪), כרטיסיית 10 כניסות (450 ₪) או מנויי UNLIMITED (335–410 ₪ לחודש). במה תרצה להתמקד — שעות, מחירים או סוגי אימונים?`
+        : `אנחנו סטודיו לאימונים בבעלי המלאכה 4, גדרה. מציעים פונקציונלי, כוח, פילאטיס, קיקבוקס, טאבאטה, עיצוב ישבן ובטן ו-OPEN GYM, בימים א׳–ו׳. אפשר להתחיל באימון ניסיון (${TRIAL_PRICE_NIS} ₪), כרטיסיית 10 כניסות (450 ₪) או מנוי UNLIMITED (335–410 ₪/חודש). מה הכי מעניין אותך לבדוק?`;
   }
 }
 

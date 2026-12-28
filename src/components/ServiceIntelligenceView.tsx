@@ -57,10 +57,10 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 const URGENCY_META: Record<string, { label: string; badge: string }> = {
-  critical: { label: 'מנהל / קריטי', badge: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
-  high: { label: 'דחוף', badge: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
-  medium: { label: 'חשוב', badge: 'bg-sky-500/15 text-sky-300 border-sky-500/30' },
-  low: { label: 'רגיל', badge: 'bg-slate-700/60 text-slate-300 border-white/10' },
+  critical: { label: 'מנהל / קריטי', badge: 'text-rose-300' },
+  high: { label: 'דחוף', badge: 'text-amber-300' },
+  medium: { label: 'חשוב', badge: 'text-sky-300' },
+  low: { label: 'רגיל', badge: 'text-slate-400' },
 };
 
 const SUGGESTION_META: Record<
@@ -69,22 +69,22 @@ const SUGGESTION_META: Record<
 > = {
   recurring: {
     label: 'בעיה חוזרת',
-    badge: 'bg-amber-500/15 text-amber-300 border-amber-500/25',
+    badge: 'text-amber-300',
     icon: AlertTriangle,
   },
   sla: {
     label: 'סגירת מעגל',
-    badge: 'bg-rose-500/15 text-rose-300 border-rose-500/25',
+    badge: 'text-rose-300',
     icon: Clock,
   },
   privacy: {
     label: 'פרטיות ואבטחה',
-    badge: 'bg-violet-500/15 text-violet-300 border-violet-500/25',
+    badge: 'text-violet-300',
     icon: Lock,
   },
   integration: {
     label: 'מגבלת אימות',
-    badge: 'bg-sky-500/15 text-sky-300 border-sky-500/25',
+    badge: 'text-sky-300',
     icon: ShieldAlert,
   },
 };
@@ -122,7 +122,7 @@ export function ServiceIntelligenceView({
   const maxHandoff = Math.max(1, ...(data?.commonHandoffReasons.map((x) => x.count) ?? [0]));
 
   return (
-    <div className="space-y-5" dir="rtl">
+    <div className="space-y-5 nl-fade-up min-w-0" dir="rtl">
       <PageHeader
         title="מרכז שירות לקוחות וטיפול בתקלות"
         description="מעקב מקצה לקצה אחר פניות פתוחות, סגירת מעגל מאומתת, בקשות פרטיות ותקלות חוזרות — ללא חשיפת טלפונים גולמיים."
@@ -224,7 +224,17 @@ export function ServiceIntelligenceView({
       )}
 
       {data?.dbWarning && <InlineBanner type="warning" text={data.dbWarning} />}
-      {error && <InlineBanner type="error" text={error} />}
+      {error && (
+        <InlineBanner
+          type="error"
+          text={error}
+          action={
+            <button type="button" onClick={() => void loadData()} className="nl-btn-secondary">
+              נסה שוב
+            </button>
+          }
+        />
+      )}
 
       {loading && !data ? (
         <div className="nl-card">
@@ -292,7 +302,7 @@ export function ServiceIntelligenceView({
                     תצוגה קצרה של פניות שטרם נסגרו באופן מאומת — ללא חשיפת מספרי טלפון.
                   </p>
                 </div>
-                <span className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-slate-800/80 border border-white/[0.08] text-slate-300 tabular-nums">
+                <span className="text-xs font-mono text-slate-400 tabular-nums">
                   {data.summary.repeatCustomerCount} לקוחות עם פנייה חוזרת
                 </span>
               </div>
@@ -313,15 +323,14 @@ export function ServiceIntelligenceView({
                         className="rounded-xl bg-[#0c1322] border border-white/[0.08] p-3.5 flex flex-wrap items-center justify-between gap-3"
                       >
                         <div className="min-w-0 space-y-1 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-[11px] text-sky-300">{t.ticketCode}</span>
-                            <span className="text-[11px] text-slate-400">{t.customerRef}</span>
-                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${urg.badge}`}>
-                              {urg.label}
-                            </span>
-                            <span className="text-[10px] px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-white/[0.06]">
-                              {STATUS_LABELS[t.status] ?? t.status}
-                            </span>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                            <span className="font-mono text-sky-300">{t.ticketCode}</span>
+                            <span className="text-slate-600" aria-hidden="true">·</span>
+                            <span className="text-slate-400">{t.customerRef}</span>
+                            <span className="text-slate-600" aria-hidden="true">·</span>
+                            <span className={`font-semibold ${urg.badge}`}>{urg.label}</span>
+                            <span className="text-slate-600" aria-hidden="true">·</span>
+                            <span className="text-slate-300">{STATUS_LABELS[t.status] ?? t.status}</span>
                           </div>
                           <p className="text-xs font-medium text-slate-100 truncate">
                             {t.subject || CATEGORY_LABELS[t.category] || t.category}
@@ -332,7 +341,7 @@ export function ServiceIntelligenceView({
                           </p>
                         </div>
                         {t.needsManager && (
-                          <span className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/25 text-rose-300 shrink-0">
+                          <span className="text-xs font-semibold text-rose-300 shrink-0">
                             דורש מנהל
                           </span>
                         )}
@@ -433,7 +442,7 @@ export function ServiceIntelligenceView({
                   </p>
                 </div>
               </div>
-              <span className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/25 text-emerald-300">
+              <span className="text-xs font-semibold text-emerald-300">
                 ללא שינוי אוטומטי
               </span>
             </div>
@@ -445,14 +454,14 @@ export function ServiceIntelligenceView({
                 return (
                   <div
                     key={sug.id}
-                    className="rounded-xl bg-[#0c1322] border border-white/[0.08] p-4 space-y-2"
+                    className="rounded-xl bg-[#080d17] border border-white/[0.06] p-4 space-y-2"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-display text-xs sm:text-sm font-bold text-slate-100 flex items-center gap-2">
                         <SugIcon className="w-4 h-4 text-slate-300 shrink-0" />
                         {sug.title}
                       </span>
-                      <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border shrink-0 ${meta.badge}`}>
+                      <span className={`text-[11px] font-semibold shrink-0 ${meta.badge}`}>
                         {meta.label}
                       </span>
                     </div>

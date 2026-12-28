@@ -155,6 +155,30 @@ export function BotSettingsView({
   const failedAlertsCount = handoffAlerts.filter((a) => a.status === 'failed').length;
   const displayBotName = botName.trim() || 'העוזר הדיגיטלי של No Limits';
 
+  const isDirty = Boolean(
+    settings &&
+      (isActive !== settings.isActive ||
+        botName !== settings.botName ||
+        personality !== settings.personality ||
+        systemInstructions !== settings.systemInstructions ||
+        businessInfo !== settings.businessInfo ||
+        pricingInfo !== settings.pricingInfo ||
+        workingHours !== settings.workingHours)
+  );
+
+  function handleResetChanges() {
+    if (!settings) return;
+    setIsActive(settings.isActive);
+    setBotName(settings.botName);
+    setPersonality(settings.personality);
+    setSystemInstructions(settings.systemInstructions);
+    setBusinessInfo(settings.businessInfo);
+    setPricingInfo(settings.pricingInfo);
+    setWorkingHours(settings.workingHours);
+    setSaveMessage(null);
+    setSaveError(null);
+  }
+
   if (loading && !settings) {
     return (
       <div className="nl-card">
@@ -321,18 +345,37 @@ export function BotSettingsView({
             <InlineBanner type="error" text={saveError} onDismiss={() => setSaveError(null)} />
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <span className="font-mono text-xs text-slate-400 tabular-nums">
-              {settings?.updatedAt ? `נשמר לאחרונה: ${formatDateTime(settings.updatedAt)}` : ''}
-            </span>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#060a12] bg-sky-400 rounded-xl hover:bg-sky-300 transition-colors whitespace-nowrap disabled:opacity-50"
-            >
-              <Save className="w-4 h-4" />
-              <span>{saving ? 'שומר...' : 'שמור הגדרות'}</span>
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              {isDirty ? (
+                <span className="font-semibold text-amber-300">יש שינויים שלא נשמרו</span>
+              ) : (
+                <span className="font-mono text-slate-400 tabular-nums">
+                  {settings?.updatedAt ? `נשמר לאחרונה: ${formatDateTime(settings.updatedAt)}` : ''}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {isDirty && (
+                <button
+                  type="button"
+                  onClick={handleResetChanges}
+                  disabled={saving}
+                  className="nl-btn-secondary"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>בטל שינויים</span>
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#060a12] bg-sky-400 rounded-xl hover:bg-sky-300 transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                <span>{saving ? 'שומר...' : 'שמור הגדרות'}</span>
+              </button>
+            </div>
           </div>
         </form>
 

@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  ArrowUpDown,
   Bot,
   CheckSquare,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   FileText,
   Hand,
@@ -17,6 +19,7 @@ import {
   Send,
   Sparkles,
   User,
+  X,
 } from 'lucide-react';
 import type {
   ChatMessage,
@@ -29,9 +32,10 @@ import type {
 } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { formatDateTime } from '../lib/formatters.ts';
-import { EmptyState, InitialsAvatar } from './ui.tsx';
+import { EmptyState, InitialsAvatar, SearchField } from './ui.tsx';
 
 type ConversationFilter = 'all' | 'bot' | 'manual' | 'waiting' | 'blocked';
+type ConversationSort = 'recent' | 'messages_desc' | 'waiting_first';
 
 interface ConversationsViewProps {
   conversations: ConversationSummary[];
@@ -65,6 +69,7 @@ export function ConversationsView({
   onOpenBlockedList,
 }: ConversationsViewProps) {
   const [filterMode, setFilterMode] = useState<ConversationFilter>('all');
+  const [sortMode, setSortMode] = useState<ConversationSort>('recent');
   const [draftText, setDraftText] = useState('');
   const [sending, setSending] = useState(false);
   const [togglingTakeover, setTogglingTakeover] = useState(false);
@@ -108,23 +113,50 @@ export function ConversationsView({
     blocked: conversations.filter((c) => c.isBlocked).length,
   };
 
-  const filteredConversations = conversations.filter((conv) => {
-    if (filterMode === 'bot' && (conv.manualTakeover || conv.isBlocked)) return false;
-    if (filterMode === 'manual' && !(conv.manualTakeover && !conv.isBlocked)) return false;
-    if (filterMode === 'waiting' && !conv.waitingForHuman) return false;
-    if (filterMode === 'blocked' && !conv.isBlocked) return false;
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.trim().toLowerCase();
-    return (
-      conv.contactName.toLowerCase().includes(q) ||
-      conv.phone.toLowerCase().includes(q) ||
-      (conv.lastMessageText?.toLowerCase().includes(q) ?? false)
-    );
-  });
+  const filteredConversations = conversations
+    .filter((conv) => {
+      if (filterMode === 'bot' && (conv.manualTakeover || conv.isBlocked)) return false;
+      if (filterMode === 'manual' && !(conv.manualTakeover && !conv.isBlocked)) return false;
+      if (filterMode === 'waiting' && !conv.waitingForHuman) return false;
+      if (filterMode === 'blocked' && !conv.isBlocked) return false;
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.trim().toLowerCase();
+      return (
+        conv.contactName.toLowerCase().includes(q) ||
+        conv.phone.toLowerCase().includes(q) ||
+        (conv.lastMessageText?.toLowerCase().includes(q) ?? false)
+      );
+    })
+    .sort((a, b) => {
+      if (sortMode === 'messages_desc') {
+        return b.messageCount - a.messageCount;
+      }
+      if (sortMode === 'waiting_first') {
+        const wa = a.waitingForHuman ? 1 : 0;
+        const wb = b.waitingForHuman ? 1 : 0;
+        if (wa !== wb) return wb - wa;
+      }
+      const ta = a.lastMessageAt ?? a.createdAt ?? '';
+      const tb = b.lastMessageAt ?? b.createdAt ?? '';
+      return tb.localeCompare(ta);
+    });
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, selectedId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (summaryOpen) {
+        setSummaryOpen(false);
+      } else if (copilotOpen) {
+        setCopilotOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [summaryOpen, copilotOpen]);
 
   useEffect(() => {
     setSendError(null);
@@ -343,25 +375,37 @@ export function ConversationsView({
           selectedId ? 'hidden lg:flex' : 'flex'
         }`}
       >
-        <div className="p-4 border-b border-white/[0.08] space-y-3">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
+        <div className="p-3.5 sm:p-4 border-b border-white/[0.08] space-y-2.5">
+          <div className="flex items-center gap-2">
+            <SearchField
               value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
+              onChange={onSearchChange}
               placeholder="חיפוש לפי שם, טלפון או תוכן..."
-              className="nl-input w-full pr-9 pl-3 py-2 text-sm"
+              className="flex-1"
             />
+            <div className="relative shrink-0" title="מיון שיחות">
+              <ArrowUpDown className="w-3.5 h-3.5 text-slate-500 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <select
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as ConversationSort)}
+                aria-label="מיון רשימת שיחות"
+                className="nl-input pr-7 pl-2 py-2 text-[11px] font-medium"
+              >
+                <option value="recent">אחרונות</option>
+                <option value="waiting_first">ממתינות קודם</option>
+                <option value="messages_desc">הכי פעילות</option>
+              </select>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label="סינון שיחות">
             {FILTER_ITEMS.map((item) => {
               const active = filterMode === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setFilterMode(item.id)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors ${
                     active
@@ -388,12 +432,27 @@ export function ConversationsView({
             </div>
           ) : filteredConversations.length === 0 ? (
             <EmptyState
+              compact
               icon={MessageSquare}
               title="אין שיחות להצגה"
               description={
                 conversations.length === 0
                   ? 'כאשר מתאמנים ישלחו הודעות ל-WhatsApp המחובר, השיחות יופיעו כאן.'
                   : 'לא נמצאו שיחות התואמות לחיפוש או לסינון שנבחר.'
+              }
+              action={
+                conversations.length > 0 && (filterMode !== 'all' || searchQuery.trim()) ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterMode('all');
+                      onSearchChange('');
+                    }}
+                    className="nl-btn-secondary"
+                  >
+                    אפס סינון וחיפוש
+                  </button>
+                ) : undefined
               }
             />
           ) : (
@@ -420,6 +479,7 @@ export function ConversationsView({
                 <button
                   key={conv.id}
                   type="button"
+                  aria-current={isSelected ? 'true' : undefined}
                   onClick={() => onSelectConversation(conv.id)}
                   className={`w-full text-right px-4 py-3.5 transition-colors flex items-start gap-3 ${
                     isSelected
@@ -521,11 +581,12 @@ export function ConversationsView({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 max-w-full">
                 <button
                   type="button"
+                  aria-expanded={summaryOpen}
                   onClick={() => void handleToggleSummaryPanel()}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap ${
                     summaryOpen
                       ? 'bg-violet-500/20 text-violet-200 border-violet-400/35'
                       : 'bg-slate-800/80 text-slate-200 border-white/[0.08] hover:bg-slate-700'
@@ -538,8 +599,9 @@ export function ConversationsView({
 
                 <button
                   type="button"
+                  aria-expanded={copilotOpen}
                   onClick={() => void handleToggleCopilotPanel()}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap ${
                     copilotOpen
                       ? 'bg-sky-500/20 text-sky-200 border-sky-400/35'
                       : 'bg-slate-800/80 text-slate-200 border-white/[0.08] hover:bg-slate-700'
@@ -555,7 +617,7 @@ export function ConversationsView({
                     <button
                       type="button"
                       onClick={onOpenBlockedList}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-200 bg-rose-500/15 border border-rose-500/30 rounded-xl hover:bg-rose-500/25 whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-rose-200 bg-rose-500/15 border border-rose-500/30 rounded-xl hover:bg-rose-500/25 whitespace-nowrap"
                     >
                       <PhoneOff className="w-3.5 h-3.5" />
                       <span>רשימת החסומים</span>
@@ -567,7 +629,7 @@ export function ConversationsView({
                       type="button"
                       disabled={blockingPhone}
                       onClick={() => void handleBlockCurrentPhone()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800 border border-white/[0.08] rounded-xl hover:bg-slate-700 whitespace-nowrap disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800 border border-white/[0.08] rounded-xl hover:bg-slate-700 whitespace-nowrap disabled:opacity-50"
                     >
                       <PhoneOff className="w-3.5 h-3.5" />
                       <span>{blockingPhone ? 'חוסם...' : 'חסום בוט'}</span>
@@ -579,7 +641,7 @@ export function ConversationsView({
                   type="button"
                   disabled={togglingTakeover}
                   onClick={handleToggleTakeover}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                  className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
                     selectedConversation.manualTakeover
                       ? 'bg-teal-400 text-slate-950 hover:bg-teal-300'
                       : 'bg-amber-500/15 text-amber-200 border border-amber-400/30 hover:bg-amber-500/25'
@@ -604,9 +666,14 @@ export function ConversationsView({
             {summaryOpen && (
               <div className="bg-[#0b1222] border-b border-violet-500/20 px-4 sm:px-5 py-4 space-y-3 text-xs nl-fade-in">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-display font-bold text-violet-200">
-                    סיכום שיחה מבוסס הודעות אמיתיות
-                  </span>
+                  <div className="space-y-0.5">
+                    <span className="font-display font-bold text-violet-200 block">
+                      סיכום שיחה מבוסס הודעות אמיתיות
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      הפרדה בין עובדות מהשיחה · הסקת AI · פעולה ממתינה לאישור
+                    </span>
+                  </div>
                   <div className="flex items-center gap-2">
                     {summaryData && (
                       <button
@@ -654,19 +721,19 @@ export function ConversationsView({
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-slate-300">
                     <div>
-                      <span className="text-slate-500 block mb-0.5">מה הלקוח ביקש</span>
+                      <span className="text-emerald-300/90 font-semibold block mb-0.5">עובדה · מה הלקוח ביקש</span>
                       <p className="text-slate-100 leading-relaxed">{summaryData.structured.customerRequest}</p>
                     </div>
                     <div>
-                      <span className="text-slate-500 block mb-0.5">מה הבוט ענה</span>
+                      <span className="text-emerald-300/90 font-semibold block mb-0.5">עובדה · מה הבוט ענה</span>
                       <p className="text-slate-100 leading-relaxed">{summaryData.structured.botResponse}</p>
                     </div>
                     <div>
-                      <span className="text-slate-500 block mb-0.5">פרטים שכבר נמסרו</span>
+                      <span className="text-slate-400 font-medium block mb-0.5">פרטים שכבר נמסרו</span>
                       <p>{summaryData.structured.detailsShared}</p>
                     </div>
                     <div>
-                      <span className="text-slate-500 block mb-0.5">מה עדיין חסר</span>
+                      <span className="text-amber-300/90 font-semibold block mb-0.5">הסקת AI · מה עדיין חסר</span>
                       <p>{summaryData.structured.stillNeeded}</p>
                     </div>
                     <div className="sm:col-span-2 pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
@@ -676,7 +743,7 @@ export function ConversationsView({
                           {summaryData.structured.humanNeeded ? 'כן' : 'לא כרגע'}
                         </strong>
                         {' · '}
-                        פעולה מומלצת: <strong className="text-sky-300">{summaryData.structured.nextAction}</strong>
+                        המלצה (ללא ביצוע אוטומטי): <strong className="text-sky-300">{summaryData.structured.nextAction}</strong>
                       </span>
                       <span className="font-mono text-[10px] text-slate-500 tabular-nums">
                         {formatDateTime(summaryData.summary.createdAt)}
@@ -731,13 +798,13 @@ export function ConversationsView({
                     <div className="space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div className="bg-slate-900/70 border border-white/[0.06] rounded-lg p-2.5">
-                          <span className="text-slate-500 block mb-0.5">שלב במסע לקוח / כוונה</span>
+                          <span className="text-violet-300/90 font-semibold block mb-0.5">הסקת AI · שלב וכוונה מזוהה</span>
                           <p className="text-slate-100 font-semibold">
                             {copilotData.journey.currentStageLabel} · {copilotData.decisionTrace.primaryIntent}
                           </p>
                         </div>
                         <div className="bg-slate-900/70 border border-white/[0.06] rounded-lg p-2.5">
-                          <span className="text-slate-500 block mb-0.5">פעולה הבאה מומלצת</span>
+                          <span className="text-sky-300/90 font-semibold block mb-0.5">המלצה · לא בוצע אוטומטית</span>
                           <p className="text-sky-200 font-semibold">{copilotData.nextAction}</p>
                         </div>
                       </div>
@@ -892,9 +959,19 @@ export function ConversationsView({
                   className="bg-transparent text-xs text-slate-200 placeholder:text-slate-500 flex-1 focus:outline-none"
                 />
                 {threadSearch.trim() && (
-                  <span className="text-[11px] text-slate-400 font-mono">
-                    {messages.filter((m) => m.content.toLowerCase().includes(threadSearch.trim().toLowerCase())).length} / {messages.length}
-                  </span>
+                  <>
+                    <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                      {messages.filter((m) => m.content.toLowerCase().includes(threadSearch.trim().toLowerCase())).length} / {messages.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setThreadSearch('')}
+                      aria-label="נקה חיפוש בשיחה"
+                      className="p-0.5 text-slate-400 hover:text-white rounded"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -944,15 +1021,17 @@ export function ConversationsView({
                           {formatDateTime(msg.createdAt)}
                         </span>
                         {msg.processingStatus === 'failed' && (
-                          <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-semibold">
-                            כשל
+                          <span className="inline-flex items-center gap-1 text-rose-300 text-[10px] font-semibold">
+                            <AlertCircle className="w-3 h-3" />
+                            <span>כשל</span>
                           </span>
                         )}
                         {(msg.processingStatus === 'processing' ||
                           msg.processingStatus === 'send_pending' ||
                           msg.processingStatus === 'received') && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
-                            {msg.processingStatus === 'processing' ? 'בעיבוד' : 'ממתין'}
+                          <span className="inline-flex items-center gap-1 text-amber-300 text-[10px] font-semibold">
+                            <Clock className="w-3 h-3" />
+                            <span>{msg.processingStatus === 'processing' ? 'בעיבוד' : 'ממתין'}</span>
                           </span>
                         )}
                         <button

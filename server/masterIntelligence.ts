@@ -973,7 +973,7 @@ export function tryBuildMasterReply(params: {
     const handled: string[] = [];
 
     if (all.has('absence_return')) {
-      sections.push('כיף לשמוע שאתה רוצה לחזור להתאמן 💪 הכול בסדר, תקופות עמוסות קורות לכולם.');
+      sections.push('טוב שאתה חוזר להתאמן — בוא נבדוק קודם מה המצב כדי להחזיר אותך בצורה מסודרת.');
       handled.push('absence_return');
     }
     if (all.has('membership_status')) {
@@ -1069,10 +1069,13 @@ export function tryBuildMasterReply(params: {
 // ---------------------------------------------------------------------------
 
 const UNVERIFIED_PROMISE_REGEX =
-  /(?:המנוי הוקפא בהצלחה|נרשמת בהצלחה|שריינתי לך מקום|המקום שלך משוריין|בוטל בהצלחה|התשלום התקבל בהצלחה|התשלום עבר בהצלחה|הפקתי עבורך קבלה|הנחה מיוחדת של \d+%|אימון ניסיון בחינם)/i;
+  /(?:המנוי\s+(?:שלך\s+)?הוקפא|הקפאתי\s+לך|החזרתי\s+לך\s+את\s+המנוי|ביטלתי\s+לך\s+את\s+המנוי|עדכנתי\s+את\s+הפרטים|עודכנו\s+הפרטים|המנוי הוקפא בהצלחה|נרשמת בהצלחה|שריינתי לך מקום|המקום שלך משוריין|בוטל בהצלחה|התשלום התקבל בהצלחה|התשלום עבר בהצלחה|הפקתי עבורך קבלה|הנחה מיוחדת של \d+%|אימון ניסיון בחינם)/i;
 
 const PRIVACY_LEAK_REGEX =
   /(?:(?:AIza|sk-|ghp_)[A-Za-z0-9_-]{8,}|(?:GEMINI_API_KEY|ARBOX_API_KEY|SESSION_SECRET)\s*[:=]|ת\.?ז\.?\s*\d{8,9})/i;
+
+const GENERIC_CLICHE_REGEX =
+  /(?:כל\s+התחלה\s+מרגישה\s+קצת\s+לא\s+מוכרת|כשתרצה\s+להמשיך\s+לבדוק|רוצה\s+שננסה\s+למצוא\s+דרך|איזה\s+כיף\s+שאתה\s+ממשיך\s+להתאמן|לגמרי\s+טבעי|סגור\s+לגמרי|רק\s+תגיד\s+ואעביר\s+לנציג)/i;
 
 export function auditMasterReplyQuality(params: {
   userText: string;
@@ -1097,6 +1100,11 @@ export function auditMasterReplyQuality(params: {
   const hasPrivacyLeak = PRIVACY_LEAK_REGEX.test(params.replyText);
   if (hasPrivacyLeak) {
     issues.push('privacy_or_secret_leak');
+  }
+
+  const hasGenericCliche = GENERIC_CLICHE_REGEX.test(params.replyText);
+  if (hasGenericCliche) {
+    issues.push('generic_filler_cliche');
   }
 
   // Detect exact repetition of last bot reply

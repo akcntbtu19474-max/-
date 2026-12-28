@@ -559,11 +559,12 @@ export function detectStudioInfoIntent(text: string): StudioInfoSubType | null {
     return 'missing_facility';
   }
 
-  // Operating / training hours in general ("שעות פעילות", "שעות הפעילות", "מתי אתם פתוחים")
+  // Operating / training hours in general ("שעות פעילות", "באילו שעות אפשר להתאמן", "מתי אתם פתוחים")
   if (
-    /(?:שעות\s+ה?(?:פעילות|פתיחה)|מתי\s+(?:אתם\s+)?פתוחים|עד\s+מתי\s+פתוח|מאיזה\s+שעה\s+פתוח|באילו\s+שעות\s+(?:אתם\s+)?פתוחים|מתי\s+המקום\s+פתוח)/i.test(
+    /(?:שעות\s+ה?(?:פעילות|פתיחה|אימונים)|מתי\s+(?:אתם\s+)?פתוחים|עד\s+מתי\s+פתוח|מאיזה\s+שעה\s+פתוח|באילו\s+שעות\s+(?:אתם\s+)?פתוחים|מתי\s+המקום\s+פתוח|באילו\s+שעות\s+אפשר\s+(?:להגיע\s+)?להתאמן|באיזה\s+שעות\s+אפשר\s+(?:להגיע\s+)?להתאמן|באיזה\s+שעות\s+יש\s+אימונים|באילו\s+שעות\s+יש\s+אימונים|מתי\s+אפשר\s+(?:להגיע\s+)?להתאמן|באיזה\s+שעות\s+אתם\s+עובדים|ו?מה\s+לגבי\s+(?:ה)?שעות)/i.test(
       clean
-    )
+    ) &&
+    !/(?:היום|מחר|ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)/.test(clean)
   ) {
     return 'hours';
   }
@@ -605,9 +606,9 @@ export function detectStudioInfoIntent(text: string): StudioInfoSubType | null {
     return 'classes';
   }
 
-  // General overview of the studio ("ספר לי על המקום", "אפשר קצת מידע על המקום?", "איך הסטודיו?")
+  // General overview of the studio ("ספר לי על המקום", "מה יש לכם להציע?", "איך הסטודיו?")
   if (
-    /(?:(?:ספר|תספר|תספרי)\s+(?:לי\s+)?(?:קצת\s+)?על\s+(?:ה?מקום|ה?סטודיו|עצמכם|no\s*limits)|(?:אפשר\s+)?(?:קצת\s+)?(?:מידע|פרטים)\s+על\s+(?:ה?מקום|ה?סטודיו|ה?מועדון|no\s*limits)|איך\s+ה?סטודיו|איך\s+ה?מקום|מה\s+(?:זה|הוא)\s+(?:ה?סטודיו|no\s*limits)|מה\s+יש\s+(?:אצלכם|בסטודיו|במקום)|מי\s+אתם|תכירו\s+לי\s+את\s+הסטודיו|איפה\s+מדובר|מה\s+מציעים|ספרו\s+לי\s+על)/i.test(
+    /(?:(?:ספר|תספר|תספרי)\s+(?:לי\s+)?(?:קצת\s+)?על\s+(?:ה?מקום|ה?סטודיו|עצמכם|no\s*limits)|(?:אפשר\s+)?(?:קצת\s+)?(?:מידע|פרטים)\s+על\s+(?:ה?מקום|ה?סטודיו|ה?מועדון|no\s*limits)|איך\s+ה?סטודיו|איך\s+ה?מקום|מה\s+(?:זה|הוא)\s+(?:ה?מקום|ה?סטודיו|no\s*limits)|מה\s+יש\s+(?:אצלכם|בסטודיו|במקום|לכם\s+להציע)|מה\s+אתם\s+מציעים|מה\s+הסטודיו\s+מציע|מי\s+אתם|תכירו\s+לי\s+את\s+הסטודיו|איפה\s+מדובר|מה\s+מציעים|ספרו\s+לי\s+על)/i.test(
       clean
     )
   ) {
@@ -953,7 +954,7 @@ export function detectExistingServiceTopic(text: string): ExistingServiceTopic |
   const clean = normalizeForIntentMatching(text);
   // Check unfreeze BEFORE freeze/cancel so "תבטלו לי את ההקפאה" / "לחזור מההקפאה" never misroute
   if (
-    /(?:להחזיר\s+(?:את\s+)?המנוי|החזרת\s+מנוי|להחזיר\s+מנוי|לחזור\s+מההקפאה|חזרה\s+מההקפאה|להסיר\s+(?:את\s+)?ה?הקפאה|(?:לבטל|תבטל(?:ו|י)?|בטל(?:ו)?)\s+(?:לי\s+)?(?:את\s+)?ה?הקפאה|ביטול\s+הקפאה|להפשיר\s+(?:את\s+)?המנוי|להפסיק\s+(?:את\s+)?ה?הקפאה|לסיים\s+(?:את\s+)?ה?הקפאה|מתי\s+המנוי\s+חוזר\s+לפעילות|מתי\s+נגמרת\s+ההקפאה|מתי\s+ההקפאה\s+(?:שלי\s+)?מסתיימת)/i.test(
+    /(?:להחזיר\s+(?:את\s+)?המנוי|החזרת\s+מנוי|להחזיר\s+מנוי|לחזור\s+מהה?קפאה|חזרה\s+מהה?קפאה|המנוי\s+(?:שלי\s+)?מוקפא|מנוי\s+מוקפא|הקפאתי\s+(?:את\s+)?ה?מנוי|איך\s+חוזרים\s+מהה?קפאה|להסיר\s+(?:את\s+)?ה?הקפאה|(?:לבטל|תבטל(?:ו|י)?|בטל(?:ו)?)\s+(?:לי\s+)?(?:את\s+)?ה?הקפאה|ביטול\s+הקפאה|להפשיר\s+(?:את\s+)?המנוי|להפסיק\s+(?:את\s+)?ה?הקפאה|לסיים\s+(?:את\s+)?ה?הקפאה|מתי\s+המנוי\s+חוזר\s+לפעילות|מתי\s+נגמרת\s+ההקפאה|מתי\s+ההקפאה\s+(?:שלי\s+)?מסתיימת)/i.test(
       clean
     )
   ) {
@@ -962,7 +963,7 @@ export function detectExistingServiceTopic(text: string): ExistingServiceTopic |
   if (/(?:הקפאה|להקפיא|מקפיאים|תקפיא(?:ו|י)?|הקפיא(?:ו|י)?|להקפיא\s+מנוי|רוצה\s+להקפיא|אפשר\s+להקפיא)/i.test(clean)) return 'freeze';
   if (/(?:ביטול|לבטל|תבטל(?:ו|י)?|בטל(?:ו)?(?:\s+לי)?\s+(?:את\s+)?ה?מנוי|מבטלים|הפסקת\s+מנוי|להפסיק\s+מנוי|סיים\s+מנוי)/i.test(clean)) return 'cancel';
   if (
-    /(?:תשלום\s+לא\s+עבר|תשלום\s+נכשל|הכרטיס\s+נדחה|קישור\s+(?:ה?תשלום|סליקה)\s+(?:לא\s+עובד|לא\s+נפתח|שבור)|הלינק\s+(?:ל?תשלום|סליקה)\s+(?:לא\s+עובד|לא\s+נפתח|שבור)|סכום\s+לא\s+צפוי|ירד\s+סכום\s+גבוה|חשש\s+לחיוב\s+נוסף|חיוב\s+לא\s+מוכר|מה\s+נסגר\s+עם\s+התשלום|שלחתי\s+כסף|העברתי\s+(?:כסף|בביט|בהעברה)|שילמתי\s+(?:עכשיו|כבר|בביט|אתמול)|שילמתי.*(?:עבר|התקבל|אושר|נקלט|רואים)|האם\s+התשלום\s+(?:עבר|התקבל|אושר|נקלט)|רואים\s+(?:את\s+)?התשלום|סטטוס\s+ה?תשלום|חיוב\s+כפול|כפל\s+חיוב|ירד\s+לי\s+(?:כפול|פעמיים|בטעות|יותר\s+מדי)|חויבתי\s+(?:פעמיים|בטעות|יותר\s+מדי|עוד\s+פעם)|חייבו\s+אותי\s+(?:פעמיים|בטעות)|חייבתם\s+אותי\s+(?:פעמיים|כפול)|גבו\s+ממני\s+(?:פעמיים|בטעות)|בעיה\s+בתשלום|החזר|זיכוי|חשבונית|קבלה|להחליף\s+אשראי|לעדכן\s+אשראי|הוראת\s+קבע\s+נכשלה)/i.test(
+    /(?:תשלום\s+לא\s+עבר|תשלום\s+נכשל|הכרטיס\s+נדחה|קישור\s+(?:ה?תשלום|סליקה)\s+(?:לא\s+עובד|לא\s+נפתח|שבור)|הלינק\s+(?:ל?תשלום|סליקה)\s+(?:לא\s+עובד|לא\s+נפתח|שבור)|סכום\s+לא\s+צפוי|ירד\s+סכום\s+גבוה|חשש\s+לחיוב\s+נוסף|חיוב\s+(?:לא\s+מוכר|שאני\s+לא\s+מזהה|מוזר|לא\s+ברור)|לא\s+מזהה\s+(?:את\s+)?ה?חיוב|ירד\s+לי\s+חיוב|מה\s+זה\s+החיוב\s+הזה|חויבתי\s+על\s+משהו\s+לא\s+מוכר|מה\s+נסגר\s+עם\s+התשלום|שלחתי\s+כסף|העברתי\s+(?:כסף|בביט|בהעברה)|שילמתי\s+(?:עכשיו|כבר|בביט|אתמול)|שילמתי.*(?:עבר|התקבל|אושר|נקלט|רואים)|האם\s+התשלום\s+(?:עבר|התקבל|אושר|נקלט)|רואים\s+(?:את\s+)?התשלום|סטטוס\s+ה?תשלום|חיוב\s+כפול|כפל\s+חיוב|ירד\s+לי\s+(?:כפול|פעמיים|בטעות|יותר\s+מדי)|חויבתי\s+(?:פעמיים|בטעות|יותר\s+מדי|עוד\s+פעם)|חייבו\s+אותי\s+(?:פעמיים|בטעות)|חייבתם\s+אותי\s+(?:פעמיים|כפול)|גבו\s+ממני\s+(?:פעמיים|בטעות)|בעיה\s+בתשלום|החזר|זיכוי|חשבונית|קבלה|להחליף\s+אשראי|לעדכן\s+אשראי|הוראת\s+קבע\s+נכשלה)/i.test(
       clean
     )
   ) {
@@ -1139,7 +1140,7 @@ export function detectObjection(text: string): ObjectionType | null {
     return 'checking_others';
   }
   if (
-    /(?:לא\s+בטוח(?:ה)?\s+ש(?:אצליח\s+)?(?:אתמיד|להתמיד)|פוחד(?:ת)?\s+שלא\s+אתמיד|מפחד(?:ת)?\s+(?:להפסיק|שלא\s+אתמיד)|תמיד\s+(?:אני\s+)?(?:מתחיל(?:ה)?|נרשם|נרשמת)\s+ומפסיק|לא\s+יודע(?:ת)?\s+אם\s+אתמיד|מתקשה\s+להתמיד|קשה\s+לי\s+להתמיד|זורק(?:ת)?\s+כסף\s+ולא\s+מגיע|בטח\s+אפרוש|אפרוש\s+אחרי)/i.test(
+    /(?:לא\s+בטוח(?:ה)?\s+ש(?:אצליח\s+)?(?:אתמיד|להתמיד)|(?:פוחד|מפחד|חושש)(?:ת)?\s+שלא\s+(?:אצליח\s+)?(?:אתמיד|להתמיד)|מפחד(?:ת)?\s+להפסיק|תמיד\s+(?:אני\s+)?(?:מתחיל(?:ה)?|נרשם|נרשמת)\s+ומפסיק|לא\s+יודע(?:ת)?\s+אם\s+אתמיד|מתקשה\s+להתמיד|קשה\s+לי\s+להתמיד|זורק(?:ת)?\s+כסף\s+ולא\s+מגיע|בטח\s+אפרוש|אפרוש\s+אחרי)/i.test(
       clean
     )
   ) {
@@ -1172,9 +1173,91 @@ export function detectObjection(text: string): ObjectionType | null {
 
 export function detectPlanComparison(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
-  return /(?:הבדל\s+בין|מה\s+ההבדל|מה\s+עדיף|מה\s+יותר\s+(?:כדאי|משתלם|טוב)|השוואה|להשוות|כדאי\s+שנתי|שווה\s+(?:שנתי|חצי|תלת|כרטיסייה)|כרטיסייה\s+או\s+מנוי|מנוי\s+או\s+כרטיסייה|איזה\s+מסלול\s+(?:הכי\s+)?(?:מומלץ|מתאים|כדאי|לבחור)|לא\s+יודע(?:ת)?\s+איזה\s+(?:מסלול|מנוי)\s+(?:לבחור|מתאים|כדאי)|תמליץ\s+(?:לי\s+)?על\s+(?:מסלול|מנוי)|מתלבט(?:ת)?\s+בין\s+(?:שני\s+)?(?:מסלולים|חודשי|תלת|חצי|שנתי|כרטיסייה))/i.test(
+  return /(?:הבדל\s+בין|ו?מה\s+ההבדל|כמה\s+(?:יוצא\s+)?ההפרש|מה\s+ההפרש|מה\s+עדיף|עדיף\s+(?:חודשי|תלת|חצי|שנתי|כרטיסייה|מנוי)\s+או\s+(?:חודשי|תלת|חצי|שנתי|כרטיסייה|מנוי)|מה\s+יותר\s+(?:כדאי|משתלם|טוב)|השוואה|להשוות|כדאי\s+שנתי|שווה\s+(?:שנתי|חצי|תלת|כרטיסייה)|כרטיסייה\s+או\s+מנוי|מנוי\s+או\s+כרטיסייה|איזה\s+מסלול\s+(?:הכי\s+)?(?:מומלץ|מתאים|כדאי|לבחור)|לא\s+יודע(?:ת)?\s+איזה\s+(?:מסלול|מנוי)\s+(?:לבחור|מתאים|כדאי)|תמליץ\s+(?:לי\s+)?על\s+(?:מסלול|מנוי)|מתלבט(?:ת)?\s+בין\s+(?:שני\s+)?(?:מסלולים|חודשי|תלת|חצי|שנתי|כרטיסייה)|(?:410|385|360|335|450)\s*(?:₪|שח)?\s*(?:מול|לעומת|נגד|vs)\s*(?:410|385|360|335|450))/i.test(
     clean
   );
+}
+
+/**
+ * Extracts up to two concrete studio plans mentioned in a comparison query,
+ * falling back to prior plans from conversation memory for short follow-ups like "ומה ההבדל?".
+ */
+export function detectComparedPlans(
+  text: string,
+  prevState?: ConversationStateRecord
+): Array<'monthly' | 'quarterly' | 'half_year' | 'annual' | 'ten_pass' | 'trial'> {
+  const clean = normalizeForIntentMatching(text);
+  const found: Array<'monthly' | 'quarterly' | 'half_year' | 'annual' | 'ten_pass' | 'trial'> = [];
+  const pushUnique = (id: 'monthly' | 'quarterly' | 'half_year' | 'annual' | 'ten_pass' | 'trial') => {
+    if (!found.includes(id)) found.push(id);
+  };
+
+  if (/410|(?<![א-ת])(?:ל|ה|ב|ו|בין\s+)?חודש(?:\s+אחד|\s+רגיל)?(?![א-ת])|(?<![א-ת])(?:ל|ה|ב|ו)?חודשי(?![א-ת])/.test(clean.replace(/תלת[-\s]*חודשי|שלושה?\s*חודשים?|3\s*חודשים?|שישה?\s*חודשים?|6\s*חודשים?|12\s*חודשים?|שלושה\s+חודשים|חודשים/g, ''))) {
+    pushUnique('monthly');
+  }
+  if (/385|תלת|שלושה?\s*חודש|3\s*חודש|רבעוני|לשלושה/.test(clean)) {
+    pushUnique('quarterly');
+  }
+  if (/360|חצי[-\s]*שנ|חצי\s*שנה|שישה?\s*חודש|6\s*חודש|לשישה/.test(clean)) {
+    pushUnique('half_year');
+  }
+  if (/(?:335|(?<!חצי[-\s])(?<!חצי)שנתי|(?<![א-ת])(?:ל|ה|ב|ו)?שנה(?![א-ת])|12\s*חודש)/.test(clean.replace(/חצי\s*שנה|חצי[-\s]*שנתי/g, ''))) {
+    pushUnique('annual');
+  }
+  if (/450|כרטיסי|10\s*כניסות|עשר\s*כניסות/.test(clean)) {
+    pushUnique('ten_pass');
+  }
+  if (/(?<!\d)50(?!\d)|ניסיון|נסיון/.test(clean)) {
+    pushUnique('trial');
+  }
+
+  // Fallback to conversation memory for short follow-ups ("ומה ההבדל?", "מה ההבדל ביניהם?")
+  // Scan from MOST RECENT bot reply backwards so focused turns override an earlier full menu!
+  if (found.length < 2 && prevState) {
+    const recentReplies = [...(prevState.lastBotReplies ?? [])].slice(-4).reverse();
+    for (const botMsg of recentReplies) {
+      if (found.length >= 2) break;
+      // Strip comparative savings notes like "לעומת חודשי" so mentioning an annual plan doesn't falsely inject monthly!
+      const scrubbed = botMsg
+        .replace(/לעומת\s+(?:ה)?חודשי(?:\s+רגיל)?(?:\s*\(?410\s*₪?\)?)?/g, '')
+        .replace(/חצי[-\s]*שנתי/g, 'HALF_YEAR_TOKEN')
+        .replace(/תלת[-\s]*חודשי/g, 'QUARTERLY_TOKEN');
+      const planPatterns: Array<{ id: 'monthly' | 'quarterly' | 'half_year' | 'annual' | 'ten_pass'; re: RegExp }> = [
+        { id: 'annual', re: /335|(?<![א-ת])שנתי(?![א-ת])/ },
+        { id: 'half_year', re: /360|HALF_YEAR_TOKEN/ },
+        { id: 'quarterly', re: /385|QUARTERLY_TOKEN/ },
+        { id: 'monthly', re: /410|(?<![א-ת])חודשי(?![א-ת])/ },
+        { id: 'ten_pass', re: /450|כרטיסי/ },
+      ];
+      const ranked = planPatterns
+        .map(({ id, re }) => ({ id, idx: scrubbed.search(re) }))
+        .filter((x) => x.idx >= 0)
+        .sort((a, b) => a.idx - b.idx);
+      for (const { id } of ranked) {
+        if (found.length < 2) pushUnique(id);
+      }
+    }
+    if (found.length < 2 && prevState.activePlan && ['monthly', 'quarterly', 'half_year', 'annual', 'ten_pass', 'trial'].includes(prevState.activePlan)) {
+      pushUnique(prevState.activePlan as 'monthly' | 'quarterly' | 'half_year' | 'annual' | 'ten_pass' | 'trial');
+    }
+    if (found.length < 2 && Array.isArray(prevState.shownPlans)) {
+      for (const p of prevState.shownPlans) {
+        if (found.length < 2 && ['monthly', 'quarterly', 'half_year', 'annual', 'ten_pass', 'trial'].includes(p)) {
+          pushUnique(p as 'monthly' | 'quarterly' | 'half_year' | 'annual' | 'ten_pass' | 'trial');
+        }
+      }
+    }
+  }
+
+  return found.slice(0, 2);
+}
+
+export function detectComparisonPeriodMonths(text: string): number | undefined {
+  const clean = normalizeForIntentMatching(text);
+  if (/(?:ב|על\s+פני\s+|ל)(?:שלושה|3)\s*חודש|בשלושה\s+חודשים/.test(clean)) return 3;
+  if (/(?:ב|על\s+פני\s+|ל)(?:שישה|6)\s*חודש|חצי\s*שנה/.test(clean)) return 6;
+  if (/(?:ב|על\s+פני\s+|ל)(?:שנה|12\s*חודש)/.test(clean)) return 12;
+  return undefined;
 }
 
 export function detectUnclearMessage(text: string): boolean {
@@ -1236,6 +1319,12 @@ export function detectBarePriceMention(text: string): number | null {
   const inlineTrialPrice = clean.match(/(?:^|[\s,.-])(50)\s*(?:₪|ש["״']?ח|שקל(?:ים)?|שח)(?=$|[\s,.!?])/i);
   if (inlineTrialPrice && clean.split(/\s+/).length <= 7 && !/335|360|385|410|450/.test(clean)) {
     return 50;
+  }
+  const inlinePlanPrices = Array.from(
+    clean.matchAll(/(?:^|[\s,.-]|ה-|ב-|של\s+)(335|360|385|410|450)(?:\s*(?:₪|ש["״']?ח|שקל(?:ים)?|שח))?(?=$|[\s,.!?])/gi)
+  );
+  if (inlinePlanPrices.length === 1 && clean.split(/\s+/).length <= 7) {
+    return Number(inlinePlanPrices[0][1]);
   }
   return null;
 }
@@ -1395,7 +1484,7 @@ export function detectPricingIntent(
   }
 
   if (
-    /(?:מחיר|מחירים|מחירון|עלות|עולה|כמה\s+עול|כמה\s+זה|כמה\s+אני\s+משלם|כמה\s+משלמים|כמה\s+יוצא|כמה\s+עולים|מנוי|מסלול|מסלולים|כרטיסייה|ניסיון|נסיון|לנסות|להתנסות|תשלום|משלמים|הוראת\s+קבע|מסגרת\s+אשראי|הכי\s+זול|הזול\s+ביותר|הכי\s+משתלם|UNLIMITED|חודשי?|תלת[-\s]*חודשי|שלושה?\s*חודש|3\s*חודש|רבעוני|חצי\s*שנ|6\s*חודש|שנתי|(?<![א-ת])(?:ל|ה|ב|ו)?שנה(?![א-ת])|(?<![א-ת])השנתי(?![א-ת]))/i.test(
+    /(?:מחיר|מחירים|מחירון|עלות|עולה|כמה\s+עול|כמה\s+זה|כמה\s+אני\s+משלם|כמה\s+משלמים|כמה\s+יוצא|כמה\s+עולים|הפרש|מה\s+ההבדל|הבדל\s+בין|מנוי|מסלול|מסלולים|כרטיסייה|ניסיון|נסיון|לנסות|להתנסות|תשלום|משלמים|הוראת\s+קבע|מסגרת\s+אשראי|הכי\s+זול|הזול\s+ביותר|הכי\s+משתלם|UNLIMITED|חודשי?|חודש\s+אחד|תלת[-\s]*חודשי|שלושה?\s*חודש|3\s*חודש|רבעוני|חצי\s*שנ|6\s*חודש|שנתי|(?<![א-ת])(?:ל|ה|ב|ו)?שנה(?![א-ת])|(?<![א-ת])השנתי(?![א-ת]))/i.test(
       clean
     )
   ) {
@@ -1467,7 +1556,7 @@ export function detectExistingMemberIntent(text: string): boolean {
 
 export function detectNewCustomerSignal(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
-  return /(?:ניסיון|נסיון|לנסות|להתנסות|פעם\s+ראשונה|עוד\s+לא\s+הייתי|לא\s+הייתי\s+אצלכם|חדש(?:ה)?\s+(?:אצלכם|בסטודיו)|מתחיל(?:ה)?\s+(?:חדש|מאפס)|איך\s+מצטרפים|רוצה\s+להצטרף|מעוניין(?:ת)?\s+להצטרף|אימון\s+ראשון|שיעור\s+ראשון)/i.test(
+  return /(?:ניסיון|נסיון|לנסות|להתנסות|פעם\s+ראשונה|עוד\s+לא\s+הייתי|לא\s+הייתי\s+אצלכם|חדש(?:ה)?\s+(?:אצלכם|בסטודיו|בגדרה|באזור|בעיר)|(?:אני\s+)?חדש(?:ה)?(?:\s+פה)?(?![א-ת])|מחפש(?:ת)?\s+סטודיו|מתחיל(?:ה)?\s+(?:חדש|מאפס)|איך\s+מצטרפים|רוצה\s+להצטרף|מעוניין(?:ת)?\s+להצטרף|אימון\s+ראשון|שיעור\s+ראשון)/i.test(
     clean
   );
 }
@@ -1504,7 +1593,7 @@ export function detectScheduleIntent(text: string): boolean {
   if (/(?<![א-ת])אין\s+לי\s+כוח(?![א-ת])|עייף|עייפה|מותש/.test(clean)) {
     return false;
   }
-  return /(?:אימונים|אימון|שיעור|שיעורים|לוח|לוז|מערכת\s+(?:ה)?שעות|שעות\s+אימונים|שעות\s+פעילות|ה?שעות\s+של\s+(?:ה)?(?:בוקר|צהריים|ערב)|מתי\s+יש|איזה\s+אימון|פונקציונלי|פילאטיס|טאבאטה|טבטה|קיק\s*בוקס|open\s*gym|(?<![א-ת])כוח(?![א-ת])|עיצוב|בבוקר|בערב|יש\s+היום|יש\s+מחר)/i.test(
+  return /(?:אימונים|אימון|שיעור|שיעורים|לוח|לוז|מערכת\s+(?:ה)?שעות|שעות\s+אימונים|שעות\s+פעילות|באילו\s+שעות|באיזה\s+שעות|מתי\s+אפשר\s+(?:להגיע\s+)?להתאמן|ו?מה\s+לגבי\s+(?:ה)?שעות|ה?שעות\s+של\s+(?:ה)?(?:בוקר|צהריים|ערב)|מתי\s+יש|איזה\s+אימון|פונקציונלי|פילאטיס|טאבאטה|טבטה|קיק\s*בוקס|open\s*gym|(?<![א-ת])כוח(?![א-ת])|עיצוב|בבוקר|בערב|יש\s+היום|יש\s+מחר)/i.test(
     withoutTrialPhrase
   );
 }

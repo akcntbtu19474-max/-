@@ -38,9 +38,9 @@ const PERIOD_OPTIONS: Array<{ days: PeriodDays; label: string }> = [
 ];
 
 const ORIGIN_META: Record<DataOrigin, { label: string; cls: string }> = {
-  production: { label: 'Production data (נתוני אמת)', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
-  test: { label: 'Test data (נתוני בדיקה)', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
-  simulated: { label: 'Simulated data (סימולציה)', cls: 'bg-violet-500/15 text-violet-300 border-violet-500/30' },
+  production: { label: 'Production data (נתוני אמת)', cls: 'text-emerald-300' },
+  test: { label: 'Test data (נתוני בדיקה)', cls: 'text-amber-300' },
+  simulated: { label: 'Simulated data (סימולציה)', cls: 'text-violet-300' },
 };
 
 const SALES_STAGE_LABELS: Record<string, string> = {
@@ -87,9 +87,9 @@ const SUGGESTION_META: Record<
   'objection' | 'funnel' | 'integration',
   { label: string; badgeClass: string; icon: typeof Lightbulb }
 > = {
-  objection: { label: 'התנגדות חוזרת', badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/25', icon: AlertTriangle },
-  funnel: { label: 'משפך שיחות', badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/25', icon: Clock },
-  integration: { label: 'אימות נתונים', badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-500/25', icon: CreditCard },
+  objection: { label: 'התנגדות חוזרת', badgeClass: 'text-amber-300', icon: AlertTriangle },
+  funnel: { label: 'משפך שיחות', badgeClass: 'text-sky-300', icon: Clock },
+  integration: { label: 'אימות נתונים', badgeClass: 'text-violet-300', icon: CreditCard },
 };
 
 export function SalesIntelligenceView({ onNavigate }: { onNavigate?: (section: NavSection) => void }) {
@@ -173,14 +173,14 @@ export function SalesIntelligenceView({ onNavigate }: { onNavigate?: (section: N
   const maxTrendVal = Math.max(1, ...(data?.dailyTrend.flatMap((d) => [d.leads, d.inquiries]) ?? [0]));
 
   return (
-    <div className="space-y-5" dir="rtl">
+    <div className="space-y-5 nl-fade-up min-w-0" dir="rtl">
       <PageHeader
         title="מודיעין מכירות, ייחוס וסיכום יומי"
         description="ניתוח מניעי לקוחות, מקורות הגעה (First Touch vs Decision Driver), לידים שלא התקדמו וסיכום מנהלים יומי — ללא חשיפת מידע אישי."
         icon={TrendingUp}
         actions={
           <>
-            <span className={`text-[11px] font-semibold px-2.5 py-1.5 rounded-lg border whitespace-nowrap ${originBadge.cls}`}>
+            <span className={`text-xs font-semibold whitespace-nowrap ${originBadge.cls}`}>
               {originBadge.label}
             </span>
             <select
@@ -252,7 +252,21 @@ export function SalesIntelligenceView({ onNavigate }: { onNavigate?: (section: N
         )}
       </div>
 
-      {error && <InlineBanner type="error" text={error} />}
+      {error && (
+        <InlineBanner
+          type="error"
+          text={error}
+          action={
+            <button
+              type="button"
+              onClick={() => void (activeTab === 'daily' ? loadDaily() : loadSales())}
+              className="nl-btn-secondary"
+            >
+              נסה שוב
+            </button>
+          }
+        />
+      )}
 
       {activeTab === 'daily' ? (
         <div className="space-y-4">
@@ -503,7 +517,7 @@ export function SalesIntelligenceView({ onNavigate }: { onNavigate?: (section: N
                 <section className="lg:col-span-7 nl-card p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-display text-sm sm:text-base font-bold text-slate-100">משפך מכירות מאומת</h3>
-                    <span className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-slate-800/80 border border-white/[0.08] text-slate-300 tabular-nums">
+                    <span className="text-xs font-mono text-slate-400 tabular-nums">
                       {data.statesScanned} מצבי שיחה נסרקו
                     </span>
                   </div>
@@ -614,22 +628,22 @@ export function SalesIntelligenceView({ onNavigate }: { onNavigate?: (section: N
               <section className="nl-card p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="font-display text-sm sm:text-base font-bold text-slate-100">הצעות שיפור מבוקרות (קריאה בלבד)</h3>
-                  <span className="text-[11px] px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/25 text-emerald-300">ללא שינוי אוטומטי</span>
+                  <span className="text-xs font-semibold text-emerald-300">ללא שינוי אוטומטי</span>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {data.suggestions.map((sug) => {
                     const meta = SUGGESTION_META[sug.kind];
                     const SugIcon = meta.icon;
                     return (
-                      <div key={sug.id} className="rounded-xl bg-[#0c1322] border border-white/[0.08] p-3.5 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
+                      <div key={sug.id} className="rounded-xl bg-[#080d17] border border-white/[0.06] p-3.5 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs sm:text-sm font-bold text-slate-100 flex items-center gap-2">
                             <SugIcon className="w-4 h-4 text-slate-300 shrink-0" />
                             {sug.title}
                           </span>
-                          <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${meta.badgeClass}`}>{meta.label}</span>
+                          <span className={`text-[11px] font-semibold ${meta.badgeClass}`}>{meta.label}</span>
                         </div>
-                        <p className="text-xs text-slate-300">{sug.detail}</p>
+                        <p className="text-xs text-slate-300 leading-relaxed">{sug.detail}</p>
                       </div>
                     );
                   })}

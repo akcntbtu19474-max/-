@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { BarChart3, CheckSquare, Clock, GitFork, MessageSquare, Tag, TrendingUp } from 'lucide-react';
 import type {
   AnalyticsDailyPoint,
   AnalyticsFunnelStep,
@@ -15,6 +16,15 @@ function shortDate(iso: string): string {
   return `${parts[2]}/${parts[1]}`;
 }
 
+function ChartEmptyState({ icon: Icon, text }: { icon: typeof BarChart3; text: string }) {
+  return (
+    <div className="min-h-[140px] flex flex-col items-center justify-center gap-2 text-center px-4 py-6 rounded-xl bg-white/[0.015] border border-dashed border-white/[0.08]">
+      <Icon className="w-5 h-5 text-slate-500" aria-hidden="true" />
+      <p className="text-xs text-slate-400 leading-relaxed max-w-xs">{text}</p>
+    </div>
+  );
+}
+
 export function DailyMessagesChart({ data }: { data: AnalyticsDailyPoint[] }) {
   const [hovered, setHovered] = useState<number | null>(null);
   const maxVal = Math.max(
@@ -24,11 +34,12 @@ export function DailyMessagesChart({ data }: { data: AnalyticsDailyPoint[] }) {
   const totalIn = data.reduce((s, d) => s + d.inboundMessages, 0);
   const totalOut = data.reduce((s, d) => s + d.outboundMessages, 0);
 
-  if (data.length === 0) {
+  if (data.length === 0 || (totalIn === 0 && totalOut === 0)) {
     return (
-      <div className="h-48 flex items-center justify-center text-xs text-slate-500">
-        אין נתוני הודעות בטווח הנבחר.
-      </div>
+      <ChartEmptyState
+        icon={BarChart3}
+        text="אין נתוני הודעות בטווח הנבחר. גרף יומי יופיע אוטומטית עם תנועה חדשה."
+      />
     );
   }
 
@@ -58,7 +69,10 @@ export function DailyMessagesChart({ data }: { data: AnalyticsDailyPoint[] }) {
         </div>
       </div>
 
-      <div className="relative h-48 flex items-end gap-1 pt-4 pb-1 border-b border-white/[0.08] overflow-x-auto">
+      <div className="relative h-48 flex items-end gap-1 pt-5 pb-1 border-b border-white/[0.08] overflow-x-auto">
+        <span className="pointer-events-none select-none absolute top-0 left-0 text-[10px] font-mono text-slate-500 tabular-nums">
+          מקס׳ {maxVal}
+        </span>
         {data.map((pt, idx) => {
           const inPct = pt.inboundMessages > 0 ? Math.max(6, (pt.inboundMessages / maxVal) * 100) : 2;
           const outPct = pt.outboundMessages > 0 ? Math.max(6, (pt.outboundMessages / maxVal) * 100) : 2;
@@ -106,9 +120,10 @@ export function NewConversationsChart({ data }: { data: AnalyticsDailyPoint[] })
   const [hovered, setHovered] = useState<number | null>(null);
   if (data.length === 0) {
     return (
-      <div className="h-44 flex items-center justify-center text-xs text-slate-500">
-        אין שיחות חדשות בטווח הנבחר.
-      </div>
+      <ChartEmptyState
+        icon={TrendingUp}
+        text="אין שיחות חדשות בטווח הנבחר להצגת מגמה."
+      />
     );
   }
 
@@ -188,8 +203,14 @@ export function NewConversationsChart({ data }: { data: AnalyticsDailyPoint[] })
                 width={Math.max(16, (W - padX * 2) / Math.max(data.length, 1))}
                 height={H}
                 fill="transparent"
+                tabIndex={0}
+                role="button"
+                aria-label={`${shortDate(p.pt.date)}: ${p.pt.newConversations} שיחות חדשות`}
                 onMouseEnter={() => setHovered(idx)}
                 onMouseLeave={() => setHovered(null)}
+                onFocus={() => setHovered(idx)}
+                onBlur={() => setHovered(null)}
+                className="outline-none focus-visible:stroke-sky-400"
               />
             </g>
           ))}
@@ -234,7 +255,12 @@ export function HourlyActivityChart({ data }: { data: AnalyticsHourlyPoint[] }) 
         </span>
       </div>
 
-      <div className="h-36 flex items-end gap-[3px] border-b border-white/[0.08] pb-1" dir="ltr">
+      <div className="relative h-36 flex items-end gap-[3px] border-b border-white/[0.08] pt-4 pb-1" dir="ltr">
+        {peak && peak.inboundCount > 0 && (
+          <span className="pointer-events-none select-none absolute top-0 right-0 text-[10px] font-mono text-slate-500 tabular-nums">
+            max {maxCount}
+          </span>
+        )}
         {data.map((h, idx) => {
           const pct = h.inboundCount > 0 ? Math.max(10, (h.inboundCount / maxCount) * 100) : 4;
           const isPeak = peak && peak.inboundCount > 0 && h.hour === peak.hour;
@@ -245,8 +271,10 @@ export function HourlyActivityChart({ data }: { data: AnalyticsHourlyPoint[] }) 
               type="button"
               onMouseEnter={() => setHovered(idx)}
               onMouseLeave={() => setHovered(null)}
+              onFocus={() => setHovered(idx)}
+              onBlur={() => setHovered(null)}
               aria-label={`שעה ${String(h.hour).padStart(2, '0')}:00 — ${h.inboundCount} פניות`}
-              className="flex-1 h-full flex flex-col items-center justify-end gap-1"
+              className="flex-1 h-full flex flex-col items-center justify-end gap-1 rounded-t"
             >
               <span
                 className={`w-full rounded-t transition-colors ${
@@ -302,7 +330,7 @@ export function WeeklyActivityChart({
               </span>
               <div className="col-span-7 sm:col-span-8 h-2.5 rounded-full bg-slate-800/80 overflow-hidden">
                 <div
-                  className={`h-full rounded-full transition-all duration-500 ${
+                  className={`h-full rounded-full transition-all duration-500 motion-reduce:transition-none ${
                     d.inboundCount === maxVal && maxVal > 0 ? 'bg-sky-400' : 'bg-teal-400/75'
                   }`}
                   style={{ width: `${pct}%` }}
@@ -322,9 +350,10 @@ export function WeeklyActivityChart({
 export function TopicsBreakdownChart({ data }: { data: AnalyticsTopicCount[] }) {
   if (data.length === 0) {
     return (
-      <p className="text-xs text-slate-500 py-6 text-center">
-        אין מספיק פניות בטווח זה להצגת התפלגות נושאים.
-      </p>
+      <ChartEmptyState
+        icon={Tag}
+        text="אין מספיק פניות בטווח זה להצגת התפלגות נושאים."
+      />
     );
   }
 
@@ -397,7 +426,12 @@ export function ComparisonDeltaText({
 export function LeadsAndTrialsChart({ data }: { data: AnalyticsDailyPoint[] }) {
   const [hovered, setHovered] = useState<number | null>(null);
   if (data.length === 0) {
-    return <p className="text-xs text-slate-500 py-8 text-center">אין נתוני לידים בטווח הנבחר.</p>;
+    return (
+      <ChartEmptyState
+        icon={TrendingUp}
+        text="אין נתוני לידים או ניסיונות בטווח הנבחר."
+      />
+    );
   }
   const maxVal = Math.max(
     1,
@@ -445,6 +479,8 @@ export function LeadsAndTrialsChart({ data }: { data: AnalyticsDailyPoint[] }) {
               type="button"
               onMouseEnter={() => setHovered(idx)}
               onMouseLeave={() => setHovered(null)}
+              onFocus={() => setHovered(idx)}
+              onBlur={() => setHovered(null)}
               aria-label={`${d.date}: ${d.leads} לידים, ${d.trials} ניסיונות, ${conv} הצטרפו`}
               className={`flex-1 h-full flex items-end justify-center gap-[1px] rounded-t transition-colors ${
                 isH ? 'bg-white/[0.06]' : ''
@@ -478,7 +514,7 @@ export function LeadsAndTrialsChart({ data }: { data: AnalyticsDailyPoint[] }) {
 
 export function ConversionFunnelChart({ steps }: { steps: AnalyticsFunnelStep[] }) {
   if (steps.length === 0) {
-    return <p className="text-xs text-slate-500 py-6 text-center">אין נתוני משפך בטווח הנבחר.</p>;
+    return <ChartEmptyState icon={GitFork} text="אין נתוני משפך בטווח הנבחר." />;
   }
   const maxCount = Math.max(1, ...steps.map((s) => s.count));
   const barColors = ['bg-sky-400', 'bg-violet-400', 'bg-teal-400', 'bg-emerald-400'];
@@ -498,7 +534,7 @@ export function ConversionFunnelChart({ steps }: { steps: AnalyticsFunnelStep[] 
             </div>
             <div className="h-2.5 rounded-full bg-slate-800/80 overflow-hidden">
               <div
-                className={`h-full rounded-full transition-all duration-500 ${barColors[idx % barColors.length]}`}
+                className={`h-full rounded-full transition-all duration-500 motion-reduce:transition-none ${barColors[idx % barColors.length]}`}
                 style={{ width: `${pct}%` }}
               />
             </div>
@@ -514,9 +550,10 @@ export function PipelineBreakdownChart({ stages }: { stages: AnalyticsPipelineSt
   const total = stages.reduce((sum, s) => sum + s.count, 0);
   if (total === 0) {
     return (
-      <p className="text-xs text-slate-500 py-6 text-center">
-        אין עדיין לידים בפייפליין — הנתונים יוצגו אוטומטית עם פתיחת לידים.
-      </p>
+      <ChartEmptyState
+        icon={Clock}
+        text="אין עדיין לידים בפייפליין — הנתונים יוצגו אוטומטית עם פתיחת לידים."
+      />
     );
   }
   return (
@@ -552,9 +589,10 @@ export function TaskProgressBar({ progress }: { progress: AnalyticsTaskProgress 
   const total = progress.open + progress.inProgress + progress.completed;
   if (total === 0) {
     return (
-      <p className="text-xs text-slate-500 py-4 text-center">
-        אין עדיין משימות רשומות במערכת.
-      </p>
+      <ChartEmptyState
+        icon={CheckSquare}
+        text="אין עדיין משימות רשומות במערכת."
+      />
     );
   }
   const donePct = Math.round((progress.completed / total) * 100);
@@ -595,9 +633,10 @@ export function TaskProgressBar({ progress }: { progress: AnalyticsTaskProgress 
 export function ResponseSourceBreakdownChart({ items }: { items: AnalyticsResponseSourceMetric[] }) {
   if (items.length === 0) {
     return (
-      <p className="text-xs text-slate-500 py-6 text-center">
-        אין עדיין מדידות מקור מענה בטווח הנבחר.
-      </p>
+      <ChartEmptyState
+        icon={MessageSquare}
+        text="אין עדיין מדידות מקור מענה בטווח הנבחר."
+      />
     );
   }
   const total = Math.max(1, items.reduce((s, i) => s + i.count, 0));

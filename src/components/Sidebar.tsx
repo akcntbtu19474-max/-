@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -142,6 +142,15 @@ const NAV_GROUPS: Array<{
   },
 ];
 
+export function getNavGroupTitle(section: NavSection): string | null {
+  for (const group of NAV_GROUPS) {
+    if (group.items.some((item) => item.id === section)) {
+      return group.title;
+    }
+  }
+  return null;
+}
+
 const COLLAPSED_STORAGE_KEY = 'nl_sidebar_collapsed';
 const COLLAPSED_GROUPS_KEY = 'nl_sidebar_collapsed_groups';
 
@@ -173,6 +182,18 @@ export function Sidebar({
       return {};
     }
   });
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen, onCloseMobile]);
 
   const toggleCompact = () => {
     setCompact((prev) => {
@@ -301,8 +322,18 @@ export function Sidebar({
                 onChange={(e) => setSidebarQuery(e.target.value)}
                 placeholder="סינון מסכים..."
                 aria-label="סינון מסכים בסרגל הצד"
-                className="w-full pr-8 pl-2.5 py-1.5 text-xs nl-input rounded-lg"
+                className="w-full pr-8 pl-7 py-1.5 text-xs nl-input rounded-lg"
               />
+              {sidebarQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSidebarQuery('')}
+                  aria-label="נקה סינון מסכים"
+                  className="absolute left-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-500 hover:text-white rounded"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -322,6 +353,7 @@ export function Sidebar({
                   {!isCompactDesktop && (
                     <button
                       type="button"
+                      aria-expanded={!isCollapsed}
                       onClick={() => toggleGroup(group.id)}
                       className="w-full flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-300 transition-colors"
                     >
@@ -359,6 +391,7 @@ export function Sidebar({
                             type="button"
                             title={isCompactDesktop ? item.label : undefined}
                             aria-label={item.label}
+                            aria-current={isActive ? 'page' : undefined}
                             onClick={() => {
                               onSelectSection(item.id);
                               onCloseMobile();

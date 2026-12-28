@@ -302,7 +302,7 @@ export function ArboxView({
               onClick={() => void handleCheckHoldReasons()}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-violet-200 bg-violet-500/15 border border-violet-400/30 rounded-lg hover:bg-violet-500/25 transition-colors disabled:opacity-50"
             >
-              <ListChecks className={`w-3.5 h-3.5 ${holdReasonsLoading ? 'animate-pulse' : ''}`} />
+              <ListChecks className={`w-3.5 h-3.5 ${holdReasonsLoading ? 'opacity-60' : ''}`} />
               <span>{holdReasonsLoading ? 'בודק...' : 'בדיקת סיבות הקפאה'}</span>
             </button>
             <button

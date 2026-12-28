@@ -256,7 +256,7 @@ try {
     ['אין לי זמן בכלל', 'no_time'],
     ['אני רוצה להתחיל אבל אני ממש לא בכושר.', 'beginner_new'],
     ['אני מתחיל מאפס', 'beginner_new'],
-    ['מפחד שלא אצליח להתמיד', 'fear_of_failure'],
+    ['מפחד שלא אצליח להתמיד', 'consistency_doubt'],
     ['אחשוב על זה', 'need_to_think'],
   ];
   for (const [idx, [q, exp]] of objections.entries()) {

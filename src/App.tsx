@@ -25,7 +25,7 @@ import {
   setAuthToken,
   subscribeToServerEvents,
 } from './lib/api.ts';
-import { Sidebar, type NavSection } from './components/Sidebar.tsx';
+import { getNavGroupTitle, Sidebar, type NavSection } from './components/Sidebar.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { WhatsAppConnectView } from './components/WhatsAppConnectView.tsx';
 import { ConversationsView } from './components/ConversationsView.tsx';
@@ -919,26 +919,37 @@ export default function App() {
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 nl-glass border-b border-white/[0.08] px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-30 nl-glass border-b border-white/[0.08] px-3 sm:px-6 lg:px-8 py-3 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 -mr-2 text-slate-400 hover:text-white hover:bg-white/[0.06] rounded-xl focus-visible:outline-2 focus-visible:outline-sky-400"
+              className="lg:hidden p-2 -mr-1.5 text-slate-400 hover:text-white hover:bg-white/[0.06] rounded-xl shrink-0"
               aria-label="פתח תפריט ניווט"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="font-display text-base sm:text-lg font-bold text-slate-100 truncate">
-              {SECTION_TITLES[activeSection]}
-            </h1>
+            <div className="min-w-0 flex items-baseline gap-2">
+              {(() => {
+                const groupTitle = getNavGroupTitle(activeSection);
+                return groupTitle ? (
+                  <span className="hidden xl:inline text-xs font-medium text-slate-500 whitespace-nowrap shrink-0">
+                    {groupTitle}
+                    <span className="mx-1.5 text-slate-700" aria-hidden="true">/</span>
+                  </span>
+                ) : null;
+              })()}
+              <h1 className="font-display text-sm sm:text-base lg:text-lg font-bold text-slate-100 truncate">
+                {SECTION_TITLES[activeSection]}
+              </h1>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 bg-[#0c1322] hover:bg-[#131d33] border border-white/[0.08] rounded-xl transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-300 bg-[#0c1322] hover:bg-[#131d33] border border-white/[0.08] rounded-xl transition-colors whitespace-nowrap"
               aria-label="חיפוש גלובלי"
             >
               <Search className="w-3.5 h-3.5 text-slate-400" />
@@ -948,8 +959,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveSection('alerts')}
-              className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#0c1322] hover:bg-[#131d33] border border-white/[0.08] rounded-xl transition-colors whitespace-nowrap"
-              aria-label="מרכז התראות"
+              className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-200 bg-[#0c1322] hover:bg-[#131d33] border border-white/[0.08] rounded-xl transition-colors whitespace-nowrap"
+              aria-label={`מרכז התראות${totalAlertsBadge > 0 ? ` (${totalAlertsBadge})` : ''}`}
             >
               <Bell className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">התראות</span>
@@ -965,7 +976,8 @@ export default function App() {
                 setWaSubTab('connect');
                 setActiveSection('conversations');
               }}
-              className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
+              aria-label={waState.status === 'connected' ? 'WhatsApp מחובר' : 'חבר WhatsApp'}
+              className={`inline-flex items-center gap-2 px-2.5 sm:px-4 py-2 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
                 waState.status === 'connected'
                   ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25'
                   : 'bg-sky-400 text-slate-950 hover:bg-sky-300'
@@ -977,7 +989,8 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto min-w-0">
+          <div key={activeSection} className="nl-fade-up min-w-0">
           {activeSection === 'command_center' && (
             <CommandCenterView onNavigate={handleNavigate} />
           )}
@@ -1284,6 +1297,7 @@ export default function App() {
               onRefreshAlerts={() => void loadHandoffAlerts()}
             />
           )}
+          </div>
         </main>
       </div>
       {searchOpen && (

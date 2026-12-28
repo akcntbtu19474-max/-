@@ -33,11 +33,19 @@ import {
   DailyMessagesChart,
   HourlyActivityChart,
   NewConversationsChart,
+  ResponseSourceBreakdownChart,
+  TaskProgressBar,
   TopicsBreakdownChart,
   WeeklyActivityChart,
 } from './Charts.tsx';
 import type { NavSection } from './Sidebar.tsx';
-import { EmptyState, InitialsAvatar, InlineBanner, KpiCard } from './ui.tsx';
+import {
+  EmptyState,
+  ErrorState,
+  InitialsAvatar,
+  KpiCard,
+  SegmentedTabs,
+} from './ui.tsx';
 
 type TimeRangeKey = 'today' | 'week' | 'month' | 'last30';
 
@@ -173,9 +181,9 @@ export function DashboardView({
 
   if (error && !summary) {
     return (
-      <InlineBanner
-        type="error"
-        text={`לא ניתן לטעון את נתוני לוח הבקרה: ${error}`}
+      <ErrorState
+        title="לא ניתן לטעון את נתוני לוח הבקרה"
+        description={error}
       />
     );
   }
@@ -257,6 +265,30 @@ export function DashboardView({
               <span>{waConnected ? 'מרכז WhatsApp' : 'חבר WhatsApp'}</span>
             </button>
           </div>
+        </div>
+
+        {/* Real quick-navigation shortcuts */}
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
+          <button type="button" onClick={() => onNavigate('conversations')} className="nl-btn-secondary">
+            <MessageSquare className="w-3.5 h-3.5 text-sky-300" />
+            <span>שיחות</span>
+          </button>
+          <button type="button" onClick={() => onNavigate('alerts')} className="nl-btn-secondary">
+            <Bell className="w-3.5 h-3.5 text-amber-300" />
+            <span>התראות</span>
+          </button>
+          <button type="button" onClick={() => onNavigate('leads')} className="nl-btn-secondary">
+            <UserPlus className="w-3.5 h-3.5 text-violet-300" />
+            <span>לידים</span>
+          </button>
+          <button type="button" onClick={() => onNavigate('service_intelligence')} className="nl-btn-secondary">
+            <Hand className="w-3.5 h-3.5 text-teal-300" />
+            <span>שירות ותקלות</span>
+          </button>
+          <button type="button" onClick={() => onNavigate('settings')} className="nl-btn-ghost">
+            <span>הגדרות בוט</span>
+            <ArrowUpLeft className="w-3 h-3 opacity-70" />
+          </button>
         </div>
 
         {totalAttention > 0 && (
@@ -349,9 +381,10 @@ export function DashboardView({
         />
       </section>
 
-      {/* Secondary Real Operations Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4">
+      {/* Secondary Real Operations Strip (compact tier for visual hierarchy) */}
+      <section className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5 sm:gap-3">
         <KpiCard
+          size="sm"
           label="מתעניינים / הרשמות"
           value={ext ? `${ext.interestedCount ?? 0} / ${ext.completedRegistrationsCount ?? 0}` : '—'}
           sublabel="לידים פעילים / הצטרפו"
@@ -360,6 +393,7 @@ export function DashboardView({
           onClick={() => onNavigate('leads')}
         />
         <KpiCard
+          size="sm"
           label="משימות פתוחות"
           value={ext ? (ext.openTasksCount ?? 0) : '—'}
           sublabel={
@@ -372,12 +406,14 @@ export function DashboardView({
           onClick={() => onNavigate('tasks')}
         />
         <KpiCard
+          size="sm"
           label="הודעות שהתקבלו"
           value={summary.metrics.receivedMessages}
           sublabel={analytics ? `${analytics.kpis.inboundMessages} בטווח שנבחר` : undefined}
           icon={Inbox}
         />
         <KpiCard
+          size="sm"
           label="הודעות שנשלחו / נכשלו"
           value={ext ? `${ext.sentMessagesCount}` : summary.metrics.sentMessages}
           sublabel={ext ? `${ext.failedMessagesCount} כשלי שליחה` : undefined}
@@ -385,6 +421,7 @@ export function DashboardView({
           tone={(ext?.failedMessagesCount ?? 0) > 0 ? 'red' : 'default'}
         />
         <KpiCard
+          size="sm"
           label="לקוחות פעילים (Arbox)"
           value={ext?.activeMembershipsCount !== null && ext?.activeMembershipsCount !== undefined ? ext.activeMembershipsCount : 'לא מאומת'}
           sublabel={
@@ -401,6 +438,7 @@ export function DashboardView({
           onClick={() => onNavigate('arbox')}
         />
         <KpiCard
+          size="sm"
           label="זיכרון שרת / טופלו בבוט"
           value={ext ? `${ext.memoryHeapUsedMb} MB` : '—'}
           sublabel={
@@ -471,25 +509,22 @@ export function DashboardView({
               כל הגרפים מבוססים על נתוני אמת מתוך מסד הנתונים של הסטודיו.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0c1322] border border-white/[0.08] rounded-xl">
-            {RANGE_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setRangeKey(opt.id)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                  rangeKey === opt.id
-                    ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedTabs
+            ariaLabel="בחירת טווח זמנים לנתוני גרפים"
+            items={RANGE_OPTIONS}
+            value={rangeKey}
+            onChange={setRangeKey}
+          />
         </div>
 
-        {analyticsError && <InlineBanner type="error" text={analyticsError} />}
+        {analyticsError && (
+          <ErrorState
+            title="שגיאה בטעינת נתוני הגרפים"
+            description={analyticsError}
+            retrying={loadingAnalytics}
+            onRetry={() => void fetchAnalytics(rangeKey)}
+          />
+        )}
 
         {loadingAnalytics && !analytics ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -535,13 +570,34 @@ export function DashboardView({
                   <TopicsBreakdownChart data={analytics.topTopics} />
                 </div>
 
-                <div className="nl-card p-5 space-y-3">
+                <div className="nl-card p-5 space-y-3 min-w-0">
                   <h4 className="font-display text-sm font-bold text-slate-100">
                     פעילות לפי ימים
                   </h4>
                   <WeeklyActivityChart data={analytics.peakDays} />
                 </div>
               </div>
+
+              {(analytics.responseBreakdown || analytics.taskProgress) && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                  {analytics.responseBreakdown && (
+                    <div className={`${analytics.taskProgress ? 'lg:col-span-6' : 'lg:col-span-12'} nl-card p-5 space-y-3 min-w-0`}>
+                      <h4 className="font-display text-sm font-bold text-slate-100">
+                        התפלגות מקור מענה (אמת מהלוגים)
+                      </h4>
+                      <ResponseSourceBreakdownChart items={analytics.responseBreakdown} />
+                    </div>
+                  )}
+                  {analytics.taskProgress && (
+                    <div className={`${analytics.responseBreakdown ? 'lg:col-span-6' : 'lg:col-span-12'} nl-card p-5 space-y-3 min-w-0`}>
+                      <h4 className="font-display text-sm font-bold text-slate-100">
+                        התקדמות משימות צוות
+                      </h4>
+                      <TaskProgressBar progress={analytics.taskProgress} />
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )
         )}

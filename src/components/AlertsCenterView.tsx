@@ -10,7 +10,6 @@ import {
   MessageSquare,
   RefreshCw,
   RotateCcw,
-  Search,
   ShieldCheck,
   UserPlus,
   WifiOff,
@@ -24,7 +23,7 @@ import type {
 } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { formatDateTime } from '../lib/formatters.ts';
-import { ConfirmModal, EmptyState, InlineBanner, KpiCard, PageHeader } from './ui.tsx';
+import { ConfirmModal, EmptyState, InlineBanner, KpiCard, PageHeader, SearchField } from './ui.tsx';
 
 type AlertFilter =
   | 'all'
@@ -462,11 +461,12 @@ export function AlertsCenterView({
 
       <div className="nl-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="סינון לפי סוג התראה">
             {FILTERS.map((f) => (
               <button
                 key={f.id}
                 type="button"
+                aria-pressed={filter === f.id}
                 onClick={() => setFilter(f.id)}
                 className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                   filter === f.id
@@ -491,16 +491,12 @@ export function AlertsCenterView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="חיפוש בהתראות לפי כותרת, לקוח או סיבה..."
-              className="w-full pr-9 pl-3 py-1.5 text-xs nl-input"
-            />
-          </div>
+          <SearchField
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="חיפוש בהתראות לפי כותרת, לקוח או סיבה..."
+            className="flex-1 min-w-[200px]"
+          />
           <select
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value as typeof severityFilter)}
@@ -527,6 +523,22 @@ export function AlertsCenterView({
             }
             title="הכול נראה נקי כרגע"
             description="אין התראות התואמות לסינון שנבחר. אירועים חדשים יופיעו כאן מיד."
+            action={
+              filter !== 'all' || severityFilter !== 'all' || hideAcked || searchQuery.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilter('all');
+                    setSeverityFilter('all');
+                    setHideAcked(false);
+                    setSearchQuery('');
+                  }}
+                  className="nl-btn-secondary"
+                >
+                  אפס סינון וחיפוש
+                </button>
+              ) : undefined
+            }
           />
         ) : (
           <div className="divide-y divide-white/[0.06]">

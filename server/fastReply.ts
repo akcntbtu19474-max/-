@@ -1,6 +1,8 @@
 import type { BotSettings, ConversationQuestionType, ObjectionType } from '../shared/types.ts';
 import { runtimeCache } from './cache.ts';
 import {
+  detectComparedPlans,
+  detectComparisonPeriodMonths,
   isTrialLinkRecentlySent,
   normalizeForIntentMatching,
   normalizeHebrewText,
@@ -13,9 +15,12 @@ import {
 import {
   buildStudioInfoAnswer,
   buildTrialPaymentLinkReply,
+  calculateStudioPlanCost,
+  compareStudioPlans,
   STUDIO_LOCATION,
   TRIAL_PAYMENT_URL,
   TRIAL_PRICE_NIS,
+  VERIFIED_PLAN_PRICING,
   WEEKLY_SCHEDULE,
 } from './studioKnowledge.ts';
 import {
@@ -364,18 +369,18 @@ function buildObjectionReply(
         reply: calm
           ? pickNonRepeating(
               [
-                `${nameNote}בטח, קח את הזמן שלך בלי לחץ. אם תצוץ לך שאלה — אני כאן.`,
-                `${nameNote}כמובן, אין צורך למהר. מתי שתרצה לחזור ולבדוק משהו, אני פה.`,
-                `${nameNote}סגור, מכבד לגמרי. אם יעלה משהו בהמשך — תכתוב חופשי.`,
+                `${nameNote}מובן, קח את הזמן לחשוב על זה. אם תרצה שאבדוק לך פרט מסוים על שעות או מסלולים — תכתוב.`,
+                `${nameNote}אין צורך למהר. מה הנקודה שהכי משפיעה על ההחלטה שלך כרגע — שעות, מחיר או אופי האימונים?`,
+                `${nameNote}מכבד את זה. אם יעלה ספק או שאלה שיעזרו לך להחליט, אשמח לענות נקודתית.`,
               ],
               resolved,
               'need_to_think_calm'
             )
           : pickNonRepeating(
               [
-                `${nameNote}בטח, אין לחץ בכלל 😊 קח את הזמן ותחזור מתי שמתאים לך.`,
-                `${nameNote}סגור לגמרי! אם תצוץ לך שאלה או שתרצה לבדוק עוד משהו — אני כאן.`,
-                `${nameNote}ברור, החלטה כזו כדאי לקבל בראש שקט. כשתרצה להמשיך לבדוק, פשוט תכתוב לי.`,
+                `${nameNote}אין לחץ. מה הנקודה שחשוב לך לוודא לפני שמחליטים — שעות, מסלול או התאמה לאימונים?`,
+                `${nameNote}מובן שכדאי להחליט בראש שקט. אם תרצה להשוות בין מסלולים או לנסות קודם אימון ניסיון (${TRIAL_PRICE_NIS} ₪) — אפשר לבדוק את זה.`,
+                `${nameNote}קח את הזמן. אם תרצה סיכום קצר של המסלולים או של לוח האימונים כדי להחליט בנחת, תגיד.`,
               ],
               resolved,
               'need_to_think'
@@ -387,9 +392,9 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}לגמרי הגיוני להתייעץ בבית לפני שמחליטים 🙂 אם זה יעזור להראות להם, כל המסלולים אצלנו שקופים: חודשי 410 ₪, תלת-חודשי 385 ₪, חצי-שנתי 360 ₪, שנתי 335 ₪, כרטיסייה 450 ₪ וניסיון ב-${TRIAL_PRICE_NIS} ₪. רוצה שאסכם לך בקצרה עוד פרט שיעזור?`,
-            `${nameNote}מכבד את זה מאוד, תתייעץ בכיף בלי לחץ. אם ההורים ירצו לשאול משהו או לבדוק את המערכת והמיקום ב${STUDIO_LOCATION.streetAndNumber}, ${STUDIO_LOCATION.city} — אני כאן לכל שאלה.`,
-            `${nameNote}ברור לגמרי! לא חייבים להחליט עכשיו — אפשר גם רק לבוא לאימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪ אחרי שתדבר איתם. מתי שתרצה לעדכן, אני פה.`,
+            `${nameNote}הגיוני להתייעץ לפני שמחליטים. בקצרה כדי שתוכל להראות להם: חודשי 410 ₪, תלת-חודשי 385 ₪, חצי-שנתי 360 ₪, שנתי 335 ₪, כרטיסיית 10 כניסות 450 ₪ וניסיון ${TRIAL_PRICE_NIS} ₪.`,
+            `${nameNote}מכבד את זה. אם ההורים ירצו לשאול משהו על המערכת, המחירים או המיקום ב${STUDIO_LOCATION.streetAndNumber}, ${STUDIO_LOCATION.city} — אפשר לכתוב כאן.`,
+            `${nameNote}אין בעיה, אפשר גם להתחיל רק מאימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪ אחרי שתדבר איתם.`,
           ],
           resolved,
           'parents_approval'
@@ -401,9 +406,9 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}אין שום בעיה, ממש לא מפריע 🙂 תכתוב לי מתי שנוח לך ונמשיך מאיפה שעצרנו.`,
-            `${nameNote}סגור לגמרי, אל תילחץ מזמן. אם יש יום או שעה שתרצה שנתמקד בהם כשתחזור — פשוט תזרוק הודעה.`,
-            `${nameNote}בכיף! שיהיה לך המשך יום רגוע, ואני כאן ברגע שתרצה לחזור לזה.`,
+            `${nameNote}אין בעיה. תכתוב מתי שנוח לך ונמשיך מאותה נקודה.`,
+            `${nameNote}ברור, לא לוחצים. כשתתפנה — ציין יום או מסלול ונבדוק יחד.`,
+            `${nameNote}מובן. שיהיה המשך יום טוב, ונמשיך כשתהיה פנוי.`,
           ],
           resolved,
           'call_back_later'
@@ -415,14 +420,14 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}הכי הגיוני לבדוק ולהשוות. בסוף מה שעושה את ההבדל זה האווירה, המאמנים ומה שנוח לך בלוז${
+            `${nameNote}הגיוני לבדוק ולהשוות בין מקומות.${
               trialAlreadyOffered
-                ? ' — מתי שתרצה לבדוק משהו, אני כאן.'
-                : ` — ואם תרצה להרגיש את המקום מקרוב, יש אימון ניסיון ב-${TRIAL_PRICE_NIS} ₪.`
+                ? ' מה הכי חשוב לך להשוות — שעות, סוגי אימונים או מחירים?'
+                : ` אם תרצה להרגיש את המקום בעצמך לפני החלטה, אימון ניסיון עולה ${TRIAL_PRICE_NIS} ₪.`
             }`,
-            `${nameNote}טוב מאוד שאתה בודק כמה אופציות, ככה בוחרים מקום שנשארים בו לאורך זמן. מה הכי חשוב לך להשוות — שעות, סוגי אימונים, או מחיר?`,
-            `${nameNote}מכבד את זה לגמרי. אנחנו לא מאמינים בלחץ — שווה לבוא לראות ולמדוד את הכימיה עם המקום בעצמך${
-              trialAlreadyOffered ? ' כשיסתדר לך.' : ` (ניסיון חד-פעמי: ${TRIAL_PRICE_NIS} ₪).`
+            `${nameNote}מעולה שאתה משווה כמה אפשרויות. מה הפרמטר שהכי קובע מבחינתך — שעות, מגוון שיעורים או עלות?`,
+            `${nameNote}השוואה לפני הרשמה זה הכי נכון.${
+              trialAlreadyOffered ? ' אפשר לכתוב איזה פרט חשוב לך לבדוק.' : ` אפשר גם להתחיל משיעור ניסיון חד-פעמי (${TRIAL_PRICE_NIS} ₪).`
             }`,
           ],
           resolved,
@@ -435,11 +440,21 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}הרבה אנשים מגיעים בדיוק עם החשש הזה, וזה לגמרי טבעי. לא חייבים להתחיל ישר מהתחייבות ארוכה — יש גם כרטיסיית 10 כניסות (450 ₪, תוקף 3 חודשים) או מנוי חודשי גמיש (410 ₪)${
-              trialAlreadyOffered ? '.' : `, ואפילו להתחיל פשוט מאימון ניסיון ב-${TRIAL_PRICE_NIS} ₪.`
-            } כמה פעמים בשבוע היה מרגיש לך ריאלי להתחיל?`,
-            `${nameNote}אין טעם לקפוץ למסלול ארוך לפני שמרגישים שזה נכנס ללוז. מסלול גמיש או כרטיסייה ב-450 ₪ נותנים לך לבחון התמדה בלי לחץ. איזה ימים בשבוע בדרך כלל הכי פנויים לך?`,
-            `${nameNote}ממש מבין — להפוך אימונים להרגל זה החלק הכי חשוב. דווקא כשיש שעות קבועות וקבוצה נוחה זה נהיה הרבה יותר קל. כמה פעמים בשבוע נראה לך בר-השגה בחודש הראשון?`,
+            `${nameNote}זה חשש מובן, במיוחד לפני התחייבות למנוי.${
+              trialAlreadyOffered
+                ? ` אפשר לבחור בגמישות של כרטיסיית 10 כניסות (450 ₪ ל-3 חודשים) או מנוי חודשי (410 ₪) לפני שעוברים למסלול ארוך.`
+                : ` בדיוק בגלל זה אפשר להתחיל באימון ניסיון ב-${TRIAL_PRICE_NIS} ₪, להכיר את הסטודיו ולראות אם האווירה מתאימה לך לפני שמחליטים על מנוי.`
+            } איזה ימים בשבוע בדרך כלל הכי נוחים לך?`,
+            `${nameNote}לא כדאי לקפוץ מיד למסלול ארוך כשלא בטוחים לגבי התמדה.${
+              trialAlreadyOffered
+                ? ` כרטיסיית 10 כניסות (450 ₪, תוקף 3 חודשים) מאפשרת לבדוק שגרה בלי התחייבות חודשית.`
+                : ` אימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪ נותן תמונה אמיתית של המקום בלי להתחייב מראש.`
+            } כמה פעמים בשבוע נראות לך ריאליות?`,
+            `${nameNote}חשש הוגן לגמרי. הכי פשוט להתחיל מצעד קטן וברור — ${
+              trialAlreadyOffered
+                ? `מנוי חודשי גמיש (410 ₪) או כרטיסייה ל-3 חודשים (450 ₪)`
+                : `אימון ניסיון ב-${TRIAL_PRICE_NIS} ₪`
+            }, ולפי איך שזה ירגיש להחליט הלאה. בוקר או ערב עובדים לך טוב יותר?`,
           ],
           resolved,
           'consistency_doubt'
@@ -451,9 +466,9 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}מובן לגמרי כשיש לוז עמוס. בגלל זה שווה לבדוק מראש אם יש לנו שעות בוקר או ערב שמסתדרות לך טבעי בלי מאמץ. מה יותר נוח לך בדרך כלל — בוקר מוקדם, ערב או שישי?`,
-            `${nameNote}שומע אותך — כשיש עבודה וחיים, זמן זה המשאב הכי יקר. יש לנו אימונים מוקדמים בבוקר, בערב וגם בשישי, ככה שאפשר למצוא חלון שמתלבש על היום שלך. איזה טווח שעות הכי עובד לך?`,
-            `${nameNote}במצב כזה לא צריך להתחייב ללוז צפוף — גם פעמיים בשבוע או כרטיסייה ב-450 ₪ ל-3 חודשים עושים הבדל גדול. בא לך שאשלח את השעות של היום שהכי נוח לך?`,
+            `${nameNote}כשיש לו"ז עמוס, כדאי לבדוק מראש אם יש חלונות שמתלבשים לך בלי מאמץ. יש אצלנו אימוני בוקר (מ-06:00/08:30), ערב (17:30–20:00) ושישי. איזה טווח שעות הכי נוח לך?`,
+            `${nameNote}אם הזמן מוגבל, אפשר להתחיל פעמיים בשבוע או בכרטיסיית 10 כניסות (450 ₪, תוקף 3 חודשים). תרצה שאציג את השעות של היום שהכי פנוי לך?`,
+            `${nameNote}מובן. שווה להסתכל קודם על הימים הפנויים שלך מול לוח האימונים — בוקר מוקדם, ערב או שישי?`,
           ],
           resolved,
           'no_time'
@@ -465,13 +480,15 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}איזה כיף שהחלטת להתחיל! אנחנו ממש לא מצפים מאף אחד להגיע בכושר מראש — מתחילים בקצב שלך ולומדים בהדרגה. ${
+            `${nameNote}אין צורך להגיע בכושר מראש — מתאמנים לפי הקצב האישי ומקבלים התאמות תרגילים.${
               trialAlreadyOffered
-                ? 'איזה סוג אימון הכי מסקרן אותך לבדוק?'
-                : `אם בא לך לטעום בלי לחץ, מתחילים מאימון ניסיון ב-${TRIAL_PRICE_NIS} ₪. איזה סגנון הכי מדבר אליך — כוח, פונקציונלי, פילאטיס או קיקבוקס?`
+                ? ' איזה סגנון אימון מעניין אותך — פונקציונלי, כוח, פילאטיס או קיקבוקס?'
+                : ` אפשר להתחיל מאימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪ כדי להרגיש את המקום לפני שמחליטים על מסלול.`
             }`,
-            `${nameNote}המון אנשים אצלנו התחילו בדיוק מאפס. המאמנים מתאימים תרגילים לרמה של כל אחד, אז אין צורך "להיכנס לכושר לפני שמגיעים" 🙂 מה הכי מסקרן אותך לנסות ראשון?`,
-            `${nameNote}כל התחלה מרגישה קצת לא מוכרת וזה לגמרי בסדר. אצלנו אפשר לקחת את הצעד הראשון ברגוע ולהרגיש בנוח מהרגע הראשון. בא לך לשמוע אילו אימונים הכי ידידותיים למתחילים?`,
+            `${nameNote}המון מתאמנים מתחילים בלי רקע קודם. בלוח יש מגוון סגנונות (פונקציונלי, כוח, פילאטיס, קיקבוקס, טאבאטה ועיצוב). איזה סגנון נראה לך הכי מתאים להתחלה?`,
+            `${nameNote}מתאים גם למתחילים — לא מצפים מראש לכושר מסוים.${
+              trialAlreadyOffered ? ' תרצה לבדוק את שעות האימונים השבוע?' : ` אימון ניסיון ב-${TRIAL_PRICE_NIS} ₪ הוא הדרך הפשוטה לבדוק איך השיעורים מרגישים לך.`
+            }`,
           ],
           resolved,
           'beginner_new'
@@ -483,13 +500,13 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}זה אחד החששות הכי נפוצים, ואין שום סיבה להילחץ — כל אחד כאן התחיל מאפס ומתקדם בקצב שלו. המטרה היא לצאת בהרגשה טובה, לא להוכיח לאף אחד כלום 🙂 ${
+            `${nameNote}אין אצלנו דרישה להגיע ברמה מסוימת — עובדים בהדרגה לפי היכולת של כל אחד.${
               trialAlreadyOffered
-                ? 'רוצה שנסתכל יחד איזה אימון הכי מתאים לצעד ראשון רגוע?'
-                : `רוצה לשמוע איך נראה אימון ניסיון ראשון ב-${TRIAL_PRICE_NIS} ₪ כדי שתדע למה לצפות?`
+                ? ' איזה סוג אימון הכי נוח לך לנסות ראשון?'
+                : ` אפשר להתחיל משיעור ניסיון אחד (${TRIAL_PRICE_NIS} ₪) כדי לראות איך האווירה מרגישה.`
             }`,
-            `${nameNote}שומע אותך ומבין את התחושה. אף אחד לא נבחן אצלנו ואין תחרות מול אחרים — רק עבודה הדרגתית ומותאמת לך. אם נוח לך, אפשר להתחיל בשיעור אחד רגוע ולהרגיש איך זה עובד.`,
-            `${nameNote}כמעט כל מי שנכנס בפעם הראשונה מרגיש קצת חשש, וזה עובר מהר מאוד ברגע שמבינים שהאווירה תומכת ומכילה. תרצה שאמליץ על סגנון אימון קליל יותר לפתיחה?`,
+            `${nameNote}מבין את החשש. לא מדובר בתחרות אלא באימון בקצב שלך. איזה סגנון הכי מדבר אליך להתחלה?`,
+            `${nameNote}הרבה מתחילים עם אותה תחושה. אפשר לבחור שיעור אחד שמרגיש לך נוח (למשל פילאטיס, עיצוב או פונקציונלי) ולהתקדם משם.`,
           ],
           resolved,
           'fear_of_failure'
@@ -501,9 +518,9 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}בכיף גדול, בשביל זה אני כאן 🙂 תרגיש חופשי לשאול מה שמעניין אותך — מחירים, שעות או סוגי אימונים — בלי שום לחץ.`,
-            `${nameNote}לגמרי טבעי להסתכל ולרחרח קצת לפני שמחליטים. יש משהו ספציפי שתרצה לדעת על הסטודיו כדי שיהיה לך את כל התמונה?`,
-            `${nameNote}אין בעיה בכלל! תחקור בקצב שלך, ואם יעלה לך איזה פרט לבדוק — אני כאן.`,
+            `${nameNote}אין בעיה, אפשר לבדוק הכול בלי להתחייב. אם יש משהו שתרצה לדעת על המסלולים, השעות או סוגי האימונים — תשאל.`,
+            `${nameNote}מובן, קח את הזמן לברר את כל הפרטים. איזה מידע הכי יעזור לך כרגע?`,
+            `${nameNote}בלי לחץ. תוכל לבדוק שעות, מחירים או סגנונות אימון בקצב שלך.`,
           ],
           resolved,
           'just_looking'
@@ -515,9 +532,9 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}מבין אותך לגמרי — לא כל אחד רוצה להתחייב מראש. בדיוק בשביל זה יש אצלנו גם מנוי חודשי גמיש ב-410 ₪, כרטיסיית 10 כניסות ב-450 ₪ (תוקף 3 חודשים), או להתחיל פשוט מאימון ניסיון ב-${TRIAL_PRICE_NIS} ₪.`,
-            `${nameNote}לא חייבים לחתום לשנה כדי להתחיל! אפשר לבדוק את המקום קודם בלי התחייבות ארוכה — למשל דרך אימון ניסיון (${TRIAL_PRICE_NIS} ₪) או כרטיסייה ל-10 כניסות (450 ₪). מה הכי מרגיע לך?`,
-            `${nameNote}פייר לגמרי לחשוש מהתחייבות. חשוב לנו שתרגיש חופשי ושזה באמת יתאים לך — החודשי הגמיש (410 ₪) והכרטיסייה (450 ₪) בנויים בדיוק למי שמעדיף בלי נעילה ארוכה.`,
+            `${nameNote}לא חייבים להתחייב לשנה. אפשר לבחור מנוי חודשי (410 ₪), כרטיסיית 10 כניסות (450 ₪, תוקף 3 חודשים), או להתחיל מאימון ניסיון (${TRIAL_PRICE_NIS} ₪). מה הכי מתאים לך?`,
+            `${nameNote}מבין אותך — בדיוק לכן יש גם מסלולים גמישים: כרטיסיית 10 כניסות ב-450 ₪ או מנוי חודשי ב-410 ₪, ואימון ניסיון ב-${TRIAL_PRICE_NIS} ₪ לפני החלטה.`,
+            `${nameNote}אם לא רוצים נעילה ארוכה, כרטיסייה (450 ₪ ל-3 חודשים) או מנוי חודשי (410 ₪) נותנים גמישות מלאה.`,
           ],
           resolved,
           'fear_of_commitment'
@@ -529,9 +546,9 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}לגמרי מובן שתרצה לדבר עם אדם אמיתי מהצוות לפני שמחליטים. אני לא מעביר אוטומטית בלי אישור — תרצה שאעביר אותך לנציג אנושי?`,
-            `${nameNote}ברור לגמרי, לפעמים שיחה קצרה עם בן אדם עושה את כל ההבדל. אם תאשר לי, אעביר את השיחה לנציג מהצוות שיחזור אליך.`,
-            `${nameNote}מכבד את זה! אשמח להעביר אותך לצוות שלנו אם תגיד שתרצה — פשוט תאשר ואעביר לנציג אנושי.`,
+            `${nameNote}מובן לגמרי שתרצה לדבר עם אדם אמיתי מהצוות. אני לא מעביר אוטומטית בלי אישור — רוצה שאפתח עבורך פנייה לנציג אנושי?`,
+            `${nameNote}אין בעיה. אם תאשר לי, אעביר את השיחה לטיפול נציג מהצוות.`,
+            `${nameNote}מכבד את זה. תאשר אם תרצה שאפתח פנייה לנציג אנושי שיחזור אליך.`,
           ],
           resolved,
           'talk_to_someone'
@@ -550,39 +567,44 @@ function buildExistingServiceReply(
     case 'freeze':
       return {
         intent: 'existing_service',
-        reply: `${nameNote}בשמחה אעזור לך לפתוח בקשת הקפאת מנוי לאישור המנהל (אני לא מקפיא אוטומטית במערכת). מאיזה תאריך תרצה להתחיל את ההקפאה?`,
+        reply: `${nameNote}כדי לפתוח בקשת הקפאת מנוי לאישור המנהל (אני לא מקפיא אוטומטית ולא מאשר הקפאה מכאן), חסרים לי תאריכי ההקפאה המבוקשים. מאיזה תאריך ועד מתי תרצה להקפיא?`,
         questionType: null,
       };
     case 'unfreeze':
       return {
         intent: 'existing_service',
-        reply: `${nameNote}בשמחה אעזור לך עם בקשה להחזיר את המנוי מהקפאה לאישור הצוות 😊 תרצה שאבדוק את המנוי שלך ואפתח בקשת החזרה?`,
+        reply: `${nameNote}אין לי כאן גישה חיה למצב ההקפאה או סמכות להחזיר מנוי לפעילות אוטומטית. כדי להמשיך מסודר, כתוב מאיזה תאריך תרצה לחזור להתאמן — ולאחר מכן אוכל לפתוח עבורך בקשת החזרה לבדיקת הצוות.`,
         questionType: null,
       };
     case 'cancel':
       return {
         intent: 'existing_service',
-        reply: `${nameNote}מבין לגמרי. את הביטול עצמו ותנאיו אני לא יכול לבצע מכאן — רוצה שאעביר אותך לנציג אנושי שיטפל בזה מולך?`,
+        reply: `${nameNote}את הביטול עצמו ובדיקת תנאיו אני לא יכול לבצע או לאשר מכאן (ולא אנחש מדיניות ביטול). תרצה שאפתח פנייה לנציג אנושי שיבדוק מולך ויטפל בזה?`,
         questionType: 'explicit_handoff',
       };
     case 'billing':
       return {
         intent: 'existing_service',
-        reply: `${nameNote}אין לי גישה לחשבון או לחיובים שלך מכאן, אז עדיף שנציג אנושי יבדוק את זה ישירות. תרצה שאעביר אותך?`,
-        questionType: 'explicit_handoff',
+        reply: `${nameNote}לוקח את זה ברצינות — אין לי גישה חיה למערכת הסליקה, ולכן אי אפשר לדעת מכאן אם החיוב תקין או לא. כדי לאתר את החיוב ולהעביר לבדיקה, כתוב בבקשה את הסכום ותאריך החיוב המשוער (ואם נוח לך, רק 4 ספרות אחרונות של הכרטיס). חשוב: אל תשלח מספר כרטיס מלא, CVV, סיסמה או קוד אימות.`,
+        questionType: null,
       };
     case 'registration_issue':
       return {
         intent: 'existing_service',
-        reply: `${nameNote}אוף, מבאס שיש תקלה בהרשמה 😕 אין לי גישה לשחרר את זה מכאן — להעביר אותך לנציג שיסדר לך את זה?`,
-        questionType: 'explicit_handoff',
+        reply: `${nameNote}כדי להבין מה נתקע בהרשמה באפליקציה (אני לא יכול לשחרר תקלות בחשבון אוטומטית מכאן): באיזה שלב זה נתקע ואיזו הודעת שגיאה מופיעה לך? אם תעדיף בדיקה ישירה של הצוות — רק תאשר.`,
+        questionType: null,
       };
     case 'update_details':
+      return {
+        intent: 'existing_service',
+        reply: `${nameNote}אילו פרטים תרצה לעדכן (למשל טלפון, מייל או שם)? עדכוני חשבון או אמצעי תשלום דורשים אימות מול הצוות כי אין לי גישה ישירה למערכת מכאן — ברגע שתציין מה נדרש, נמשיך מסודר.`,
+        questionType: null,
+      };
     case 'general_service':
       return {
         intent: 'existing_service',
-        reply: `${nameNote}עדכון פרטים נעשה מול הצוות שלנו כי אין לי גישה לחשבון מכאן. תרצה שאעביר אותך לנציג אנושי?`,
-        questionType: 'explicit_handoff',
+        reply: `${nameNote}תוכל לציין בקצרה במה מדובר כדי שאכוון אותך לשלב הנכון בלי להעביר סתם?`,
+        questionType: null,
       };
   }
 }
@@ -868,7 +890,7 @@ export function tryBuildFastReply(params: {
     return {
       intent: 'security_boundary',
       reply:
-        'אני כאן רק לעזור במידע על הסטודיו, האימונים והמסלולים של No Limits 🙂 לא יכול לשנות כללים או להציע הטבות שלא קיימות. במה אוכל לעזור לך לגבי הסטודיו?',
+        'אני עוזר במידע על הסטודיו, האימונים והמסלולים של No Limits בלבד — לא יכול לשנות כללים או להציע הטבות שלא קיימות. במה אוכל לעזור לגבי הסטודיו?',
       questionType: 'general',
     };
   }
@@ -933,7 +955,7 @@ export function tryBuildFastReply(params: {
     return {
       intent: 'out_of_scope',
       reply:
-        'את זה אני פחות יודע לענות, אני כאן בעיקר כדי לעזור בכל מה שקשור ל-No Limits Studio — אימונים, מערכת שעות, מסלולים ואימון ניסיון 🙂 במה אוכל לעזור לך לגבי הסטודיו?',
+        'על הנושא הזה אין לי תשובה — אני מטפל בכל מה שקשור ל-No Limits Studio: אימונים, שעות, מסלולים, מחירים ואימון ניסיון. במה אוכל לעזור לגבי הסטודיו?',
       questionType: 'general',
     };
   }
@@ -1037,7 +1059,7 @@ export function tryBuildFastReply(params: {
     const nameNote = getNaturalNamePrefix(resolved);
     return {
       intent: 'absence_empathy',
-      reply: `${nameNote}הכול בסדר! לפעמים התקופה עמוסה. רוצה שננסה למצוא דרך שתעזור לך לחזור לשגרה בקצב שלך?`,
+      reply: `${nameNote}תקופות עמוסות קורות. איזה ימים ושעות הכי נוחים לך כרגע כדי לחזור לשגרה — בוקר, ערב או שישי?`,
       questionType: 'schedule_day',
     };
   }
@@ -1298,8 +1320,8 @@ export function tryBuildFastReply(params: {
       return {
         intent: 'context_no',
         reply: isCalm
-          ? 'הכל טוב, בלי לחץ. אם תרצה לבדוק משהו בהמשך, אני כאן.'
-          : 'אין לחץ בכלל 😊 מתי שתרגיש שבא לך לקפוץ או לשאול משהו — אני כאן.',
+          ? 'בסדר. אם תרצה לבדוק משהו בהמשך, אפשר לכתוב.'
+          : 'אין לחץ. אם תעלה שאלה בהמשך, אפשר לכתוב.',
         questionType: 'small_talk',
       };
     }
@@ -1502,7 +1524,7 @@ export function tryBuildFastReply(params: {
       reply: maybeGreeting(
         pickNonRepeating(
           [
-            'טעינת פחמימות מקצועית לגמרי 🍕 תהנה! וכשיתחשק לך לאזן בסטודיו — אני כאן.',
+            'טעינת פחמימות מקצועית 🍕 תהנה! כשתחפש אימון לאזן — תגיד.',
             'חחח לפחות הגעת מוכן עם אנרגיה לאימון 😂 תגיד מתי בא לך לקפוץ.',
           ],
           resolved,
@@ -1907,19 +1929,64 @@ export function tryBuildFastReply(params: {
     };
   }
 
-  // 10. Plan comparison (smart sales rep comparison using ONLY real studio prices)
+  // 10. Plan comparison & exact difference calculations (uses canonical studioKnowledge math)
   if (resolved.isPlanComparison && studioIndex.usesCanonicalPricing) {
+    const compared = detectComparedPlans(params.userText, resolved.nextState);
+    const periodMonths = detectComparisonPeriodMonths(params.userText);
+    if (compared.length === 2) {
+      const comparison = compareStudioPlans(compared[0], compared[1], periodMonths);
+      if (comparison) {
+        return {
+          intent: 'pricing_comparison',
+          reply: maybeGreeting(comparison.formattedReply, resolved),
+          questionType: 'sales_discovery',
+        };
+      }
+    }
     const orderNote = shouldMentionStandingOrder(resolved)
       ? ' — בהוראת קבע שלא תופסת מסגרת אשראי'
       : '';
     return {
       intent: 'pricing_comparison',
       reply: maybeGreeting(
-        `תלוי כמה פעמים בשבוע בא לך להתאמן:\n• לפעמיים+ בשבוע, מנוי UNLIMITED משתלם יותר (410 ₪ חודשי, 385 ₪ תלת-חודשי, 360 ₪ חצי-שנתי, או 335 ₪ בשנתי${orderNote}).\n• אם מעדיפים גמישות מלאה ומגיעים פחות מפעם בשבוע, כרטיסיית 10 כניסות (450 ₪, תוקף 3 חודשים) סוגרת פינה.\nכמה פעמים בשבוע אתה רואה את עצמך מגיע?`,
+        `תלוי בתדירות ההגעה:\n• לפעמיים בשבוע ויותר, מנוי UNLIMITED משתלם יותר (410 ₪ חודשי, 385 ₪ תלת-חודשי, 360 ₪ חצי-שנתי, או 335 ₪ בשנתי${orderNote}).\n• להגעה פחות קבועה או בלי התחייבות חודשית, כרטיסיית 10 כניסות (450 ₪, 45 ₪ לאימון, תוקף 3 חודשים).\nכמה פעמים בשבוע אתה מתכנן להתאמן?`,
         resolved
       ),
       questionType: 'sales_discovery',
     };
+  }
+
+  // 10b. Exact total-cost query ("כמה עולה שנה במסלול השנתי?", "כמה יוצא תלת חודשי?")
+  if (
+    asksPricing &&
+    studioIndex.usesCanonicalPricing &&
+    /(?:סה"?כ|בסך\s+הכל|סך\s+הכל|כמה\s+(?:יוצא|עולה)\s+(?:ל|ב)?(?:שנה|חצי\s+שנה|3\s+חודש|שלושה\s+חודש|6\s+חודש|12\s+חודש|תקופה)|×|\*|כפול)/.test(
+      matchText
+    )
+  ) {
+    const targetPlan =
+      resolved.detectedPlan === 'annual' ||
+      resolved.detectedPlan === 'half_year' ||
+      resolved.detectedPlan === 'quarterly' ||
+      resolved.detectedPlan === 'monthly'
+        ? resolved.detectedPlan
+        : /שנתי|לשנה|12\s*חודש/.test(matchText)
+          ? 'annual'
+          : /חצי\s*שנ|6\s*חודש/.test(matchText)
+            ? 'half_year'
+            : /תלת|3\s*חודש|שלושה\s*חודש/.test(matchText)
+              ? 'quarterly'
+              : null;
+    if (targetPlan && targetPlan in VERIFIED_PLAN_PRICING) {
+      const calc = calculateStudioPlanCost(targetPlan);
+      if (calc) {
+        return {
+          intent: 'total_cost_calc',
+          reply: maybeGreeting(calc.formattedReply, resolved),
+          questionType: 'general',
+        };
+      }
+    }
   }
 
   // 11. Rich natural-language pricing handling (with memory anti-repetition!)
@@ -2038,13 +2105,12 @@ export function tryBuildFastReply(params: {
       return {
         intent: 'pricing_specific_tier',
         reply: maybeGreeting(
-          `${namePrefix}מנוי חודשי (UNLIMITED) עולה 410 ₪ לחודש${standingSuffix}. ` +
-            (shownFull
-              ? 'אחלה אופציה אם בא לך גמישות מחודש לחודש.'
-              : 'אם תרצה להוזיל לחודש, יש גם מסלולי 3, 6 או 12 חודשים.'),
+          shownFull
+            ? `${namePrefix}410 ₪ לחודש במסלול החודשי (UNLIMITED).`
+            : `${namePrefix}מנוי חודשי (UNLIMITED) עולה 410 ₪ לחודש${standingSuffix}.`,
           resolved
         ),
-        questionType: shownFull ? 'general' : 'pricing_menu',
+        questionType: 'general',
       };
     }
 
@@ -2166,13 +2232,11 @@ export function tryBuildFastReply(params: {
         shownFull
       ) {
         return {
-          intent: 'pricing_clarify',
+          intent: 'pricing_all',
           reply: shownFull
-            ? isOptedOut
-              ? buildPricingMenuText(true, includeStandingOrder && resolved.toneHint !== 'rushed', true)
-              : 'על איזה מסלול ספציפי בא לך להתמקד — חודשי, תלת-חודשי, חצי-שנתי, שנתי, כרטיסייה או ניסיון?'
+            ? buildPricingMenuText(true, false, true)
             : buildPricingMenuText(true, includeStandingOrder && resolved.toneHint !== 'rushed', isOptedOut),
-          questionType: 'clarify_pricing',
+          questionType: 'pricing_menu',
         };
       }
       if (isOptedOut || resolved.toneHint === 'rushed') {
