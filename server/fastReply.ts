@@ -18,6 +18,10 @@ import {
   TRIAL_PRICE_NIS,
   WEEKLY_SCHEDULE,
 } from './studioKnowledge.ts';
+import {
+  analyzeMasterTurn,
+  tryBuildMasterReply,
+} from './masterIntelligence.ts';
 
 export type FastReplyIntent =
   | 'opening_greeting'
@@ -55,6 +59,19 @@ export type FastReplyIntent =
   | 'health_pain_guidance'
   | 'bot_error_apology'
   | 'out_of_scope'
+  | 'external_arrangement_info'
+  | 'receipt_invoice_info'
+  | 'plan_inclusions'
+  | 'total_cost_calc'
+  | 'why_prepay'
+  | 'freeze_dates_followup'
+  | 'short_followup_if_new'
+  | 'short_followup_when'
+  | 'short_followup_alternative'
+  | 'short_followup_why'
+  | 'short_followup_how'
+  | 'compound_existing_service'
+  | 'compound_pricing_schedule_freeze'
   | 'opt_out_ack'
   | 'security_boundary'
   | 'member_service_info'
@@ -282,7 +299,9 @@ function buildObjectionReply(
   objection: ObjectionType,
   resolved: ResolvedTurnContext
 ): FastReplyResult {
-  const trialAlreadyOffered = Boolean(resolved.nextState.trialOffered);
+  const trialAlreadyOffered =
+    Boolean(resolved.nextState.trialOffered) ||
+    (resolved.nextState.answeredTopics ?? []).includes('trial_declined');
   const nameNote = getNaturalNamePrefix(resolved);
   const calm =
     resolved.toneHint === 'serious' ||
@@ -580,6 +599,20 @@ function buildPrivacyRequestReply(
       questionType: 'explicit_handoff',
     };
   }
+  if (kind === 'access_info') {
+    return {
+      intent: 'privacy_request_ack',
+      reply: `${nameNote}מטעמי אבטחה ופרטיות אינני חושף מידע אישי או רשומות לקוח ישירות דרך הצ׳אט ללא אימות זהות מתאים. תרצה שאעביר בקשת גישה מסודרת לצוות שיחזור אליך אחרי אימות?`,
+      questionType: 'explicit_handoff',
+    };
+  }
+  if (kind === 'marketing_opt_out') {
+    return {
+      intent: 'opt_out_ack',
+      reply: `${nameNote}קיבלתי, מכבד את הבקשה להסרה מהודעות שיווקיות. לא אשלח הצעות מכירה או קישורי שיווק, ואם תרצה שאעדכן את ההגדרה גם בצורה ידנית מול הצוות רק תכתוב.`,
+      questionType: 'general',
+    };
+  }
   return {
     intent: 'privacy_request_ack',
     reply: `${nameNote}בשמחה נעדכן את הפרטים כך שיהיו מדויקים. תוכל לכתוב מה תרצה לתקן ואם נוח לך שאעביר את זה לצוות לאימות ועדכון?`,
@@ -636,6 +669,36 @@ function buildMemberInfoReply(
       return {
         intent: 'member_service_info',
         reply: `${nameNote}אין לי כאן שליפה חיה ומאומתת של סוג המנוי הפעיל תחת החשבון שלך, כדי לא להטעות אותך. תרצה שאעביר בדיקה לנציג אנושי?`,
+        questionType: 'explicit_handoff',
+      };
+    case 'remaining_entries':
+      return {
+        intent: 'member_service_info',
+        reply: `${nameNote}אין לי כרגע גישה חיה ומאומתת ליתרת הכניסות בכרטיסייה שלך, ולכן לא אנחש מספר. תרצה שאעביר את הבקשה לנציג שיבדוק עבורך במערכת?`,
+        questionType: 'explicit_handoff',
+      };
+    case 'entry_blocked':
+      return {
+        intent: 'member_service_info',
+        reply: `${nameNote}מצטער שיש קושי בכניסה 😕 אין לי גישה חיה לשחרור חסימות או לבדיקת סטטוס מנוי/תשלום מכאן. כדי שנטפל בזה מהר, אפשר להעביר אותך עכשיו לנציג לבדיקה?`,
+        questionType: 'explicit_handoff',
+      };
+    case 'renew_membership':
+      return {
+        intent: 'member_service_info',
+        reply: `${nameNote}אשמח לעזור לך לחדש את המנוי! כדי לא לעכב או להציג מידע לא מעודכן לגבי המסלול הקיים שלך, תרצה שאעביר את בקשת החידוש לנציג הצוות?`,
+        questionType: 'explicit_handoff',
+      };
+    case 'change_plan':
+      return {
+        intent: 'member_service_info',
+        reply: `${nameNote}אין לי הרשאה לבצע שינוי מסלול אוטומטי מכאן או לאשר שהשינוי נקלט. תוכל לציין לאיזה מסלול תרצה לעבור, ולהעביר את זה לנציג להסדרה מסודרת?`,
+        questionType: 'explicit_handoff',
+      };
+    case 'policy_question':
+      return {
+        intent: 'member_service_info',
+        reply: `${nameNote}בכל מה שקשור לנהלים פנימיים (תנאי ביטול, הקפאות, זמני התראה), לא ארצה להמציא פרט שלא מאומת. תוכל לשאול נקודתית, או שאעביר לנציג הצוות שיענה במדויק?`,
         questionType: 'explicit_handoff',
       };
     case 'next_workout':
@@ -737,7 +800,7 @@ function buildMultiQuestionCombinedReply(params: {
     }
   }
 
-  if (resolved.isStudioInfoTopic && resolved.studioInfoSubType && resolved.studioInfoSubType !== 'missing_facility') {
+  if (resolved.studioInfoSubType && resolved.studioInfoSubType !== 'missing_facility') {
     parts.push(buildStudioInfoAnswer(resolved.studioInfoSubType, resolved.nextState.turnCount ?? 0));
   }
 
@@ -885,6 +948,52 @@ export function tryBuildFastReply(params: {
       reply: statusBody,
       questionType: freezeStatusSummary ? 'general' : 'explicit_handoff',
     };
+  }
+
+  // 0a-5. UpApp / Freefit — honest answer without inventing eligibility or settlement terms
+  if (
+    /(?:up\s*app|upapp|אפ\s*אפ|free\s*fit|freefit|פרי\s*פיט|פריפיט)/i.test(clean) &&
+    !resolved.explicitHandoffRequested
+  ) {
+    return {
+      intent: 'external_arrangement_info',
+      reply: `${getNaturalNamePrefix(resolved)}לגבי UpApp או Freefit — אין לי כאן תנאי הסדר או זכאות מאושרים ומעודכנים, ולכן לא ארצה להטעות אותך. הכי בטוח לבדוק ישירות מול הצוות שלנו — תרצה שאעביר אותך לנציג אנושי?`,
+      questionType: 'explicit_handoff',
+    };
+  }
+
+  // 0a-6. Receipts / Invoices / Morning (Green Invoice) — honest answer (no live Morning API connected)
+  if (
+    /(?:קבלה|קבלות|חשבונית|חשבוניות|morning|green\s*invoice|מורנינג|חשבונית\s+ירוקה)/i.test(clean) &&
+    !resolved.explicitHandoffRequested
+  ) {
+    return {
+      intent: 'receipt_invoice_info',
+      reply: `${getNaturalNamePrefix(resolved)}אין לי כרגע חיבור אוטומטי למערכת החשבוניות (Morning / חשבונית ירוקה), ולכן לא יכול לאתר או להפיק עבורך קבלה מכאן. תרצה שאעביר את הבקשה לצוות שישלח לך את הקבלה?`,
+      questionType: 'explicit_handoff',
+    };
+  }
+
+  // 0a-7. Master Intelligence Multi-Intent & Follow-Up Orchestrator
+  // Prevents compound existing-member service requests or pricing+schedule+freeze from being swallowed
+  {
+    const masterAnalysis = analyzeMasterTurn(resolved.nextState, params.userText, resolved);
+    if (masterAnalysis.routeTarget === 'multi_intent_orchestrator') {
+      const masterReply = tryBuildMasterReply({
+        userText: params.userText,
+        prevState: resolved.nextState,
+        resolved,
+        analysis: masterAnalysis,
+        settings,
+      });
+      if (masterReply) {
+        return {
+          intent: masterReply.intent as FastReplyIntent,
+          reply: masterReply.reply,
+          questionType: masterReply.questionType,
+        };
+      }
+    }
   }
 
   // 0b. Multi-question / multi-intent single message: combine verified answers OR defer to Gemini
@@ -1784,7 +1893,7 @@ export function tryBuildFastReply(params: {
     !mentionedDay &&
     !asksPricing &&
     studioIndex.usesCanonicalSchedule &&
-    /(?:לוח|לו["״׳']?ז|מערכת\s*שעות|אילו\s+אימונים|איזה\s+אימונים\s+יש|שעות\s+פעילות|מתי\s+יש\s+אימונים)/i.test(
+    /(?:לוח|לו["״׳']?ז|מערכת\s*(?:ה)?שעות|אילו\s+אימונים|איזה\s+אימונים\s+יש|שעות\s+פעילות|מתי\s+יש\s+אימונים)/i.test(
       matchText
     )
   ) {
@@ -1986,9 +2095,10 @@ export function tryBuildFastReply(params: {
       };
     }
 
-    // Short ambiguous "כמה עולה" / "כמה זה" / "כמה" — respect activePlan first!
+    // Short ambiguous "כמה עולה" / "וכמה?" / "כמה זה" / "כמה" — respect activePlan first!
+    // ("תגידו כמה עולה?" falls through to direct compact pricing instead of an extra clarifying round-trip.)
     const isVeryShortPriceQuestion =
-      /^(?:כמה\s+עולה|כמה\s+זה|כמה|מחיר|מה\s+המחיר)[?!.,\s]*$/.test(matchText);
+      /^(?:ו?כמה\s+עולה|ו?כמה\s+זה|ו?כמה|מחיר|מה\s+המחיר)[?!.,\s]*$/.test(matchText);
 
     if (isVeryShortPriceQuestion) {
       const activePlan = resolved.nextState.activePlan;
@@ -2073,6 +2183,14 @@ export function tryBuildFastReply(params: {
             resolved
           ),
           questionType: 'pricing_menu',
+        };
+      }
+      const trialDeclined = (resolved.nextState.answeredTopics ?? []).includes('trial_declined');
+      if (trialDeclined) {
+        return {
+          intent: 'pricing_all',
+          reply: maybeGreeting(buildPricingMenuText(true, includeStandingOrder, true), resolved),
+          questionType: 'clarify_pricing',
         };
       }
       return {

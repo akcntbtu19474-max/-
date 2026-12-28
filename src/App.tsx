@@ -48,6 +48,10 @@ import { AiLabView } from './components/AiLabView.tsx';
 import { CommandCenterView } from './components/CommandCenterView.tsx';
 import { BotControlCenterView } from './components/BotControlCenterView.tsx';
 import { CapabilitiesMapView } from './components/CapabilitiesMapView.tsx';
+import { HandoverGuideView } from './components/HandoverGuideView.tsx';
+import { SalesIntelligenceView } from './components/SalesIntelligenceView.tsx';
+import { ServiceIntelligenceView } from './components/ServiceIntelligenceView.tsx';
+import { DecisionCenterView } from './components/DecisionCenterView.tsx';
 import { AutomationsView } from './components/AutomationsView.tsx';
 import { CustomerLifecycleView } from './components/CustomerLifecycleView.tsx';
 import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
@@ -58,6 +62,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   command_center: 'מרכז בקרה מאוחד',
   dashboard: 'לוח בקרה',
   bot_control: 'מרכז שליטה בבוט',
+  handover: 'מוכנות ומדריך מסירה למאיה',
   capabilities: 'מפת יכולות ומפת דרכים',
   alerts: 'מרכז התראות',
   insights: 'תובנות AI',
@@ -65,6 +70,9 @@ const SECTION_TITLES: Record<NavSection, string> = {
   customers: 'לקוחות (CRM)',
   lifecycle: 'מרכז מחזור לקוח',
   leads: 'לידים ומשפך מכירות',
+  sales_intelligence: 'מודיעין מכירות ומשפך',
+  service_intelligence: 'שירות לקוחות ותקלות',
+  decision_center: 'מרכז החלטות ואוטונומיה',
   schedule: 'אימונים ומערכת שעות',
   arbox: 'אינטגרציית Arbox',
   trials: 'אימוני ניסיון',
@@ -982,6 +990,10 @@ export default function App() {
             />
           )}
 
+          {activeSection === 'handover' && (
+            <HandoverGuideView onNavigate={handleNavigate} />
+          )}
+
           {activeSection === 'capabilities' && (
             <CapabilitiesMapView onNavigate={handleNavigate} />
           )}
@@ -1143,6 +1155,17 @@ export default function App() {
           )}
 
           {activeSection === 'leads' && <LeadsView />}
+
+          {activeSection === 'sales_intelligence' && (
+            <SalesIntelligenceView onNavigate={setActiveSection} />
+          )}
+
+          {activeSection === 'service_intelligence' && (
+            <ServiceIntelligenceView onNavigate={setActiveSection} />
+          )}
+          {activeSection === 'decision_center' && (
+            <DecisionCenterView onNavigate={setActiveSection} />
+          )}
 
           {activeSection === 'schedule' && (
             <ScheduleView onOpenArbox={() => setActiveSection('arbox')} />

@@ -179,6 +179,15 @@ export function ensureIntelligenceLabSchema(): void {
     0,
     nowIso
   );
+  seedFlag.run(
+    'automation_kill_switch',
+    'מתג עצירת חירום לאוטומציות (Kill Switch)',
+    'כשהמתג מופעל, כל אוטומציה שאינה קריאה בלבד מושבתת מיד עד לביטול ע״י מנהל מורשה.',
+    0,
+    'live_safe',
+    0,
+    nowIso
+  );
 
   schemaInitialized = true;
 }
@@ -754,6 +763,22 @@ export function updateFeatureFlag(params: {
     .prepare('SELECT * FROM system_feature_flags WHERE flag_key = ?')
     .get(params.flagKey) as FeatureFlagRow;
   return mapFeatureFlagRow(updated);
+}
+
+export function getFeatureFlagEnabled(flagKey: string): boolean {
+  try {
+    ensureIntelligenceLabSchema();
+    const row = db
+      .prepare('SELECT enabled FROM system_feature_flags WHERE flag_key = ? LIMIT 1')
+      .get(flagKey) as { enabled: number } | undefined;
+    return Number(row?.enabled) === 1;
+  } catch {
+    return false;
+  }
+}
+
+export function isAutomationKillSwitchActive(): boolean {
+  return getFeatureFlagEnabled('automation_kill_switch');
 }
 
 // --- Knowledge Gap Detector (Read-Only mining of real fallback/unanswered metrics) ---

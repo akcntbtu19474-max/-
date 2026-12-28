@@ -11,8 +11,11 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   Compass,
   FileText,
+  GitBranch,
+  Headphones,
   HeartHandshake,
   LayoutDashboard,
   Lightbulb,
@@ -23,6 +26,7 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  TrendingUp,
   UserPlus,
   Users,
   Workflow,
@@ -35,11 +39,15 @@ export type NavSection =
   | 'command_center'
   | 'dashboard'
   | 'bot_control'
+  | 'handover'
   | 'capabilities'
   | 'conversations'
   | 'customers'
   | 'lifecycle'
   | 'leads'
+  | 'sales_intelligence'
+  | 'service_intelligence'
+  | 'decision_center'
   | 'alerts'
   | 'schedule'
   | 'arbox'
@@ -84,6 +92,7 @@ const NAV_GROUPS: Array<{
       { id: 'command_center', label: 'מרכז בקרה מאוחד', icon: Compass, keywords: 'command center home בית מדריך' },
       { id: 'dashboard', label: 'לוח בקרה', icon: LayoutDashboard, keywords: 'overview סטטוס דשבורד' },
       { id: 'alerts', label: 'מרכז התראות', icon: Bell, keywords: 'alerts מנהלים כשל' },
+      { id: 'handover', label: 'מוכנות ומדריך למאיה', icon: ClipboardCheck, keywords: 'handover מסירה מדריך מאיה אינטגרציות' },
       { id: 'capabilities', label: 'מפת יכולות', icon: Map, keywords: 'roadmap features מפה קטלוג' },
     ],
   },
@@ -95,6 +104,9 @@ const NAV_GROUPS: Array<{
       { id: 'customers', label: 'לקוחות', icon: Users, keywords: 'crm מתאמנים' },
       { id: 'lifecycle', label: 'מרכז מחזור לקוח', icon: HeartHandshake, keywords: 'retention שימור' },
       { id: 'leads', label: 'לידים ומכירות', icon: UserPlus, keywords: 'sales פייפליין' },
+      { id: 'sales_intelligence', label: 'מודיעין מכירות', icon: TrendingUp, keywords: 'משפך המרה התנגדויות funnel objections' },
+      { id: 'service_intelligence', label: 'שירות ותקלות', icon: Headphones, keywords: 'פניות תלונות פרטיות הקפאות service tickets' },
+      { id: 'decision_center', label: 'מרכז החלטות', icon: GitBranch, keywords: 'אוטונומיה אישורים סיכון אינטגרציות decision center' },
       { id: 'trials', label: 'אימוני ניסיון', icon: CalendarCheck, keywords: 'trial' },
       { id: 'tasks', label: 'משימות צוות', icon: CheckSquare, keywords: 'follow up משימה' },
       { id: 'templates', label: 'תבניות הודעות', icon: FileText, keywords: 'templates' },

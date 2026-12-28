@@ -14,6 +14,20 @@ import { db, getConversationState } from './db.ts';
 import { normalizePhoneNumber } from './phone.ts';
 import { listLeads } from './studioDb.ts';
 import { TRIAL_PAYMENT_URL, TRIAL_PRICE_NIS } from './studioKnowledge.ts';
+import {
+  extractCustomerMotivation,
+  extractSalesAttribution,
+  hashCustomerRef,
+  isBusinessIntelligenceMigrated,
+  reconstructCustomerJourney,
+  sanitizePersistenceText,
+  type AttributionCategory,
+  type BiMessageInput,
+  type CustomerJourneyReport,
+  type CustomerMotivationProfile,
+  type MotivationGoalCategory,
+  type SalesAttributionReport,
+} from './businessIntelligence.ts';
 
 function tableExists(name: string): boolean {
   return Boolean(
@@ -45,7 +59,12 @@ const KNOWN_CANONICAL_PRICES = new Set<number>([
   TRIAL_PRICE_NIS, // trial session (50) and derived half-year saving (410 - 360)
   45, // derived ten-pass per-session cost (450 / 10)
   25, // derived quarterly monthly saving (410 - 385)
-  75, // derived annual monthly saving (410 - 335)
+  75, // derived annual monthly saving (410 - 335) and quarterly total saving (25 * 3)
+  300, // derived half-year total saving (50 * 6)
+  900, // derived annual total saving (75 * 12)
+  1155, // derived quarterly total (385 * 3)
+  2160, // derived half-year total (360 * 6)
+  4020, // derived annual total (335 * 12)
 ]);
 
 const QUALITY_DISCLAIMER =
@@ -243,10 +262,10 @@ export function validateReplyQuality(params: {
     }
   }
 
-  // Block hallucinated/non-canonical prices (only canonical studio prices & verified derived amounts allowed)
-  const priceMatches = proseWithoutOfficialUrls.matchAll(/(\d{2,4})\s*₪/g);
+  // Block hallucinated/non-canonical prices (handles comma-formatted totals like 1,155 ₪)
+  const priceMatches = proseWithoutOfficialUrls.matchAll(/(?<!\d)(\d{1,3}(?:,\d{3})*|\d{2,4})\s*₪/g);
   for (const m of priceMatches) {
-    const amount = Number.parseInt(m[1], 10);
+    const amount = Number.parseInt(m[1].replace(/,/g, ''), 10);
     if (!KNOWN_CANONICAL_PRICES.has(amount)) {
       blockedReasons.push(`אזכור מחיר לא מאומת: ${amount} ₪`);
       break;
@@ -781,9 +800,9 @@ export function scoreConversationQuality(
   let leakCount = 0;
   let overlongCount = 0;
   for (const bm of botMsgs) {
-    const priceMatches = bm.content.matchAll(/(\d{2,4})\s*₪/g);
+    const priceMatches = bm.content.matchAll(/(?<!\d)(\d{1,3}(?:,\d{3})*|\d{2,4})\s*₪/g);
     for (const m of priceMatches) {
-      const amount = Number.parseInt(m[1], 10);
+      const amount = Number.parseInt(m[1].replace(/,/g, ''), 10);
       if (!KNOWN_CANONICAL_PRICES.has(amount)) {
         suspiciousPriceCount += 1;
       }
@@ -1027,3 +1046,294 @@ export function getQualitySummaryReport(limit = 20): QualitySummaryReport {
     disclaimer: QUALITY_DISCLAIMER,
   };
 }
+
+// ---------------------------------------------------------------------------
+// PART 7 — Unified Customer Profile Intelligence (Strict Isolation & Honesty)
+// ---------------------------------------------------------------------------
+
+export interface ProfileFieldWithProvenance<T> {
+  value: T;
+  source: 'conversation_explicit' | 'crm_record' | 'manager_correction' | 'unknown';
+  updatedAt: string | null;
+  freshness: 'fresh' | 'stale' | 'unknown';
+  confidence: number;
+}
+
+export interface UnifiedCustomerProfile {
+  customerRefHash: string;
+  conversationId: string;
+  ownershipVerified: boolean;
+  customerStatus: CustomerDynamicType;
+  goals: ProfileFieldWithProvenance<MotivationGoalCategory[]>;
+  preferences: ProfileFieldWithProvenance<string[]>;
+  previousQuestions: string[];
+  chosenPlan: ProfileFieldWithProvenance<string | null>;
+  objections: string[];
+  openServiceRequestsCount: number;
+  pendingProcessesCount: number;
+  arrivalSource: ProfileFieldWithProvenance<AttributionCategory>;
+  joiningReason: ProfileFieldWithProvenance<MotivationGoalCategory>;
+  contradictions: string[];
+  correctionsApplied: Array<{ fieldName: string; value: string; reason: string; createdAt: string }>;
+  relevantHistoryCount: number;
+  journey: CustomerJourneyReport;
+  motivation: CustomerMotivationProfile;
+  attribution: SalesAttributionReport;
+  privacyNoteHe: string;
+}
+
+/**
+ * Builds a unified, strictly masked Customer Profile Intelligence record.
+ * - NEVER mixes data between customers (verifies customerRefHash matches conversation phone).
+ * - NEVER stores or leaks raw phone numbers or unnecessary sensitive data.
+ * - Detects contradictions and distinguishes fresh vs stale data.
+ */
+export function buildUnifiedCustomerProfile(params: {
+  conversationId: string;
+  expectedCustomerRefHash?: string;
+  messagesOverride?: BiMessageInput[];
+  nowMs?: number;
+  staleDays?: number;
+}): { ok: true; profile: UnifiedCustomerProfile } | { ok: false; code: 'not_found' | 'ownership_mismatch'; reasonHe: string } {
+  const nowMs = params.nowMs ?? Date.now();
+  const staleMs = (params.staleDays ?? 45) * 86_400_000;
+
+  const conv = db
+    .prepare('SELECT id, phone, contact_name, last_message_at, created_at FROM conversations WHERE id = ? LIMIT 1')
+    .get(params.conversationId) as
+    | { id: string; phone: string; contact_name: string; last_message_at: string | null; created_at: string }
+    | undefined;
+
+  if (!conv) {
+    return { ok: false, code: 'not_found', reasonHe: 'השיחה לא נמצאה.' };
+  }
+
+  const normPhone = normalizePhoneNumber(conv.phone) ?? conv.phone;
+  const computedHash = hashCustomerRef(normPhone);
+  if (params.expectedCustomerRefHash && params.expectedCustomerRefHash !== computedHash) {
+    return {
+      ok: false,
+      code: 'ownership_mismatch',
+      reasonHe: 'ניסיון גישה לפרופיל של לקוח אחר נחסם.',
+    };
+  }
+
+  const rawMsgs: BiMessageInput[] =
+    params.messagesOverride ??
+    (
+      db
+        .prepare(
+          `SELECT id, direction, sender_type, content, created_at
+           FROM messages WHERE conversation_id = ?
+           ORDER BY created_at ASC, rowid ASC LIMIT 120`
+        )
+        .all(conv.id) as Array<{
+        id: string;
+        direction: 'inbound' | 'outbound';
+        sender_type: 'trainee' | 'bot' | 'trainer';
+        content: string;
+        created_at: string;
+      }>
+    ).map((m) => ({
+      id: m.id,
+      direction: m.direction,
+      senderType: m.sender_type,
+      content: m.content,
+      createdAt: m.created_at,
+    }));
+
+  const state = getConversationState(conv.id, normPhone);
+  const motivation = extractCustomerMotivation(rawMsgs);
+  const attribution = extractSalesAttribution({
+    messages: rawMsgs,
+    motivation,
+    chosenPlan: state?.activePlan ? planLabelHebrew(state.activePlan) : null,
+    objectionsRaised: state?.objectionsRaised ?? [],
+    trialRequested: Boolean(state?.trialOffered || state?.trialLinkSent),
+  });
+  const journey = reconstructCustomerJourney({
+    messages: rawMsgs,
+    nowMs,
+  });
+
+  // Read-only lookup of CRM lead / customer / open service / open autonomy processes
+  let leadSource: string | null = null;
+  let leadStatus: LeadRecord['status'] | null = null;
+  if (tableExists('leads')) {
+    const lr = db
+      .prepare('SELECT source, status FROM leads WHERE conversation_id = ? OR phone = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(conv.id, normPhone) as { source: string; status: LeadRecord['status'] } | undefined;
+    leadSource = lr?.source ?? null;
+    leadStatus = lr?.status ?? null;
+  }
+
+  let openServiceRequestsCount = 0;
+  if (tableExists('membership_freeze_requests')) {
+    const fr = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM membership_freeze_requests
+         WHERE customer_phone = ? AND status IN ('pending','pending_approval','approved_pending_manual_action','needs_review')`
+      )
+      .get(normPhone) as { cnt: number };
+    openServiceRequestsCount += fr.cnt;
+  }
+  if (tableExists('service_tickets')) {
+    const tr = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM service_tickets
+         WHERE customer_phone = ? AND status NOT IN ('resolved','closed','cancelled')`
+      )
+      .get(normPhone) as { cnt: number };
+    openServiceRequestsCount += tr.cnt;
+  }
+
+  let pendingProcessesCount = 0;
+  if (tableExists('autonomy_processes')) {
+    const pr = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM autonomy_processes
+         WHERE conversation_id = ? AND customer_ref_hash = ?
+           AND status IN ('pending','in_progress','awaiting_approval','ambiguous_needs_check')
+           AND archived_at IS NULL`
+      )
+      .get(conv.id, computedHash) as { cnt: number };
+    pendingProcessesCount = pr.cnt;
+  }
+
+  let customerRowStatus: string | null = null;
+  if (tableExists('customers')) {
+    const cr = db
+      .prepare('SELECT status FROM customers WHERE phone = ? LIMIT 1')
+      .get(normPhone) as { status: string } | undefined;
+    customerRowStatus = cr?.status ?? null;
+  }
+
+  const customerStatus = classifyCustomerDynamicType({
+    isActiveMember: customerRowStatus === 'active' || state?.customerSegment === 'existing',
+    isFormerCustomer: customerRowStatus === 'inactive',
+    hasRegistered: leadStatus === 'converted',
+    inRegistration: Boolean(state?.trialLinkSent || state?.salesStage === 'joining_request'),
+    handoffRequested: Boolean(state?.humanRequestedBefore || state?.awaitingHandoffConfirm),
+    hasOpenIssue: openServiceRequestsCount > 0,
+    objections: (state?.objectionsRaised ?? []).filter((o): o is ObjectionType =>
+      VALID_OBJECTIONS.has(o as ObjectionType)
+    ),
+    salesStage: state?.salesStage,
+    leadStatus,
+  });
+
+  // Read-only manager corrections overlay (only if bi_customer_profile_corrections exists!)
+  const correctionsApplied: UnifiedCustomerProfile['correctionsApplied'] = [];
+  if (isBusinessIntelligenceMigrated(db)) {
+    const cRows = db
+      .prepare(
+        `SELECT field_name, corrected_value, reason, created_at
+         FROM bi_customer_profile_corrections
+         WHERE customer_ref_hash = ? AND conversation_id = ?
+         ORDER BY created_at DESC LIMIT 20`
+      )
+      .all(computedHash, conv.id) as Array<{
+      field_name: string;
+      corrected_value: string;
+      reason: string;
+      created_at: string;
+    }>;
+    for (const r of cRows) {
+      correctionsApplied.push({
+        fieldName: sanitizePersistenceText(r.field_name, 40),
+        value: sanitizePersistenceText(r.corrected_value, 80),
+        reason: sanitizePersistenceText(r.reason, 120),
+        createdAt: r.created_at,
+      });
+    }
+  }
+
+  const freshnessOf = (ts: string | null | undefined): 'fresh' | 'stale' | 'unknown' => {
+    if (!ts) return 'unknown';
+    const ms = Date.parse(ts);
+    if (!Number.isFinite(ms)) return 'unknown';
+    return nowMs - ms <= staleMs ? 'fresh' : 'stale';
+  };
+
+  const contradictions = [...motivation.contradictions];
+  if (customerRowStatus === 'active' && leadStatus === 'lost') {
+    contradictions.push('סתירה בנתונים: הלקוח מסומן כפעיל בטבלת לקוחות אך כ-lost בטבלת לידים.');
+  }
+  if (leadSource && attribution.firstTouch.status === 'confirmed' && attribution.firstTouch.channelLabel) {
+    const ls = leadSource.toLowerCase();
+    const ft = attribution.firstTouch.channelLabel.toLowerCase();
+    if (ls !== 'whatsapp' && ls !== 'unknown' && !ft.includes(ls) && !ls.includes(ft)) {
+      contradictions.push(`סתירה במקור הגעה: CRM מציין "${sanitizePersistenceText(leadSource, 25)}" אך בשיחה נאמר "${attribution.firstTouch.channelLabel}".`);
+    }
+  }
+
+  const knownGoals = motivation.goals.filter((g) => g.status !== 'unknown');
+  const prefs: string[] = [];
+  if (motivation.signals.wantsFixedRoutine) prefs.push('מסגרת קבועה');
+  if (motivation.signals.wantsFlexibleHours) prefs.push('גמישות בשעות');
+  if (motivation.signals.locationPriority) prefs.push('קרבה ומיקום');
+  if (motivation.signals.pricePriority) prefs.push('רגישות למחיר');
+  if (motivation.signals.atmosphereTeamPriority) prefs.push('אווירה וצוות');
+  if (motivation.signals.trainingFormatPreference === 'personal') prefs.push('אימון אישי');
+  if (motivation.signals.trainingFormatPreference === 'group') prefs.push('אימון קבוצתי');
+
+  const lastMsgTs = rawMsgs[rawMsgs.length - 1]?.createdAt ?? conv.last_message_at ?? null;
+  const planLabel = state?.activePlan ? planLabelHebrew(state.activePlan) : null;
+
+  return {
+    ok: true,
+    profile: {
+      customerRefHash: computedHash,
+      conversationId: conv.id,
+      ownershipVerified: true,
+      customerStatus,
+      goals: {
+        value: knownGoals.map((g) => g.category),
+        source: knownGoals.length > 0 ? 'conversation_explicit' : 'unknown',
+        updatedAt: knownGoals[0]?.last_confirmed_at ?? null,
+        freshness: freshnessOf(knownGoals[0]?.last_confirmed_at),
+        confidence: knownGoals[0]?.confidence ?? 0,
+      },
+      preferences: {
+        value: prefs,
+        source: prefs.length > 0 ? 'conversation_explicit' : 'unknown',
+        updatedAt: lastMsgTs,
+        freshness: freshnessOf(lastMsgTs),
+        confidence: prefs.length > 0 ? 0.85 : 0,
+      },
+      previousQuestions: attribution.questionsBeforeSignup,
+      chosenPlan: {
+        value: planLabel,
+        source: planLabel ? 'crm_record' : 'unknown',
+        updatedAt: conv.last_message_at ?? null,
+        freshness: freshnessOf(conv.last_message_at),
+        confidence: planLabel ? 0.9 : 0,
+      },
+      objections: (state?.objectionsRaised ?? []).map((o) => sanitizePersistenceText(o, 50)),
+      openServiceRequestsCount,
+      pendingProcessesCount,
+      arrivalSource: {
+        value: attribution.firstTouch.category,
+        source: attribution.firstTouch.status === 'confirmed' ? 'conversation_explicit' : leadSource ? 'crm_record' : 'unknown',
+        updatedAt: attribution.firstTouch.last_confirmed_at,
+        freshness: freshnessOf(attribution.firstTouch.last_confirmed_at),
+        confidence: attribution.firstTouch.confidence,
+      },
+      joiningReason: {
+        value: motivation.primaryGoal.category,
+        source: motivation.primaryGoal.status !== 'unknown' ? 'conversation_explicit' : 'unknown',
+        updatedAt: motivation.primaryGoal.last_confirmed_at,
+        freshness: freshnessOf(motivation.primaryGoal.last_confirmed_at),
+        confidence: motivation.primaryGoal.confidence,
+      },
+      contradictions,
+      correctionsApplied,
+      relevantHistoryCount: rawMsgs.length,
+      journey,
+      motivation,
+      attribution,
+      privacyNoteHe: 'פרופיל ממוסך לקריאה בלבד — ללא חשיפת מספרי טלפון או מידע רפואי רגיש שלא צוין במפורש.',
+    },
+  };
+}
+

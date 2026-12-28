@@ -50,7 +50,7 @@ export function HandoffAlertPhonesManager({
 
     const trimmed = newPhone.trim();
     if (!trimmed) {
-      setErrorMessage('יש להזין מספר WhatsApp להוספה (לדוגמה: 054-3936319 או +972543936319).');
+      setErrorMessage('יש להזין מספר WhatsApp להוספה (לדוגמה: 050-0000000 או +972500000000).');
       return;
     }
 
@@ -215,7 +215,7 @@ export function HandoffAlertPhonesManager({
                 void handleAddPhone();
               }
             }}
-            placeholder="054-3936319 או +972543936319"
+            placeholder="050-0000000 או +972500000000"
             disabled={isBusy}
             className="nl-input flex-1 px-3.5 py-2.5 text-sm font-mono text-right sm:text-left disabled:opacity-50"
           />

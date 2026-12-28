@@ -1414,6 +1414,439 @@ export const api = {
   }> {
     return requestJson(`/api/lab/command-center?days=${days}`);
   },
+
+  async getHandoverReadiness(): Promise<{
+    generatedAt: string;
+    integrations: Array<{
+      id: 'arbox' | 'whatsapp' | 'gemini' | 'grow' | 'morning';
+      name: string;
+      role: string;
+      keyConfigured: boolean;
+      connectionVerified: boolean;
+      dataFetchedSuccessfully: boolean;
+      businessActionVerified: boolean;
+      statusSummary: string;
+      lastVerifiedAt: string | null;
+      blocker: string | null;
+    }>;
+    checklist: Array<{
+      id: string;
+      label: string;
+      status: 'ready' | 'attention' | 'pending';
+      detail: string;
+      linkedView?: string;
+    }>;
+    businessGoals: {
+      existingMembersTarget: number;
+      existingMembersCurrent: number;
+      newPayingMonthlyTarget: number;
+      newPayingMonthlyCurrent: number;
+      note: string;
+    };
+    metrics: {
+      activeConversations: number;
+      waitingConversations: number;
+      openTasks: number;
+      overdueTasks: number;
+      failedAlerts: number;
+      pendingAlerts: number;
+      configuredManagerRecipients: number;
+      leadsTotal: number;
+      customersTotal: number;
+    };
+    capabilitiesSummary: {
+      total: number;
+      implementedTotal: number;
+      counts: {
+        implemented_verified: number;
+        implemented_unverified: number;
+        in_progress: number;
+        planned: number;
+      };
+      implementedPercent: number;
+    };
+  }> {
+    return requestJson('/api/lab/handover-readiness');
+  },
+
+  async getSalesIntelligence(
+    daysOrParams:
+      | (7 | 30 | 90 | 365)
+      | {
+          days?: 7 | 30 | 90 | 365;
+          from?: string;
+          to?: string;
+          source?: string;
+          goal?: string;
+          planType?: string;
+          dealStatus?: string;
+          dataOrigin?: 'production' | 'test' | 'simulated';
+        } = 30
+  ): Promise<{
+    days: 7 | 30 | 90 | 365;
+    sinceIso: string;
+    untilIso?: string;
+    generatedAt: string;
+    dataOrigin?: 'production' | 'test' | 'simulated';
+    filters?: {
+      source: string;
+      goal: string;
+      planType: string;
+      dealStatus: string;
+      from: string | null;
+      to: string | null;
+    };
+    dataHonestyNote: string;
+    funnel: {
+      newLeads: number;
+      activeInquiries: number;
+      trialSessionsRequested: number;
+      trialLinksSent: number;
+      verifiedPayments: number | null;
+      verifiedPaymentsStatus: 'pending_sync' | 'not_connected';
+      verifiedConversions: number;
+      humanHandoffs: number;
+      awaitingCustomerReplyCount: number;
+      needsAttentionCount: number;
+    };
+    statesScanned: number;
+    leadPipelineCounts: Record<string, number>;
+    salesStageCounts: Record<string, number>;
+    topObjections: Array<{ key: string; count: number }>;
+    dailyTrend: Array<{ date: string; leads: number; inquiries: number }>;
+    suggestions: Array<{
+      id: string;
+      title: string;
+      detail: string;
+      kind: 'objection' | 'funnel' | 'integration';
+    }>;
+    biInsights?: {
+      biMigrated: boolean;
+      conversionRatePct: number | null;
+      avgTimeToConversionHours: number | null;
+      dealsWithoutReasonCount: number;
+      dealsWithoutSourceCount: number;
+      incompleteInfoConversationsCount: number;
+      commonGoals: Array<{ key: string; labelHe: string; count: number }>;
+      arrivalSources: Array<{ key: string; labelHe: string; count: number }>;
+      decisionDrivers: Array<{ key: string; labelHe: string; count: number }>;
+      chosenPlans: Array<{ plan: string; count: number }>;
+      lostLeadReasons: Array<{ reason: string; count: number }>;
+      weeklyTrend: Array<{ week: string; leads: number; inquiries: number }>;
+    };
+  }> {
+    const qs = new URLSearchParams();
+    if (typeof daysOrParams === 'number') {
+      qs.set('days', String(daysOrParams));
+    } else {
+      qs.set('days', String(daysOrParams.days ?? 30));
+      if (daysOrParams.from) qs.set('from', daysOrParams.from);
+      if (daysOrParams.to) qs.set('to', daysOrParams.to);
+      if (daysOrParams.source && daysOrParams.source !== 'all') qs.set('source', daysOrParams.source);
+      if (daysOrParams.goal && daysOrParams.goal !== 'all') qs.set('goal', daysOrParams.goal);
+      if (daysOrParams.planType && daysOrParams.planType !== 'all') qs.set('planType', daysOrParams.planType);
+      if (daysOrParams.dealStatus && daysOrParams.dealStatus !== 'all') qs.set('dealStatus', daysOrParams.dealStatus);
+      if (daysOrParams.dataOrigin) qs.set('dataOrigin', daysOrParams.dataOrigin);
+    }
+    return requestJson(`/api/lab/sales-intelligence?${qs.toString()}`);
+  },
+
+  async getDailyIntelligence(params?: {
+    date?: string;
+    dataOrigin?: 'production' | 'test' | 'simulated';
+  }): Promise<{
+    dateIso: string;
+    dataOrigin: 'production' | 'test' | 'simulated';
+    verifiedDealsToday: number;
+    newLeadsToday: number;
+    waitingReplyCount: number;
+    openServiceProcessesCount: number;
+    dealsPendingVerificationCount: number;
+    commonJoiningReasons: Array<{ key: string; labelHe: string; count: number }>;
+    customerGoals: Array<{ key: string; labelHe: string; count: number }>;
+    recurringObjections: Array<{ key: string; count: number }>;
+    managerCallbackRequests: number;
+    openFaultsCount: number;
+    interruptedConversationsCount: number;
+    narrativeSummaryHe: string;
+    honestyNoteHe: string;
+  }> {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set('date', params.date);
+    if (params?.dataOrigin) qs.set('dataOrigin', params.dataOrigin);
+    return requestJson(`/api/lab/daily-intelligence?${qs.toString()}`);
+  },
+
+  async getConversationJourney(conversationId: string): Promise<{
+    conversationId: string;
+    customerRefHash: string;
+    motivation: {
+      primaryGoal: { category: string; status: string; confidence: number; evidence: string };
+      goals: Array<{ category: string; status: string; confidence: number; evidence: string }>;
+      contradictions: string[];
+      disclaimerHe: string;
+    };
+    attribution: {
+      firstTouch: { category: string; channelLabel: string | null; status: string; evidence: string };
+      mainMotivation: { category: string; status: string };
+      decisionDrivers: Array<{ category: string; status: string; evidence: string }>;
+      finalConversionTrigger: { category: string; status: string; evidence: string };
+      reasonKnown: boolean;
+      sourceKnown: boolean;
+    };
+    journey: {
+      timeline: Array<{
+        stage: string;
+        labelHe: string;
+        timestamp: string;
+        sourceMessageId: string | null;
+        evidence: string;
+        isBacktrack: boolean;
+      }>;
+      completedStages: string[];
+      currentStage: string | null;
+      hasBacktracking: boolean;
+      joinedWithoutTrial: boolean;
+      isInterrupted: boolean;
+      returnedAfterGap: boolean;
+      changedMind: boolean;
+      stoppedReplying: boolean;
+    };
+    lostAssessment: {
+      isLost: boolean;
+      reason: string;
+      confidence: number;
+      hoursSinceLastMessage: number;
+      requiresManagerIntervention: boolean;
+      hasFollowUpConsent: boolean;
+      explanationHe: string;
+    };
+    summary: {
+      formattedSummaryHe: string;
+      stillMissing: string[];
+      whatCustomerWanted: string;
+    };
+  }> {
+    return requestJson(`/api/lab/conversations/${encodeURIComponent(conversationId)}/journey`);
+  },
+
+  async getProductionReadiness(): Promise<{
+    checkedAt: string;
+    integrityCheckOk: boolean;
+    integrityDetail: string;
+    messagesTableExists: boolean;
+    messagesIdTypeIsText: boolean;
+    foreignKeysEnabled: boolean;
+    journalMode: string;
+    persistenceMigrated: boolean;
+    biMigrated: boolean;
+    existingIndexesCount: number;
+    requiredCoreTablesPresent: string[];
+    missingCoreTables: string[];
+    manualApprovalRequiredItems: string[];
+    overallStatus: 'ready_with_pending_migrations' | 'ready' | 'needs_attention';
+    disclaimerHe: string;
+  }> {
+    return requestJson('/api/lab/production-readiness');
+  },
+
+  async getServiceIntelligence(params?: {
+    days?: 7 | 30 | 90 | 365;
+    category?: string;
+    status?: string;
+  }): Promise<{
+    days: 7 | 30 | 90 | 365;
+    categoryFilter: string;
+    statusFilter: string;
+    sinceIso: string;
+    generatedAt: string;
+    dbWarning: string | null;
+    dataHonestyNote: string;
+    summary: {
+      openTickets: number;
+      urgentTickets: number;
+      escalatedToManager: number;
+      waitingHandling: number;
+      waitingCustomer: number;
+      verifiedResolved: number;
+      unclosedEscalations: number;
+      repeatCustomerCount: number;
+      avgWaitHours: number | null;
+      freezePending: number;
+      privacyOpen: number;
+    };
+    categoryCounts: Record<string, number>;
+    statusCounts: Record<string, number>;
+    urgencyCounts: Record<string, number>;
+    topRecurringIssues: Array<{ key: string; count: number }>;
+    commonHandoffReasons: Array<{ key: string; count: number }>;
+    ticketSummaries: Array<{
+      ticketCode: string;
+      customerRef: string;
+      category: string;
+      urgency: string;
+      status: string;
+      subject: string;
+      waitHours: number;
+      hasVerifiedResolution: boolean;
+      needsManager: boolean;
+      updatedAt: string;
+    }>;
+    suggestions: Array<{
+      id: string;
+      kind: 'recurring' | 'sla' | 'integration' | 'privacy';
+      title: string;
+      detail: string;
+    }>;
+  }> {
+    const qs = new URLSearchParams();
+    qs.set('days', String(params?.days ?? 30));
+    if (params?.category && params.category !== 'all') qs.set('category', params.category);
+    if (params?.status && params.status !== 'all') qs.set('status', params.status);
+    return requestJson(`/api/lab/service-intelligence?${qs.toString()}`);
+  },
+
+  async getDecisionCenter(params?: {
+    days?: 7 | 30 | 90 | 365;
+    status?: string;
+    processType?: string;
+    riskLevel?: string;
+  }): Promise<{
+    days: 7 | 30 | 90 | 365;
+    sinceIso: string;
+    generatedAt: string;
+    dbWarning: string | null;
+    readOnlyGuardNote: string;
+    filters: { status: string; processType: string; riskLevel: string };
+    persistenceMigrated: boolean;
+    automationKillSwitchActive?: boolean;
+    persistence: {
+      counts: {
+        openProcesses: number;
+        recoveredProcesses: number;
+        ambiguousProcesses: number;
+        awaitingApproval: number;
+        failedProcesses: number;
+        verifiedCompleted: number;
+      };
+      metrics: {
+        recoveredProcessesCount: number;
+        interruptedProcessesCount: number;
+        ambiguousProcessesCount: number;
+        duplicateProcessAttempts: number;
+        recoveryFailuresCount: number;
+        staleProcessCount: number;
+        successfulRecoveryRate: number | null;
+        averageRecoveryTimeMs: number | null;
+      };
+      processes: Array<{
+        processId: string;
+        customerRef: string;
+        processType: string;
+        currentStep: string;
+        status: string;
+        riskLevel: string;
+        attempts: number;
+        waitHours: number;
+        recoveredFromCrash: boolean;
+        failureReason: string | null;
+        recoveryNote: string | null;
+        updatedAt: string;
+      }>;
+      recentAudits: Array<{
+        auditId: string;
+        decisionId: string;
+        processId: string | null;
+        actionType: string;
+        permissionResult: string;
+        riskLevel: string;
+        verifiedOutcome: string;
+        approvalStatus: string;
+        decisionReason: string;
+        createdAt: string;
+      }>;
+    } | null;
+    summary: {
+      pendingApprovalsCount: number;
+      stuckProcessesCount: number;
+      failedActionsCount: number;
+      disconnectedIntegrationsCount: number;
+      unclosedHandoffsCount: number;
+      blockedDuplicates: number;
+      blockedUnauthorized: number;
+      unusualRequests: number;
+    };
+    permissionSummary: {
+      autoAllowed: number;
+      systemVerified: number;
+      approvalRequired: number;
+    };
+    integrations: Array<{
+      id: 'whatsapp' | 'gemini' | 'arbox' | 'grow' | 'morning' | 'sqlite_db';
+      name: string;
+      roleHe: string;
+      configuredInEnv: boolean;
+      connected: boolean;
+      authenticated?: boolean;
+      verified: boolean;
+      tested?: boolean;
+      testedInRealAction: boolean;
+      errorCategory?: string | null;
+      availabilityLabelHe?: string;
+      capabilities: string[];
+      permissions: string[];
+      lastCheckedAt: string | null;
+      lastUpdatedAt: string | null;
+      reliabilityScore: number;
+      recentFaults: string[];
+      usageLimitNote: string;
+      circuitState: 'closed' | 'open' | 'half_open';
+    }>;
+    pendingApprovals: Array<{
+      id: string;
+      kind: 'freeze_request' | 'service_ticket';
+      customerRef: string;
+      reasonHe: string;
+      riskLevel: 'high' | 'critical';
+      status: string;
+      createdAt: string;
+    }>;
+    stuckProcesses: Array<{
+      id: string;
+      customerRef: string;
+      category: string;
+      waitHours: number;
+      status: string;
+      nextActor: string;
+    }>;
+    failedActions: Array<{
+      id: string;
+      source: string;
+      detail: string;
+      createdAt: string;
+    }>;
+    handoffDecisions: Array<{
+      id: string;
+      kind: string;
+      status: string;
+      hasVerifiedResolution: boolean;
+      reasonHe: string;
+      createdAt: string;
+    }>;
+    recommendations: Array<{
+      id: string;
+      priority: 'high' | 'medium' | 'info';
+      titleHe: string;
+      detailHe: string;
+    }>;
+  }> {
+    const qs = new URLSearchParams();
+    qs.set('days', String(params?.days ?? 30));
+    if (params?.status && params.status !== 'all') qs.set('status', params.status);
+    if (params?.processType && params.processType !== 'all') qs.set('processType', params.processType);
+    if (params?.riskLevel && params.riskLevel !== 'all') qs.set('riskLevel', params.riskLevel);
+    return requestJson(`/api/lab/decision-center?${qs.toString()}`);
+  },
 };
 
 export function subscribeToServerEvents(
