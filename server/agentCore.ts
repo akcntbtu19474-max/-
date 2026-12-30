@@ -771,6 +771,7 @@ export function planAndTraceTurn(params: {
       reply,
       previousBotReplies: params.prevState.lastBotReplies ?? [],
       optOutRequested: Boolean(params.prevState.optOutRequested || resolved.isOptOutRequested),
+      userMessage: params.userText,
     });
     qualityCheck = {
       ok: q.ok,

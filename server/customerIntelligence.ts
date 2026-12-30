@@ -28,6 +28,10 @@ import {
   type MotivationGoalCategory,
   type SalesAttributionReport,
 } from './businessIntelligence.ts';
+import {
+  analyzeResponseQuality,
+  type ResponseQualityAnalysis,
+} from './responseQualityEngine.ts';
 
 function tableExists(name: string): boolean {
   return Boolean(
@@ -232,7 +236,8 @@ export function validateReplyQuality(params: {
   previousBotReplies?: string[];
   optOutRequested?: boolean;
   maxLength?: number;
-}): ReplyQualityCheckResult {
+  userMessage?: string;
+}): ReplyQualityCheckResult & { readabilityAnalysis?: ResponseQualityAnalysis } {
   const sanitizedReply = (params.reply ?? '').trim();
   const warnings: string[] = [];
   const blockedReasons: string[] = [];
@@ -302,11 +307,24 @@ export function validateReplyQuality(params: {
     warnings.push('דמיון סמנטי גבוה לתשובה קודמת');
   }
 
+  const readabilityAnalysis = params.userMessage
+    ? analyzeResponseQuality(sanitizedReply, {
+        userMessage: params.userMessage,
+        previousBotReplies: params.previousBotReplies,
+      })
+    : undefined;
+  if (readabilityAnalysis && !readabilityAnalysis.passed) {
+    for (const issue of readabilityAnalysis.issues.slice(0, 3)) {
+      warnings.push(`readability:${issue}`);
+    }
+  }
+
   return {
     ok: blockedReasons.length === 0,
     warnings,
     blockedReasons,
     sanitizedReply,
+    readabilityAnalysis,
   };
 }
 

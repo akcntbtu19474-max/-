@@ -5,6 +5,7 @@ import {
   isAdminSetupRequired,
   issueAdminToken,
   requireAdminAuth,
+  revokeAdminToken,
   verifyAdminPasscode,
   verifyAdminToken,
 } from './auth.ts';
@@ -149,6 +150,7 @@ function asBoundedString(value: unknown, maxLength: number): string {
 // --- Public Authentication Routes ---
 
 apiRouter.get('/auth/status', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
   const authHeader = req.headers.authorization;
   const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   res.json({
@@ -165,6 +167,7 @@ const authRateLimit = createRateLimiter({
 });
 
 apiRouter.post('/auth/setup', authRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
   if (!isAdminSetupRequired()) {
     res.status(409).json({ error: 'סיסמת המנהל כבר הוגדרה במערכת.' });
     return;
@@ -194,6 +197,7 @@ apiRouter.post('/auth/setup', authRateLimit, (req: Request, res: Response) => {
 });
 
 apiRouter.post('/auth/login', authRateLimit, (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
   if (isAdminSetupRequired()) {
     res.status(409).json({ error: 'יש להגדיר סיסמת מנהל ראשונית תחילה.' });
     return;
@@ -201,12 +205,26 @@ apiRouter.post('/auth/login', authRateLimit, (req: Request, res: Response) => {
 
   const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
   if (!passcode || !verifyAdminPasscode(passcode)) {
+    logActivity({
+      category: 'bot_action',
+      level: 'warning',
+      title: 'ניסיון התחברות נכשל ללוח הניהול (סיסמה שגויה)',
+      details: req.ip ? `מקור: ${String(req.ip).slice(0, 64)}` : null,
+    });
     res.status(401).json({ error: 'סיסמת מנהל שגויה.' });
     return;
   }
 
   const token = issueAdminToken();
   res.json({ token });
+});
+
+apiRouter.post('/auth/logout', (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const revoked = revokeAdminToken(token);
+  res.json({ ok: true, revoked });
 });
 
 apiRouter.get('/health/live', (_req: Request, res: Response) => {
@@ -237,6 +255,7 @@ apiRouter.get('/health/live', (_req: Request, res: Response) => {
 });
 
 apiRouter.get('/health/whatsapp', (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
   const wa = whatsappManager.getState();
   const waConnected = wa.status === 'connected' && wa.isSocketOpen;
   res.status(waConnected ? 200 : 503).json({
@@ -2342,6 +2361,7 @@ apiRouter.get('/events', (req: Request, res: Response) => {
 
   req.on('close', cleanup);
   req.on('error', cleanup);
+  res.on('close', cleanup);
 });
 
 // Return JSON 404 for unknown API endpoints instead of falling through to SPA index.html

@@ -89,6 +89,7 @@ import {
   transcribeVoiceMessage,
 } from './geminiService.ts';
 import { validateReplyQuality } from './customerIntelligence.ts';
+import { applyUnifiedQualityGate } from './responseQualityEngine.ts';
 import {
   extractPhoneFromJid,
   formatInternationalPhoneE164,
@@ -2412,6 +2413,10 @@ export class WhatsAppManager {
     this.shuttingDown = true;
     this.clearReconnectTimer();
     this.stopWatchdog();
+    for (const [convId, batch] of this.pendingBatches.entries()) {
+      if (batch.timer) clearTimeout(batch.timer);
+      this.pendingBatches.delete(convId);
+    }
     this.logLine('info', 'server_shutdown', 'Closing WhatsApp socket gracefully');
     await this.cleanupSocket();
     this.releaseInstanceLock();
@@ -3573,10 +3578,24 @@ export class WhatsAppManager {
       }
 
       let reply = enforceBotOutputPolicy(fastMatch.reply, resolved);
+      reply = applyUnifiedQualityGate(reply, {
+        userMessage: combinedText,
+        engine: 'fast_reply',
+        resolved,
+        previousBotReplies: resolved.nextState.lastBotReplies,
+        answeredTopics: resolved.nextState.answeredTopics,
+        shownFullPricing: resolved.nextState.shownFullPricing,
+        preserveExactSafetyText:
+          fastMatch.intent === 'health_pain_guidance' ||
+          fastMatch.intent === 'security_boundary' ||
+          fastMatch.intent === 'opt_out_ack' ||
+          fastMatch.intent === 'privacy_request_ack',
+      }).text;
       const fastQa = validateReplyQuality({
         reply,
         previousBotReplies: resolved.nextState.lastBotReplies,
         optOutRequested: Boolean(resolved.nextState.optOutRequested || resolved.isOptOutRequested),
+        userMessage: combinedText,
       });
       if (!fastQa.ok) {
         this.logLine('warn', 'fast_reply_qa_blocked', fastQa.blockedReasons.join('; '));
@@ -3724,10 +3743,19 @@ export class WhatsAppManager {
       }
 
       let safeAiReply = sanitizeCustomerFacingReply(genResult.reply);
+      safeAiReply = applyUnifiedQualityGate(safeAiReply, {
+        userMessage: combinedText,
+        engine: genResult.isFallback ? 'fallback' : 'gemini',
+        resolved,
+        previousBotReplies: resolved.nextState.lastBotReplies,
+        answeredTopics: resolved.nextState.answeredTopics,
+        shownFullPricing: resolved.nextState.shownFullPricing,
+      }).text;
       const aiQa = validateReplyQuality({
         reply: safeAiReply,
         previousBotReplies: resolved.nextState.lastBotReplies,
         optOutRequested: Boolean(resolved.nextState.optOutRequested || resolved.isOptOutRequested),
+        userMessage: combinedText,
       });
       if (!aiQa.ok) {
         this.logLine('warn', 'gemini_reply_qa_blocked', aiQa.blockedReasons.join('; '));

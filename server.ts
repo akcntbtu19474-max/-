@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { arboxService } from './server/arboxService.ts';
@@ -8,7 +9,7 @@ import {
   stopAlertBackgroundSchedulers,
 } from './server/alertService.ts';
 import { DATA_DIR, isWhatsAppAutoStartEnabled, PORT } from './server/config.ts';
-import { logActivity } from './server/db.ts';
+import { closeDatabaseSafely, logActivity } from './server/db.ts';
 import { apiRouter } from './server/routes.ts';
 import { whatsappManager } from './server/whatsappService.ts';
 
@@ -20,7 +21,14 @@ async function bootstrap() {
   app.set('trust proxy', 1);
 
   // Security headers compatible with iframe preview embedding (do NOT set X-Frame-Options)
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    const incomingId = req.headers['x-request-id'];
+    const validId =
+      typeof incomingId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(incomingId)
+        ? incomingId
+        : crypto.randomUUID();
+    (req as express.Request & { requestId?: string }).requestId = validId;
+    res.setHeader('X-Request-Id', validId);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
@@ -63,11 +71,12 @@ async function bootstrap() {
         return;
       }
       if (req.path.startsWith('/api')) {
+        const reqId = (req as express.Request & { requestId?: string }).requestId ?? 'n/a';
         console.error(
-          `[SERVER] API error on ${req.method} ${req.path}:`,
+          `[SERVER] API error [reqId=${reqId}] on ${req.method} ${req.path}:`,
           err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)
         );
-        res.status(500).json({ error: 'אירעה שגיאה פנימית בשרת. נסו שוב מאוחר יותר.' });
+        res.status(500).json({ error: 'אירעה שגיאה פנימית בשרת. נסו שוב מאוחר יותר.', requestId: reqId });
         return;
       }
       next(err);
@@ -163,9 +172,13 @@ async function bootstrap() {
       console.error('[SERVER] Error during WhatsApp shutdown:', err instanceof Error ? err.message : String(err));
     }
     server.close(() => {
+      closeDatabaseSafely();
       process.exit(0);
     });
-    setTimeout(() => process.exit(0), 5000).unref?.();
+    setTimeout(() => {
+      closeDatabaseSafely();
+      process.exit(0);
+    }, 5000).unref?.();
   };
 
   process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));

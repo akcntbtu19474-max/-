@@ -163,6 +163,18 @@ export const api = {
     });
   },
 
+  async logoutAdmin(): Promise<void> {
+    if (!authToken) return;
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+    } catch {
+      // Best-effort revocation; local memory token is always cleared by caller
+    }
+  },
+
   getDashboard(): Promise<DashboardSummary> {
     return requestJson<DashboardSummary>('/api/dashboard');
   },
@@ -1413,6 +1425,87 @@ export const api = {
     generatedAt: string;
   }> {
     return requestJson(`/api/lab/command-center?days=${days}`);
+  },
+
+  getReadabilityQuality(limit = 30): Promise<{
+    source: string;
+    dataFreshness: 'measured_from_db' | 'no_data';
+    sampleSize: number;
+    passRate: number | null;
+    averages: {
+      relevance_score: number | null;
+      readability_score: number | null;
+      information_density_score: number | null;
+      response_density_score: number | null;
+      redundancy_score: number | null;
+      response_length_score: number | null;
+      topic_consistency_score: number | null;
+      overall_score: number | null;
+    };
+    lengthModeDistribution: Record<'SHORT' | 'NORMAL' | 'DETAILED' | 'COMPLETE', number>;
+    issuesBreakdown: Array<{ issue: string; count: number }>;
+    samples: Array<{
+      messageId: string;
+      conversationId: string;
+      createdAt: string;
+      userPreview: string;
+      replyPreview: string;
+      lengthMode: 'SHORT' | 'NORMAL' | 'DETAILED' | 'COMPLETE';
+      overallScore: number;
+      readabilityScore: number;
+      relevanceScore: number;
+      densityScore: number;
+      passed: boolean;
+      issues: string[];
+      charCount: number;
+      wallRiskAt360: boolean;
+    }>;
+    checkedAt: string;
+  }> {
+    return requestJson(`/api/lab/readability-quality?limit=${limit}`);
+  },
+
+  previewReadability(payload: { userMessage: string; draftReply: string }): Promise<{
+    previewOnly: boolean;
+    lengthMode: 'SHORT' | 'NORMAL' | 'DETAILED' | 'COMPLETE';
+    changed: boolean;
+    transformations: string[];
+    before: {
+      overall_score: number;
+      relevance_score: number;
+      readability_score: number;
+      information_density_score: number;
+      response_length_score: number;
+      redundancy_score: number;
+      topic_consistency_score: number;
+      issues: string[];
+    };
+    after: {
+      overall_score: number;
+      relevance_score: number;
+      readability_score: number;
+      information_density_score: number;
+      response_length_score: number;
+      redundancy_score: number;
+      topic_consistency_score: number;
+      issues: string[];
+    };
+    formattedReply: string;
+    multiPartDecision: { shouldSplit: boolean; parts: string[]; reason: string };
+    wrapMatrix: Array<{
+      widthPx: number;
+      charsPerLine: number;
+      wrappedLines: number;
+      maxVisualLinesInParagraph: number;
+      hasDenseWall: boolean;
+      averageLineFill: number;
+    }>;
+    checkedAt: string;
+  }> {
+    return requestJson('/api/lab/readability-preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
   async getHandoverReadiness(): Promise<{

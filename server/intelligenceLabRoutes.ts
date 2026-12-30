@@ -51,6 +51,12 @@ import {
   type MotivationGoalCategory,
 } from './businessIntelligence.ts';
 import { buildUnifiedCustomerProfile } from './customerIntelligence.ts';
+import {
+  analyzeResponseQuality,
+  applyUnifiedQualityGate,
+  buildWhatsAppPreviewMatrix,
+  type ResponseLengthMode,
+} from './responseQualityEngine.ts';
 import { formatInternationalPhoneE164 } from './phone.ts';
 import { arboxService } from './arboxService.ts';
 import { getCapabilitiesSummary } from '../shared/capabilitiesCatalog.ts';
@@ -2521,4 +2527,151 @@ intelligenceLabRouter.get('/alerts-preview', labRateLimit, (_req: Request, res: 
   });
 });
 
+// Read-only WhatsApp Readability & Response Quality Monitor
+intelligenceLabRouter.get('/readability-quality', labRateLimit, (req: Request, res: Response) => {
+  const rawLimit = Number(req.query.limit ?? 30);
+  const safeLimit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.round(rawLimit), 5), 100) : 30;
 
+  const botRows = db
+    .prepare(
+      `SELECT m.id, m.conversation_id, m.content, m.created_at, m.rowid AS rid
+       FROM messages m
+       WHERE m.sender_type = 'bot' AND TRIM(COALESCE(m.content, '')) <> ''
+       ORDER BY m.created_at DESC, m.rowid DESC
+       LIMIT ?`
+    )
+    .all(safeLimit) as Array<{
+    id: string;
+    conversation_id: string;
+    content: string;
+    created_at: string;
+    rid: number;
+  }>;
+
+  const prevInboundStmt = db.prepare(
+    `SELECT content FROM messages
+     WHERE conversation_id = ? AND direction = 'inbound' AND rowid < ?
+     ORDER BY rowid DESC LIMIT 1`
+  );
+  const prevBotStmt = db.prepare(
+    `SELECT content FROM messages
+     WHERE conversation_id = ? AND sender_type = 'bot' AND rowid < ?
+     ORDER BY rowid DESC LIMIT 3`
+  );
+
+  const lengthModeDistribution: Record<ResponseLengthMode, number> = {
+    SHORT: 0,
+    NORMAL: 0,
+    DETAILED: 0,
+    COMPLETE: 0,
+  };
+  const issuesBreakdown: Record<string, number> = {};
+  const sums = {
+    relevance_score: 0,
+    readability_score: 0,
+    information_density_score: 0,
+    redundancy_score: 0,
+    response_length_score: 0,
+    topic_consistency_score: 0,
+    overall_score: 0,
+  };
+  let passedCount = 0;
+
+  const samples = botRows.map((row) => {
+    const prevIn = prevInboundStmt.get(row.conversation_id, row.rid) as { content: string } | undefined;
+    const prevBots = (prevBotStmt.all(row.conversation_id, row.rid) as Array<{ content: string }>)
+      .map((b) => b.content)
+      .reverse();
+    const userMessage = prevIn?.content ?? '';
+    const analysis = analyzeResponseQuality(row.content, {
+      userMessage,
+      previousBotReplies: prevBots,
+    });
+    lengthModeDistribution[analysis.lengthMode] += 1;
+    if (analysis.passed) passedCount += 1;
+    sums.relevance_score += analysis.relevance_score;
+    sums.readability_score += analysis.readability_score;
+    sums.information_density_score += analysis.information_density_score;
+    sums.redundancy_score += analysis.redundancy_score;
+    sums.response_length_score += analysis.response_length_score;
+    sums.topic_consistency_score += analysis.topic_consistency_score;
+    sums.overall_score += analysis.overall_score;
+    for (const issue of analysis.issues) {
+      const bucket = issue.split(':')[0];
+      issuesBreakdown[bucket] = (issuesBreakdown[bucket] ?? 0) + 1;
+    }
+    return {
+      messageId: row.id,
+      conversationId: row.conversation_id,
+      createdAt: row.created_at,
+      userPreview: sanitizeLogText(userMessage).slice(0, 100),
+      replyPreview: sanitizeLogText(row.content).slice(0, 180),
+      lengthMode: analysis.lengthMode,
+      overallScore: analysis.overall_score,
+      readabilityScore: analysis.readability_score,
+      relevanceScore: analysis.relevance_score,
+      densityScore: analysis.information_density_score,
+      passed: analysis.passed,
+      issues: analysis.issues,
+      charCount: analysis.metrics.charCount,
+      wallRiskAt360: analysis.metrics.wallRiskAt360,
+    };
+  });
+
+  const n = samples.length;
+  const avg = (total: number) => (n > 0 ? Math.round(total / n) : null);
+
+  res.json({
+    source: 'sqlite_messages_read_only',
+    dataFreshness: n > 0 ? 'measured_from_db' : 'no_data',
+    sampleSize: n,
+    passRate: n > 0 ? Math.round((passedCount / n) * 100) : null,
+    averages: {
+      relevance_score: avg(sums.relevance_score),
+      readability_score: avg(sums.readability_score),
+      information_density_score: avg(sums.information_density_score),
+      response_density_score: avg(sums.information_density_score),
+      redundancy_score: avg(sums.redundancy_score),
+      response_length_score: avg(sums.response_length_score),
+      topic_consistency_score: avg(sums.topic_consistency_score),
+      overall_score: avg(sums.overall_score),
+    },
+    lengthModeDistribution,
+    issuesBreakdown: Object.entries(issuesBreakdown)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([issue, count]) => ({ issue, count })),
+    samples: samples.slice(0, 12),
+    checkedAt: new Date().toISOString(),
+  });
+});
+
+// Sandbox-only WhatsApp readability & narrow-screen wrap preview (ZERO sends, ZERO DB writes)
+intelligenceLabRouter.post('/readability-preview', labRateLimit, (req: Request, res: Response) => {
+  const userMessage =
+    typeof req.body?.userMessage === 'string' ? req.body.userMessage.trim().slice(0, 600) : '';
+  const draftReply =
+    typeof req.body?.draftReply === 'string' ? req.body.draftReply.trim().slice(0, 2000) : '';
+
+  if (!draftReply) {
+    res.status(400).json({ error: 'יש להזין טקסט תשובה לתצוגה מקדימה.' });
+    return;
+  }
+
+  const before = analyzeResponseQuality(draftReply, { userMessage });
+  const gated = applyUnifiedQualityGate(draftReply, { userMessage, engine: 'simulator' });
+  const wrapMatrix = buildWhatsAppPreviewMatrix(gated.text);
+
+  res.json({
+    previewOnly: true,
+    lengthMode: gated.lengthMode,
+    changed: gated.changed,
+    transformations: gated.transformations,
+    before,
+    after: gated.analysis,
+    formattedReply: gated.text,
+    multiPartDecision: gated.multiPartDecision,
+    wrapMatrix,
+    checkedAt: new Date().toISOString(),
+  });
+});

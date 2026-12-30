@@ -17,6 +17,11 @@ import {
   TRIAL_PAYMENT_URL,
   TRIAL_PRICE_NIS,
 } from './studioKnowledge.ts';
+import {
+  applyUnifiedQualityGate,
+  buildGeminiReadabilityDirective,
+  isFullCatalogExplicitlyRequested,
+} from './responseQualityEngine.ts';
 import type { ChatMessage, ConversationQuestionType, SalesStage } from '../shared/types.ts';
 
 const PRIMARY_TEXT_MODEL = 'gemini-3.5-flash-lite' as const;
@@ -248,6 +253,7 @@ function buildCompactSystemInstruction(params: {
   botName: string;
   resolved: ResolvedTurnContext;
   focusedKnowledge: string;
+  latestIncomingText: string;
   freezeStatusSummary?: string | null;
 }): string {
   const name = params.botName.trim() || `הנציג הדיגיטלי של ${STUDIO_NAME}`;
@@ -386,6 +392,14 @@ function buildCompactSystemInstruction(params: {
     '- כשחסרה עובדה (חניה, מקלחות, לוקרים, מזגן, מדיניות ביטול/הקפאה, הנחות סטודנט/חייל/מילואים, שעות פתיחה כלליות): אמור בכנות שאין לך את המידע המדויק כרגע והצע להעביר לנציג אנושי.',
     resolvedItemNote,
     rescheduleNote,
+    buildGeminiReadabilityDirective(params.latestIncomingText, {
+      userMessage: params.latestIncomingText,
+      engine: 'gemini',
+      resolved: params.resolved,
+      previousBotReplies: state.lastBotReplies,
+      answeredTopics: state.answeredTopics,
+      shownFullPricing: state.shownFullPricing,
+    }),
     `כוונה מדורגת מובילה: ${params.resolved.primaryIntent} | זיכרון שיחה נוכחי: ${memoryParts}`,
     params.focusedKnowledge,
   ]
@@ -472,16 +486,21 @@ const INTERNAL_TECHNICAL_LEAK_PATTERNS: RegExp[] = [
   /\btimeout\b/i,
   /\beconnrefused\b/i,
   /\benotfound\b/i,
-  /\bsqlite\b/i,
+  /\bsqlite(?:_[a-z]+)?\b/i,
   /\bdatabase\s+error\b/i,
   /\bstack\s*trace\b/i,
   /\bdebug\b/i,
   /\bhttp\s*[45]\d{2}\b/i,
+  /\b(?:typeerror|referenceerror|syntaxerror)\s*:/i,
+  /\bserver\/[a-z0-9_/-]+\.(?:ts|js|mjs)\b/i,
+  /(?:AIza|sk-|ghp_|xox[baprs]-)[A-Za-z0-9_-]{10,}/,
   /שגיאת\s+שרת/,
   /נתוני\s+סנכרון/,
   /לא\s+זמין\s+מ-?\s*arbox/i,
   /arbox_api_key/i,
   /gemini_api_key/i,
+  /session_secret/i,
+  /wa_credentials_key/i,
   /מפתח\s+api/i,
   /\[redacted/i,
   /system_instruction/i,
@@ -749,20 +768,20 @@ export function buildSafeContextualFallback(
     if (resolved.isPricingTopic) {
       parts.push(
         resolved.nextState.shownFullPricing
-          ? 'מחירים בקצרה: חודשי 410 ₪, תלת-חודשי 385 ₪, חצי-שנתי 360 ₪, שנתי 335 ₪, כרטיסיית 10 כניסות 450 ₪, ניסיון 50 ₪.'
-          : 'אלו המסלולים שלנו (UNLIMITED, הוראת קבע שלא תופסת מסגרת אשראי): חודשי 410 ₪, תלת-חודשי 385 ₪, חצי-שנתי 360 ₪, שנתי 335 ₪, כרטיסיית 10 כניסות 450 ₪ (תוקף 3 חודשים), ניסיון 50 ₪.'
+          ? 'מחירים בקצרה:\n• חודשי 410 ₪\n• תלת-חודשי 385 ₪\n• חצי-שנתי 360 ₪\n• שנתי 335 ₪'
+          : 'המסלולים שלנו (UNLIMITED, הוראת קבע):\n• חודשי: 410 ₪\n• תלת-חודשי: 385 ₪\n• חצי-שנתי: 360 ₪\n• שנתי: 335 ₪\n• כרטיסיית 10 כניסות: 450 ₪\n• אימון ניסיון: 50 ₪'
       );
     }
     if (resolved.isLocationTopic) {
       parts.push(
-        `כתובת: ${STUDIO_LOCATION.streetAndNumber}, ${STUDIO_LOCATION.city} (${STUDIO_LOCATION.googleMapsUrl}).`
+        `כתובת: ${STUDIO_LOCATION.streetAndNumber}, ${STUDIO_LOCATION.city}\n${STUDIO_LOCATION.googleMapsUrl}`
       );
     }
     if (resolved.isScheduleTopic) {
       parts.push(
         resolved.mentionedDay
-          ? `כדי לבדוק שעות מדויקות ב${resolved.mentionedDay}, כתוב לי רק את היום או סוג האימון ואשלח.`
-          : 'יש אימונים לאורך השבוע (ראשון–שישי). כתוב איזה יום או סוג אימון מעניין אותך ואשלח שעות.'
+          ? `כדי לבדוק שעות ב${resolved.mentionedDay}, כתוב לי רק את היום או סוג האימון ואשלח.`
+          : 'אימונים מתקיימים א׳–ו׳. איזה יום או סוג אימון מעניין אותך?'
       );
     }
     if (resolved.isStudioInfoTopic && resolved.studioInfoSubType && resolved.studioInfoSubType !== 'missing_facility') {
@@ -770,7 +789,7 @@ export function buildSafeContextualFallback(
     }
     if (parts.length >= 2) {
       return {
-        reply: `${greetPrefix}${parts.join('\n')}`,
+        reply: `${greetPrefix}${parts.join('\n\n')}`,
         questionType: resolved.isPricingTopic ? 'pricing_menu' : 'general',
       };
     }
@@ -1175,16 +1194,19 @@ export async function generateTrainerBotReply(params: {
   }
 
   const settings = getBotSettings();
+  const explicitFullCatalog = isFullCatalogExplicitlyRequested(params.latestIncomingText);
   const focusedKnowledge = buildFocusedBusinessKnowledge({
     topic: params.resolved.nextState.currentTopic,
     activeDay: params.resolved.nextState.activeDay,
     settings,
+    explicitFullCatalog,
   });
 
   const systemInstruction = buildCompactSystemInstruction({
     botName: settings.botName,
     resolved: params.resolved,
     focusedKnowledge,
+    latestIncomingText: params.latestIncomingText,
     freezeStatusSummary: params.freezeStatusSummary,
   });
 
@@ -1252,9 +1274,17 @@ export async function generateTrainerBotReply(params: {
         }
 
         recordGeminiSuccessForHealth(Date.now() - startedAt);
-        const reply = enforceBotOutputPolicy(rawReply, params.resolved);
+        const policyReply = enforceBotOutputPolicy(rawReply, params.resolved);
+        const gated = applyUnifiedQualityGate(policyReply, {
+          userMessage: params.latestIncomingText,
+          engine: 'gemini',
+          resolved: params.resolved,
+          previousBotReplies: params.resolved.nextState.lastBotReplies,
+          answeredTopics: params.resolved.nextState.answeredTopics,
+          shownFullPricing: params.resolved.nextState.shownFullPricing,
+        });
         return {
-          reply,
+          reply: gated.text,
           modelUsed: PRIMARY_TEXT_MODEL,
           isFallback: false,
           retryCount,
@@ -1311,8 +1341,16 @@ export async function generateTrainerBotReply(params: {
   const fb = buildSafeContextualFallback(params.resolved, params.latestIncomingText, {
     freezeStatusSummary: params.freezeStatusSummary,
   });
+  const gatedFb = applyUnifiedQualityGate(fb.reply, {
+    userMessage: params.latestIncomingText,
+    engine: 'fallback',
+    resolved: params.resolved,
+    previousBotReplies: params.resolved.nextState.lastBotReplies,
+    answeredTopics: params.resolved.nextState.answeredTopics,
+    shownFullPricing: params.resolved.nextState.shownFullPricing,
+  });
   return {
-    reply: fb.reply,
+    reply: gatedFb.text,
     questionType: fb.questionType,
     modelUsed: PRIMARY_TEXT_MODEL,
     isFallback: true,

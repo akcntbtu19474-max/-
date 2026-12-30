@@ -68,14 +68,29 @@ export function claimInitialAdminPasscode(passcode: string): boolean {
 
 interface TokenPayload {
   sub: 'admin';
+  jti?: string;
   iat: number;
   exp: number;
+}
+
+const revokedTokenHashes = new Map<string, number>();
+
+function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function pruneRevokedTokens(nowSec: number): void {
+  if (revokedTokenHashes.size < 200) return;
+  for (const [hash, exp] of revokedTokenHashes.entries()) {
+    if (exp <= nowSec) revokedTokenHashes.delete(hash);
+  }
 }
 
 export function issueAdminToken(): string {
   const now = Math.floor(Date.now() / 1000);
   const payload: TokenPayload = {
     sub: 'admin',
+    jti: crypto.randomUUID(),
     iat: now,
     exp: now + 60 * 60 * 24, // 24 hours
   };
@@ -85,6 +100,29 @@ export function issueAdminToken(): string {
     .update(encoded)
     .digest('base64url');
   return `${encoded}.${sig}`;
+}
+
+export function revokeAdminToken(token: string | undefined | null): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [encoded] = parts;
+  const now = Math.floor(Date.now() / 1000);
+  let exp = now + 60 * 60 * 24;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as Partial<TokenPayload>;
+    if (typeof parsed.exp === 'number' && Number.isFinite(parsed.exp)) {
+      if (parsed.exp <= now) return false;
+      exp = parsed.exp;
+    }
+  } catch {
+    return false;
+  }
+  pruneRevokedTokens(now);
+  revokedTokenHashes.set(hashToken(token), exp);
+  return true;
 }
 
 export function verifyAdminToken(token: string | undefined | null): boolean {
@@ -112,7 +150,15 @@ export function verifyAdminToken(token: string | undefined | null): boolean {
       Buffer.from(encoded, 'base64url').toString('utf8')
     ) as Partial<TokenPayload>;
     const now = Math.floor(Date.now() / 1000);
-    return parsed.sub === 'admin' && typeof parsed.exp === 'number' && parsed.exp > now;
+    if (parsed.sub !== 'admin' || typeof parsed.exp !== 'number' || parsed.exp <= now) {
+      return false;
+    }
+    const revokedExp = revokedTokenHashes.get(hashToken(token));
+    if (revokedExp !== undefined) {
+      if (revokedExp <= now) revokedTokenHashes.delete(hashToken(token));
+      else return false;
+    }
+    return true;
   } catch {
     return false;
   }

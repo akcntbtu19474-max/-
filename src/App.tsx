@@ -245,6 +245,9 @@ export default function App() {
   }
 
   function handleLogout() {
+    void api.logoutAdmin().finally(() => {
+      void refreshAuthStatus();
+    });
     setAuthToken(null);
     setAuthenticated(false);
     setDashboard(null);
@@ -252,7 +255,6 @@ export default function App() {
     setMessages([]);
     setBlockedNumbers([]);
     setHandoffAlerts([]);
-    void refreshAuthStatus();
   }
 
   const loadDashboard = useCallback(async () => {

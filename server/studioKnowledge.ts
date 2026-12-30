@@ -145,9 +145,8 @@ export const STUDIO_OVERVIEW_BLOCK = [
   `מידע מאומת על ${STUDIO_NAME} (סטודיו לאימונים — לא חדר כושר):`,
   `- כתובת: ${STUDIO_LOCATION.address}`,
   `- סוגי אימונים בלוח השבועי: ${STUDIO_CLASS_TYPES.join(', ')}.`,
-  '- ימי אימון בלוח השבועי: ראשון עד שישי (בוקר החל מ-06:00/08:30, ערב בין 17:30–20:00, ושישי ב-08:30 ו-13:00). בשבת אין אימונים בלוח.',
-  '- אפשרויות הצטרפות: אימון ניסיון חד-פעמי (50 ₪), כרטיסיית 10 כניסות (450 ₪, תוקף 3 חודשים), או מנויי UNLIMITED (חודשי 410 ₪, תלת-חודשי 385 ₪/חודש, חצי-שנתי 360 ₪/חודש, שנתי 335 ₪/חודש — הוראת קבע ללא תפיסת מסגרת אשראי).',
-  '- חשוב: אל תמציא פרטים שלא מופיעים כאן (כמו חניה, מקלחות, לוקרים, מזגן, ציוד מפורט, אורך שיעור בדקות, מספר אנשים קבוע בקבוצה או שעות קבלה כלליות).',
+  '- ימי אימון בלוח השבועי: ראשון עד שישי (בוקר, ערב ושישי). בשבת אין אימונים בלוח.',
+  '- חשוב: אל תציג מחירים או פירוט שעות אם הלקוח לא שאל עליהם, ואל תמציא פרטים שלא מופיעים כאן (כמו חניה, מקלחות, לוקרים, מזגן, ציוד מפורט, אורך שיעור בדקות, מספר אנשים קבוע בקבוצה או שעות קבלה כלליות).',
 ].join('\n');
 
 export type StudioPlanId =
@@ -376,23 +375,74 @@ export function buildStudioInfoAnswer(subType: StudioInfoSubType, variantSeed = 
   switch (subType) {
     case 'classes':
       return variantSeed % 2 === 0
-        ? `בלוח השבועי של הסטודיו יש אימון פונקציונלי, אימוני כוח וכוח תחנות, פילאטיס, קיקבוקס (ושקי איגרוף / כוח וגומיות), טאבאטה, עיצוב ישבן ובטן וגם OPEN GYM. מעניין אותך יום מסוים או סוג אימון ספציפי?`
-        : `סוגי האימונים אצלנו: פונקציונלי, כוח, כוח תחנות, פילאטיס, קיקבוקס, טאבאטה, עיצוב ישבן ובטן ו-OPEN GYM.`;
+        ? [
+            'אלו האימונים המרכזיים אצלנו בסטודיו:',
+            '• אימון פונקציונלי',
+            '• אימוני כוח ותחנות',
+            '• פילאטיס',
+            '• קיקבוקס וטאבאטה',
+            '',
+            'יש סגנון או יום שתרצה לבדוק?',
+          ].join('\n')
+        : [
+            'יש אצלנו מגוון סגנונות בקבוצות:',
+            '• כוח ופונקציונלי',
+            '• פילאטיס ועיצוב',
+            '• קיקבוקס וטאבאטה',
+            '• OPEN GYM',
+            '',
+            'מה הכי מעניין אותך?',
+          ].join('\n');
     case 'unique':
-      return `ב-No Limits (בעלי המלאכה 4, גדרה) יש באותו מקום שילוב של פונקציונלי, כוח, קיקבוקס, טאבאטה, פילאטיס, עיצוב ו-OPEN GYM — בשעות בוקר, ערב ושישי, עם בחירה בין מנויי UNLIMITED לכרטיסיית 10 כניסות. מה הסגנון שאתה מחפש?`;
+      return [
+        'ב-No Limits בגדרה יש הכל במקום אחד — מאימוני כוח ופונקציונלי ועד פילאטיס, קיקבוקס וטאבאטה.',
+        '',
+        'הלוח מגוון לאורך השבוע כדי שתוכל לבחור את הסגנון שמתאים לך.',
+        '',
+        'מה הסגנון שאתה מחפש?',
+      ].join('\n');
     case 'who_fits':
-      return `הסטודיו מציע מגוון רחב של סגנונות — מפילאטיס ועיצוב ועד פונקציונלי, כוח, קיקבוקס וטאבאטה — בבוקר, בערב ובשישי. כך אפשר לבחור את השיעורים שמתאימים לקצב ולמטרה שלך.`;
+      return [
+        'הסטודיו מתאים גם למתחילים וגם למתאמנים מנוסים.',
+        '',
+        'יש שילוב של שיעורים רגועים יותר כמו פילאטיס ועיצוב, לצד אימוני כוח, פונקציונלי וקיקבוקס.',
+      ].join('\n');
     case 'first_workout':
-      return `פעם ראשונה מתחילים באימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪ דרך הקישור הרשמי שלנו. פרטים כמו מה להביא או משך מדויק של שיעור אינם מופיעים לי כאן — אם תרצה שאבדוק מול הצוות, תגיד.`;
+      return [
+        `פעם ראשונה מתחילים באימון ניסיון חד-פעמי (${TRIAL_PRICE_NIS} ₪).`,
+        '',
+        'פרטים כמו ציוד או משך מדויק של שיעור אין לי כאן במדויק — אפשר לבדוק מול הצוות אם תרצה.',
+      ].join('\n');
     case 'hours':
-      return `לפי לוח האימונים השבועי (ראשון עד שישי): אימוני בוקר מ-06:00 או 08:30 (ראשון, שלישי, רביעי וחמישי גם ב-06:00; שני ושישי מ-08:30), אימוני ערב בין 17:30 ל-20:00 (ראשון–חמישי), ובשישי ב-08:30 ו-13:00. בשבת אין אימונים בלוח. אין לי כאן שעות קבלה כלליות מעבר ללוח האימונים.`;
+      return [
+        'האימונים מתקיימים בימים ראשון עד שישי:',
+        '• בוקר: מ-06:00 או 08:30 (תלוי ביום)',
+        '• ערב: 17:30–20:00 (א׳–ה׳)',
+        '• שישי: 08:30 ו-13:00',
+        '',
+        'אין לי כאן שעות קבלה כלליות מעבר ללוח האימונים. איזה יום או טווח שעות נוח לך?',
+      ].join('\n');
     case 'missing_facility':
-      return `את הפרט הזה אין לי כאן במדויק, ואני לא רוצה לנחש. אפשר לברר מול צוות הסטודיו אם תרצה.`;
+      return 'את הפרט הזה אין לי כאן במדויק, ואני לא רוצה לנחש. אפשר לברר מול צוות הסטודיו אם תרצה.';
     case 'overview':
     default:
       return variantSeed % 2 === 0
-        ? `No Limits הוא סטודיו לאימונים בבעלי המלאכה 4, גדרה. בלוח השבועי יש אימון פונקציונלי, אימוני כוח, פילאטיס, קיקבוקס, טאבאטה, עיצוב ישבן ובטן ו-OPEN GYM, בימים ראשון עד שישי (בוקר, ערב ושישי). אפשרויות הצטרפות: אימון ניסיון (${TRIAL_PRICE_NIS} ₪), כרטיסיית 10 כניסות (450 ₪) או מנויי UNLIMITED (335–410 ₪ לחודש). במה תרצה להתמקד — שעות, מחירים או סוגי אימונים?`
-        : `אנחנו סטודיו לאימונים בבעלי המלאכה 4, גדרה. מציעים פונקציונלי, כוח, פילאטיס, קיקבוקס, טאבאטה, עיצוב ישבן ובטן ו-OPEN GYM, בימים א׳–ו׳. אפשר להתחיל באימון ניסיון (${TRIAL_PRICE_NIS} ₪), כרטיסיית 10 כניסות (450 ₪) או מנוי UNLIMITED (335–410 ₪/חודש). מה הכי מעניין אותך לבדוק?`;
+        ? [
+            'No Limits הוא סטודיו לאימונים בגדרה עם שילוב של סגנונות בקבוצות:',
+            '• כוח ופונקציונלי',
+            '• פילאטיס ועיצוב',
+            '• קיקבוקס וטאבאטה',
+            '',
+            'רוצה לשמוע על השעות, המחירים או אימון ספציפי?',
+          ].join('\n')
+        : [
+            'אנחנו No Limits — סטודיו לאימונים בגדרה במגוון סגנונות:',
+            '• אימון פונקציונלי וכוח',
+            '• פילאטיס',
+            '• קיקבוקס וטאבאטה',
+            '',
+            'מה הכי מעניין אותך לבדוק קודם — שעות, מחירים או מיקום?',
+          ].join('\n');
   }
 }
 
@@ -400,19 +450,29 @@ export function buildFocusedBusinessKnowledge(params: {
   topic: string;
   activeDay: string | null;
   settings: BotSettings;
+  explicitFullCatalog?: boolean;
 }): string {
   const parts: string[] = [
     `עסק: ${STUDIO_NAME} (סטודיו לאימונים – תמיד התייחס כ"סטודיו" ולעולם לא כ"מועדון כושר" או "חדר כושר").`,
-    LOCATION_BLOCK,
-    STUDIO_OVERVIEW_BLOCK,
-    NEW_CUSTOMER_ONBOARDING_BLOCK,
   ];
 
-  if (params.topic === 'location' || params.topic === 'studio_info') {
-    // Location + overview + onboarding blocks already included above
+  const includeFull = Boolean(params.explicitFullCatalog);
+
+  if (params.topic === 'location') {
+    parts.push(LOCATION_BLOCK);
+  } else if (params.topic === 'studio_info') {
+    parts.push(`מיקום בקצרה: ${STUDIO_LOCATION.city} (${STUDIO_LOCATION.streetAndNumber}).`);
+    parts.push(STUDIO_OVERVIEW_BLOCK);
+    if (includeFull) {
+      parts.push(PRICING_BLOCK);
+      parts.push(NEW_CUSTOMER_ONBOARDING_BLOCK);
+      parts.push(formatFullScheduleCompact());
+    }
   } else if (params.topic === 'pricing') {
     parts.push(PRICING_BLOCK);
+    parts.push(NEW_CUSTOMER_ONBOARDING_BLOCK);
   } else if (params.topic === 'registration_request') {
+    parts.push(NEW_CUSTOMER_ONBOARDING_BLOCK);
     parts.push('אימון ניסיון חד-פעמי: 50 ₪.');
     if (params.activeDay) {
       parts.push(formatDaySchedule(params.activeDay));
@@ -425,14 +485,18 @@ export function buildFocusedBusinessKnowledge(params: {
     }
   } else if (params.topic === 'schedule' && params.activeDay) {
     parts.push(formatDaySchedule(params.activeDay));
-    parts.push('אימון ניסיון חד-פעמי: 50 ₪.');
   } else if (params.topic === 'schedule') {
     parts.push(formatFullScheduleCompact());
   } else {
-    parts.push(PRICING_BLOCK);
+    parts.push(STUDIO_OVERVIEW_BLOCK);
+    parts.push(LOCATION_BLOCK);
+    if (includeFull) {
+      parts.push(PRICING_BLOCK);
+      parts.push(NEW_CUSTOMER_ONBOARDING_BLOCK);
+    }
     if (params.activeDay) {
       parts.push(formatDaySchedule(params.activeDay));
-    } else {
+    } else if (includeFull) {
       parts.push(formatFullScheduleCompact());
     }
   }

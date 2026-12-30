@@ -27,6 +27,7 @@ import {
   analyzeMasterTurn,
   tryBuildMasterReply,
 } from './masterIntelligence.ts';
+import { applyUnifiedQualityGate } from './responseQualityEngine.ts';
 
 export type FastReplyIntent =
   | 'opening_greeting'
@@ -148,16 +149,20 @@ function buildPricingMenuText(
   suppressCta = false
 ): string {
   const orderNote = includeStandingOrder
-    ? ' (UNLIMITED, הוראת קבע שלא תופסת מסגרת אשראי)'
+    ? ' (UNLIMITED, הוראת קבע)'
     : ' (UNLIMITED)';
   if (compact) {
     const lines = [
-      `המסלולים שלנו בקצרה${orderNote}:`,
-      '• חודשי: 410 ₪ | תלת-חודשי: 385 ₪ | חצי-שנתי: 360 ₪ | שנתי: 335 ₪',
-      '• כרטיסיית 10 כניסות: 450 ₪ (תוקף 3 חודשים) | ניסיון: 50 ₪',
+      `המסלולים שלנו${orderNote}:`,
+      '• חודשי: 410 ₪',
+      '• תלת-חודשי: 385 ₪/חודש',
+      '• חצי-שנתי: 360 ₪/חודש',
+      '• שנתי: 335 ₪/חודש',
+      '• כרטיסיית 10 כניסות: 450 ₪ (תוקף 3 חודשים)',
+      '• אימון ניסיון: 50 ₪',
     ];
     if (!suppressCta) {
-      lines.push('על איזה מסלול בא לך להתמקד?');
+      lines.push('', 'על איזה מסלול בא לך להתמקד?');
     }
     return lines.join('\n');
   }
@@ -795,7 +800,15 @@ function buildMultiQuestionCombinedReply(params: {
       parts.push(`אימון ניסיון חד-פעמי עולה ${TRIAL_PRICE_NIS} ₪.`);
     } else {
       parts.push(
-        `מחירים (UNLIMITED, הוראת קבע שלא תופסת מסגרת אשראי): חודשי 410 ₪, תלת-חודשי 385 ₪, חצי-שנתי 360 ₪, שנתי 335 ₪ | כרטיסיית 10 כניסות 450 ₪ (תוקף 3 חודשים) | ניסיון ${TRIAL_PRICE_NIS} ₪.`
+        [
+          'מחירים (UNLIMITED, הוראת קבע):',
+          '• חודשי: 410 ₪',
+          '• תלת-חודשי: 385 ₪/חודש',
+          '• חצי-שנתי: 360 ₪/חודש',
+          '• שנתי: 335 ₪/חודש',
+          '• כרטיסיית 10 כניסות: 450 ₪ (תוקף 3 חודשים)',
+          `• ניסיון: ${TRIAL_PRICE_NIS} ₪`,
+        ].join('\n')
       );
     }
   }
@@ -862,7 +875,7 @@ function buildMultiQuestionCombinedReply(params: {
 
   return {
     intent: 'multi_intent_combined',
-    reply: maybeGreeting(`${namePrefix}${parts.join('\n')}${tail ? `\n${tail.trim()}` : ''}`, resolved),
+    reply: maybeGreeting(`${namePrefix}${parts.join('\n\n')}${tail ? `\n\n${tail.trim()}` : ''}`, resolved),
     questionType: canOfferTrialLink
       ? 'trial_payment_link_offer'
       : resolved.isPricingTopic
@@ -877,6 +890,33 @@ export function tryBuildFastReply(params: {
   settings: BotSettings;
   freezeStatusSummary?: string | null;
 }): FastReplyResult | null {
+  const raw = tryBuildFastReplyInternal(params);
+  if (!raw) return null;
+  const gated = applyUnifiedQualityGate(raw.reply, {
+    userMessage: params.userText,
+    engine: 'fast_reply',
+    resolved: params.resolved,
+    previousBotReplies: params.resolved.nextState.lastBotReplies,
+    answeredTopics: params.resolved.nextState.answeredTopics,
+    shownFullPricing: params.resolved.nextState.shownFullPricing,
+    preserveExactSafetyText:
+      raw.intent === 'health_pain_guidance' ||
+      raw.intent === 'security_boundary' ||
+      raw.intent === 'opt_out_ack' ||
+      raw.intent === 'privacy_request_ack',
+  });
+  return {
+    ...raw,
+    reply: gated.text,
+  };
+}
+
+function tryBuildFastReplyInternal(params: {
+  userText: string;
+  resolved: ResolvedTurnContext;
+  settings: BotSettings;
+  freezeStatusSummary?: string | null;
+}): FastReplyResult | null {
   const clean = normalizeHebrewText(params.userText);
   const matchText = normalizeForIntentMatching(params.userText);
   if (!clean) {
@@ -884,6 +924,19 @@ export function tryBuildFastReply(params: {
   }
 
   const { resolved, settings, freezeStatusSummary } = params;
+
+  // Low-pressure "אני רק בודק בינתיים" — brief, warm, zero sales dump
+  if (
+    /^(?:אני\s+)?(?:רק\s+בודק(?:ת)?|סתם\s+בודק(?:ת)?|בודק(?:ת)?\s+בינתיים|רק\s+מתעניינ(?:ת)?)(?:\s+(?:בינתיים|כרגע))?[.!,?\s]*$/i.test(clean) &&
+    !resolved.isPricingTopic &&
+    !resolved.isLocationTopic
+  ) {
+    return {
+      intent: 'polite_ack',
+      reply: `${getNaturalNamePrefix(resolved)}בכיף, קח את הזמן 🙂 אם יעלה משהו שתרצה לבדוק — אני כאן.`,
+      questionType: 'general',
+    };
+  }
 
   // 0. Prompt-injection safety boundary (runs even on long messages > 220 chars!)
   if (resolved.isPromptInjectionSuspected) {
@@ -1018,9 +1071,19 @@ export function tryBuildFastReply(params: {
     }
   }
 
+  // Detect single-window time-of-day queries (e.g. "ומה לגבי שעות הבוקר?") so they don't get doubled by multi_intent_combined
+  const asksSpecificTimeOfDayOnly =
+    /שעות\s+ה?בוקר|אימוני?\s*בוקר|בבוקר|שעות\s+ה?ערב|אימוני?\s*ערב|בערב/i.test(matchText) &&
+    !/(?:בוקר.*ערב|ערב.*בוקר)/.test(matchText) &&
+    !resolved.isPricingTopic &&
+    !resolved.isLocationTopic &&
+    !resolved.isRequestStatusQuery &&
+    !resolved.isTrialOrBooking;
+
   // 0b. Multi-question / multi-intent single message: combine verified answers OR defer to Gemini
   if (
     resolved.isMultiQuestion &&
+    !asksSpecificTimeOfDayOnly &&
     !resolved.explicitHandoffRequested &&
     !resolved.existingServiceTopic &&
     !resolved.privacyRequest &&
@@ -1080,7 +1143,8 @@ export function tryBuildFastReply(params: {
     resolved.isStudioInfoTopic &&
     resolved.studioInfoSubType &&
     !resolved.explicitHandoffRequested &&
-    !resolved.isPricingTopic
+    !resolved.isPricingTopic &&
+    !(resolved.studioInfoSubType === 'hours' && asksSpecificTimeOfDayOnly)
   ) {
     const sub = resolved.studioInfoSubType;
     const reply = buildStudioInfoAnswer(sub, resolved.nextState.turnCount ?? 0);
@@ -1842,7 +1906,7 @@ export function tryBuildFastReply(params: {
     }
 
     const lines = items.map((item) => `• ${item.time} – ${item.name}`).join('\n');
-    const body = `${dayLabel} יש לנו בסטודיו את האימונים הבאים:\n${lines}\nאיזה אימון ושעה מעניינים אותך?`;
+    const body = `${dayLabel} יש לנו בסטודיו:\n${lines}\n\nאיזה אימון ושעה מעניינים אותך?`;
     return {
       intent: 'single_day_schedule',
       reply: maybeGreeting(body, resolved),
@@ -1870,7 +1934,7 @@ export function tryBuildFastReply(params: {
         const lines = Array.from(grouped.entries()).map(
           ([day, times]) => `• ${day}: ${times.join(', ')}`
         );
-        const body = `${classQuery.label} מתקיים בסטודיו בימים והשעות הבאים:\n${lines.join('\n')}\nאיזה יום ושעה הכי מתאימים לך?`;
+        const body = `${classQuery.label} מתקיים בסטודיו ב:\n${lines.join('\n')}\n\nאיזה יום ושעה הכי מתאימים לך?`;
         return {
           intent: 'class_type_schedule',
           reply: maybeGreeting(body, resolved),
@@ -1882,8 +1946,8 @@ export function tryBuildFastReply(params: {
 
   // 8. Morning or evening schedule lookup
   if (!mentionedDay && !asksPricing && studioIndex.usesCanonicalSchedule) {
-    const asksMorning = /אימוני?\s*בוקר|בבוקר/i.test(matchText);
-    const asksEvening = /אימוני?\s*ערב|בערב/i.test(matchText);
+    const asksMorning = /אימוני?\s*בוקר|שעות\s+ה?בוקר|בבוקר/i.test(matchText);
+    const asksEvening = /אימוני?\s*ערב|שעות\s+ה?ערב|בערב/i.test(matchText);
     if (asksMorning !== asksEvening) {
       const grouped = new Map<string, string[]>();
       for (const occ of studioIndex.classOccurrences) {
@@ -1891,17 +1955,26 @@ export function tryBuildFastReply(params: {
         const include = asksMorning ? hour < 12 : hour >= 17;
         if (!include) continue;
         const list = grouped.get(occ.day) ?? [];
-        list.push(`${occ.time} (${occ.name})`);
+        if (!list.includes(occ.time)) list.push(occ.time);
         grouped.set(occ.day, list);
       }
-      const lines = Array.from(grouped.entries()).map(
-        ([day, slots]) => `• ${day}: ${slots.join(', ')}`
+      // Group days sharing identical time sets for ultra-readable mobile WhatsApp output
+      const byTimes = new Map<string, string[]>();
+      for (const [day, times] of grouped.entries()) {
+        const shortDay = day.replace(/^יום\s+/, '');
+        const key = times.join(', ');
+        const daysList = byTimes.get(key) ?? [];
+        daysList.push(shortDay);
+        byTimes.set(key, daysList);
+      }
+      const lines = Array.from(byTimes.entries()).map(
+        ([times, daysList]) => `• ${daysList.join(', ')}: ${times}`
       );
       const label = asksMorning ? 'אימוני הבוקר' : 'אימוני הערב';
       return {
         intent: 'time_of_day_schedule',
         reply: maybeGreeting(
-          `${label} בסטודיו:\n${lines.join('\n')}\nאיזה יום ושעה באים לך טוב?`,
+          `${label} אצלנו:\n${lines.join('\n')}\n\nרוצה פירוט של האימונים ביום מסוים?`,
           resolved
         ),
         questionType: 'schedule_day',

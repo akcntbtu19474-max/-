@@ -54,6 +54,7 @@ ensureDataDirectory();
 export const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
 
 try {
   fs.chmodSync(DB_PATH, 0o600);
@@ -3065,3 +3066,19 @@ export function pruneOldTransientRecords(options?: {
 
   return { processedWaDeleted, activityLogsDeleted, metricsDeleted };
 }
+
+/**
+ * Safely checkpoints WAL and closes the main SQLite database handle during graceful shutdown.
+ * Idempotent and never throws if the handle is already closed.
+ */
+export function closeDatabaseSafely(): void {
+  try {
+    if (db.open) {
+      db.pragma('wal_checkpoint(PASSIVE)');
+      db.close();
+    }
+  } catch {
+    // Non-fatal during shutdown
+  }
+}
+

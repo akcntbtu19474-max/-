@@ -24,10 +24,40 @@ interface CommandCenterViewProps {
   onNavigate: (section: NavSection) => void;
 }
 
-type CommandCenterTab = 'overview' | 'whats_new' | 'manager_guide' | 'system_map';
+type CommandCenterTab = 'overview' | 'quality_monitor' | 'whats_new' | 'manager_guide' | 'system_map';
 
 type Snapshot = Awaited<ReturnType<typeof api.getCommandCenterSnapshot>>;
 type CommandsCatalog = Awaited<ReturnType<typeof api.getLabCommands>>;
+type ReadabilityReport = Awaited<ReturnType<typeof api.getReadabilityQuality>>;
+type ReadabilityPreview = Awaited<ReturnType<typeof api.previewReadability>>;
+
+const DEFAULT_PREVIEW_USER = 'אשמח לפרטים על המקום והאימונים';
+const DEFAULT_PREVIEW_DRAFT =
+  'No Limits הוא סטודיו לאימונים בבעלי המלאכה 4, גדרה. בלוח השבועי יש אימון פונקציונלי, אימוני כוח, פילאטיס, קיקבוקס, טאבאטה, עיצוב ישבן ובטן ו-OPEN GYM, בימים ראשון עד שישי (בוקר, ערב ושישי). אפשרויות הצטרפות: אימון ניסיון (50 ₪), כרטיסיית 10 כניסות (450 ₪) או מנויי UNLIMITED (335–410 ₪ לחודש). במה תרצה להתמקד — שעות, מחירים או סוגי אימונים?';
+
+const ISSUE_LABELS_HE: Record<string, string> = {
+  unrequested_topics: 'נושאים שלא התבקשו',
+  unrequested_full_pricing_dump: 'שפיכת מחירון מלא ללא בקשה',
+  overview_leaked_membership_prices: 'מחירים בתשובת היכרות כללית',
+  dense_paragraph: 'פסקה צפופה',
+  mobile_wall_at_360px: 'קיר טקסט במסך 360px',
+  tight_paragraph_at_320px: 'פסקה צפופה במסך 320px',
+  crammed_pipe_line: 'שורת מחירים דחוסה (|)',
+  robotic_header_spam: 'כותרת רובוטית מיותרת',
+  emoji_after_every_bullet: 'אימוג׳י אחרי כל פריט',
+  too_many_emojis: 'עודף אימוג׳ים',
+  duplicate_list_items: 'פריטים כפולים ברשימה',
+  list_too_long: 'רשימה ארוכה מדי',
+  robotic_closer: 'סיום רובוטי',
+  overloaded_single_message_topics: 'עומס נושאים בהודעה אחת',
+  mixed_topics_in_one_paragraph: 'ערבוב נושאים באותה פסקה',
+  multiple_followup_questions: 'יותר מדי שאלות סיום',
+  too_long_for_short: 'ארוך למצב SHORT',
+  too_long_for_normal: 'ארוך למצב NORMAL',
+  verbatim_or_near_duplicate_reply: 'חזרה על תשובה קודמת',
+  high_overlap_with_recent_reply: 'דמיון גבוה לתשובה קודמת',
+  sales_dump_on_casual_message: 'מכירה מיותרת בשיחה קלילה',
+};
 
 function formatUptime(sec: number): string {
   const days = Math.floor(sec / 86400);
@@ -115,6 +145,14 @@ export function CommandCenterView({ onNavigate }: CommandCenterViewProps) {
   const [cmdCategory, setCmdCategory] = useState('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [qualityReport, setQualityReport] = useState<ReadabilityReport | null>(null);
+  const [qualityLoading, setQualityLoading] = useState(false);
+  const [qualityError, setQualityError] = useState<string | null>(null);
+  const [previewUserMsg, setPreviewUserMsg] = useState(DEFAULT_PREVIEW_USER);
+  const [previewDraft, setPreviewDraft] = useState(DEFAULT_PREVIEW_DRAFT);
+  const [previewWidth, setPreviewWidth] = useState<320 | 360 | 375 | 390 | 412 | 430>(360);
+  const [previewResult, setPreviewResult] = useState<ReadabilityPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   const loadOverview = useCallback(async (selectedDays: 1 | 7 | 30 | 90) => {
     setLoading(true);
@@ -138,6 +176,32 @@ export function CommandCenterView({ onNavigate }: CommandCenterViewProps) {
     }
   }, []);
 
+  const loadQualityMonitor = useCallback(async () => {
+    setQualityLoading(true);
+    setQualityError(null);
+    try {
+      const data = await api.getReadabilityQuality(30);
+      setQualityReport(data);
+    } catch (err: unknown) {
+      setQualityError(err instanceof Error ? err.message : 'שגיאה בטעינת מדדי איכות וקריאות');
+    } finally {
+      setQualityLoading(false);
+    }
+  }, []);
+
+  const runReadabilityPreview = useCallback(async (userMessage: string, draftReply: string) => {
+    if (!draftReply.trim()) return;
+    setPreviewLoading(true);
+    try {
+      const data = await api.previewReadability({ userMessage, draftReply });
+      setPreviewResult(data);
+    } catch (err: unknown) {
+      setQualityError(err instanceof Error ? err.message : 'שגיאה בהרצת תצוגה מקדימה');
+    } finally {
+      setPreviewLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadOverview(days);
   }, [days, loadOverview]);
@@ -146,7 +210,11 @@ export function CommandCenterView({ onNavigate }: CommandCenterViewProps) {
     if (tab === 'manager_guide' && !commands) {
       void loadCommands();
     }
-  }, [tab, commands, loadCommands]);
+    if (tab === 'quality_monitor' && !qualityReport && !qualityLoading) {
+      void loadQualityMonitor();
+      void runReadabilityPreview(DEFAULT_PREVIEW_USER, DEFAULT_PREVIEW_DRAFT);
+    }
+  }, [tab, commands, qualityReport, qualityLoading, loadCommands, loadQualityMonitor, runReadabilityPreview]);
 
   const maxTrend = snapshot
     ? Math.max(
@@ -197,6 +265,7 @@ export function CommandCenterView({ onNavigate }: CommandCenterViewProps) {
               onClick={() => {
                 void loadOverview(days);
                 if (tab === 'manager_guide') void loadCommands();
+                if (tab === 'quality_monitor') void loadQualityMonitor();
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#0c1322] hover:bg-[#131d33] border border-white/[0.08] rounded-xl transition-colors"
             >
@@ -212,6 +281,7 @@ export function CommandCenterView({ onNavigate }: CommandCenterViewProps) {
         {(
           [
             { id: 'overview', label: 'סקירה כללית' },
+            { id: 'quality_monitor', label: 'איכות וקריאות WhatsApp' },
             { id: 'whats_new', label: 'מה חדש' },
             { id: 'manager_guide', label: 'מדריך פקודות' },
             { id: 'system_map', label: 'מפת מערכת' },
@@ -535,6 +605,196 @@ export function CommandCenterView({ onNavigate }: CommandCenterViewProps) {
                 </table>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'quality_monitor' && (
+        <div className="space-y-6">
+          {qualityError && <InlineBanner type="error" text={qualityError} />}
+          {qualityLoading && !qualityReport ? (
+            <div className="nl-card p-6">
+              <SkeletonRows rows={4} />
+            </div>
+          ) : qualityReport ? (
+            <>
+              <div className="nl-card p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-semibold text-white">מקור נתונים:</span>
+                  <span className="text-slate-300">קריאה בלבד ממסד השיחות המקומי</span>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-slate-300">מדגם: {qualityReport.sampleSize} הודעות בוט</span>
+                </div>
+                <span className="text-slate-400">
+                  {qualityReport.dataFreshness === 'measured_from_db'
+                    ? `נמדד: ${new Date(qualityReport.checkedAt).toLocaleTimeString('he-IL')}`
+                    : 'אין מספיק הודעות בוט למדידה'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <KpiCard
+                  label="ציון קריאות ממוצע"
+                  value={qualityReport.averages.readability_score !== null ? `${qualityReport.averages.readability_score}/100` : 'אין נתון'}
+                  icon={Sparkles}
+                  tone="blue"
+                />
+                <KpiCard
+                  label="רלוונטיות ממוצעת"
+                  value={qualityReport.averages.relevance_score !== null ? `${qualityReport.averages.relevance_score}/100` : 'אין נתון'}
+                  icon={CheckCircle2}
+                  tone="emerald"
+                />
+                <KpiCard
+                  label="צפיפות מידע"
+                  value={qualityReport.averages.information_density_score !== null ? `${qualityReport.averages.information_density_score}/100` : 'אין נתון'}
+                  icon={Activity}
+                  tone="amber"
+                />
+                <KpiCard
+                  label="שיעור מעבר תקין"
+                  value={qualityReport.passRate !== null ? `${qualityReport.passRate}%` : 'אין נתון'}
+                  icon={ShieldCheck}
+                  tone={qualityReport.passRate !== null && qualityReport.passRate >= 80 ? 'emerald' : 'amber'}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="nl-card p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-white">התפלגות מצבי אורך תשובה</h3>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    {(['SHORT', 'NORMAL', 'DETAILED', 'COMPLETE'] as const).map((mode) => (
+                      <div key={mode} className="rounded-xl bg-[#0c1322] border border-white/[0.06] px-3 py-2.5 flex items-center justify-between">
+                        <span className="font-mono text-sky-300">{mode}</span>
+                        <span className="font-bold text-white">{qualityReport.lengthModeDistribution[mode]}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="nl-card p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-white">חריגות קריאות נפוצות</h3>
+                  {qualityReport.issuesBreakdown.length === 0 ? (
+                    <p className="text-xs text-slate-400">לא נמצאו חריגות קריאות במדגם הנוכחי.</p>
+                  ) : (
+                    <ul className="space-y-2 text-xs">
+                      {qualityReport.issuesBreakdown.slice(0, 6).map((item) => (
+                        <li key={item.issue} className="flex items-center justify-between gap-2 border-b border-white/[0.05] pb-1.5 last:border-0">
+                          <span className="text-slate-300">{ISSUE_LABELS_HE[item.issue] ?? item.issue}</span>
+                          <span className="font-mono font-semibold text-amber-300">{item.count}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : null}
+
+          <div className="nl-card p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-white">תצוגה מקדימה ל-WhatsApp במסכי מובייל (סנדבוקס בלבד)</h3>
+                <p className="text-xs text-slate-400">לא נשלחות הודעות ולא נשמר מידע במסד הנתונים.</p>
+              </div>
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0c1322] border border-white/[0.08]">
+                {([320, 360, 375, 390, 412, 430] as const).map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => setPreviewWidth(w)}
+                    className={`px-2 py-1 text-[11px] font-mono rounded-lg transition-colors ${
+                      previewWidth === w ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {w}px
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">הודעת הלקוח</label>
+                  <input
+                    type="text"
+                    value={previewUserMsg}
+                    onChange={(e) => setPreviewUserMsg(e.target.value)}
+                    className="w-full px-3 py-2 text-xs nl-input"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">טיוטת תשובת בוט לפני סינון</label>
+                  <textarea
+                    rows={5}
+                    value={previewDraft}
+                    onChange={(e) => setPreviewDraft(e.target.value)}
+                    className="w-full px-3 py-2 text-xs nl-input"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={previewLoading}
+                  onClick={() => void runReadabilityPreview(previewUserMsg, previewDraft)}
+                  className="px-4 py-2 text-xs font-semibold nl-btn-primary disabled:opacity-60"
+                >
+                  {previewLoading ? 'בודק...' : 'בדוק ושפר קריאות'}
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {previewResult && (
+                  <>
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <div className="rounded-lg bg-[#0c1322] border border-white/[0.06] p-2 text-center">
+                        <div className="text-slate-400">מצב אורך</div>
+                        <div className="font-mono font-bold text-sky-300">{previewResult.lengthMode}</div>
+                      </div>
+                      <div className="rounded-lg bg-[#0c1322] border border-white/[0.06] p-2 text-center">
+                        <div className="text-slate-400">לפני</div>
+                        <div className="font-mono font-bold text-rose-300">{previewResult.before.overall_score}</div>
+                      </div>
+                      <div className="rounded-lg bg-[#0c1322] border border-white/[0.06] p-2 text-center">
+                        <div className="text-slate-400">אחרי</div>
+                        <div className="font-mono font-bold text-emerald-300">{previewResult.after.overall_score}</div>
+                      </div>
+                    </div>
+
+                    <div className="flex justify-center p-4 rounded-xl bg-[#071019] border border-white/[0.06] overflow-x-auto">
+                      <div
+                        className={`rounded-2xl bg-[#11312c] border border-emerald-500/20 px-3.5 py-2.5 text-[13px] leading-relaxed text-slate-100 whitespace-pre-wrap break-words shrink-0 ${
+                          previewWidth === 320
+                            ? 'w-[244px]'
+                            : previewWidth === 360
+                              ? 'w-[276px]'
+                              : previewWidth === 375
+                                ? 'w-[288px]'
+                                : previewWidth === 390
+                                  ? 'w-[300px]'
+                                  : previewWidth === 412
+                                    ? 'w-[318px]'
+                                    : 'w-[332px]'
+                        }`}
+                      >
+                        {previewResult.formattedReply}
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-slate-400 flex flex-wrap gap-2">
+                      {previewResult.wrapMatrix.map((wm) => (
+                        <span
+                          key={wm.widthPx}
+                          className={`font-mono ${wm.hasDenseWall ? 'text-amber-300' : 'text-emerald-300'}`}
+                        >
+                          {wm.widthPx}px: {wm.wrappedLines}ש׳
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}
