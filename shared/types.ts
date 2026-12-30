@@ -20,6 +20,8 @@ export type ConversationQuestionType =
   | 'clarify_intent'
   | 'existing_service'
   | 'sales_discovery'
+  | 'girls_fitness_followup'
+  | 'personal_training_handoff'
   | 'small_talk'
   | 'general';
 
@@ -137,6 +139,97 @@ export interface ConversationStateRecord {
   optOutRequested?: boolean;
   optOutAt?: string | null;
   memoryFacts?: CustomerMemoryFact[];
+  activeServiceContext?: 'regular_studio' | 'girls_fitness' | 'personal_training' | null;
+  // Additive situation-understanding & listening memory fields (zero DB migrations)
+  previousTopic?: string | null;
+  previousServiceContext?: 'regular_studio' | 'girls_fitness' | 'personal_training' | null;
+  lastCustomerQuestion?: string | null;
+  lastBotAnswer?: string | null;
+  unresolvedQuestion?: string | null;
+  customerPreferences?: string[];
+  experienceLevel?: 'beginner' | 'returning' | 'experienced' | null;
+  pendingHumanAction?: string | null;
+  lastConfirmedAction?: string | null;
+  clarificationNeeded?: boolean;
+  topicConfidence?: number;
+  intentConfidence?: number;
+  situationSummary?: string | null;
+  failedReplyFingerprints?: string[];
+}
+
+export type HumanSituationType =
+  | 'initial_interest'
+  | 'general_info_request'
+  | 'pricing_request'
+  | 'plan_comparison'
+  | 'commitment_hesitation'
+  | 'starting_fear'
+  | 'fitness_insecurity'
+  | 'gradual_start'
+  | 'trial_interest'
+  | 'ready_to_join'
+  | 'registration_request'
+  | 'already_registered'
+  | 'existing_member_service'
+  | 'dissatisfied_customer'
+  | 'frustrated_customer'
+  | 'correcting_bot'
+  | 'human_request'
+  | 'business_action_request'
+  | 'providing_new_info'
+  | 'closing_or_thanks';
+
+export type EmotionalTone =
+  | 'excited'
+  | 'curious'
+  | 'hesitant'
+  | 'insecure'
+  | 'frustrated'
+  | 'angry'
+  | 'confused'
+  | 'dissatisfied'
+  | 'disinterested'
+  | 'humorous'
+  | 'closing'
+  | 'neutral';
+
+export type ShouldReplyMode =
+  | 'full_reply'
+  | 'brief_ack'
+  | 'clarify_once'
+  | 'handoff'
+  | 'minimal_emoji_ack'
+  | 'pause_silent';
+
+export interface SituationUnderstanding {
+  situationType: HumanSituationType;
+  emotionalTone: EmotionalTone;
+  activeService: 'regular_studio' | 'girls_fitness' | 'personal_training' | 'ten_pass' | 'trial' | 'existing_service' | 'unknown';
+  activeTopic: string;
+  currentCustomerGoal: string | null;
+  lastCustomerQuestion: string | null;
+  lastBotAnswer: string | null;
+  unresolvedQuestion: string | null;
+  knownCustomerFacts: string[];
+  customerObjections: ObjectionType[];
+  customerPreferences: string[];
+  conversationStage: SalesStage | 'existing_member' | 'closing' | 'service';
+  pendingHumanAction: string | null;
+  lastConfirmedAction: string | null;
+  informationAlreadyProvided: string[];
+  clarificationNeeded: boolean;
+  topicConfidence: number;
+  intentConfidence: number;
+  isContinuation: boolean;
+  isTopicSwitch: boolean;
+  isReturnToPreviousTopic: boolean;
+  isCorrection: boolean;
+  isMultiTopic: boolean;
+  isEmojiOnly: boolean;
+  isClosing: boolean;
+  shouldReplyMode: ShouldReplyMode;
+  customerPriority: string | null;
+  situationSummary: string;
 }
 
 export interface CustomerMemoryFact {

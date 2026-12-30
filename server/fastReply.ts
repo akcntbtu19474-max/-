@@ -13,6 +13,7 @@ import {
   type ServiceIssueType,
 } from './conversationState.ts';
 import {
+  buildGirlsFitnessAnswer,
   buildStudioInfoAnswer,
   buildTrialPaymentLinkReply,
   calculateStudioPlanCost,
@@ -83,7 +84,12 @@ export type FastReplyIntent =
   | 'member_service_info'
   | 'absence_empathy'
   | 'complaint_ticket_ack'
-  | 'privacy_request_ack';
+  | 'privacy_request_ack'
+  | 'girls_fitness'
+  | 'emoji_ack'
+  | 'closing_ack'
+  | 'correction_recovery'
+  | 'implicit_followup';
 
 export interface FastReplyResult {
   reply: string;
@@ -221,12 +227,29 @@ function pickNonRepeating(
     .slice(-4)
     .map((r) => r.trim())
     .filter(Boolean);
+  const failedPrints = new Set(
+    (resolved.nextState.failedReplyFingerprints ?? []).map((f) => f.trim().toLowerCase()).filter(Boolean)
+  );
+  const toFingerprint = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 96);
+  const isFailed = (opt: string) => {
+    const fp = toFingerprint(opt);
+    return fp.length > 0 && (failedPrints.has(fp) || failedPrints.has(opt.trim().slice(0, 80).toLowerCase()));
+  };
   const recentPrefixes = new Set(recentReplies.map((r) => r.slice(0, 120)));
   const lastReply = recentReplies[recentReplies.length - 1] ?? '';
   const lastOpener = lastReply.split(/[\s,!?.]+/)[0] ?? '';
 
+  const nonFailed = options.filter((opt) => !isFailed(opt));
+  const candidatePool = nonFailed.length > 0 ? nonFailed : options;
+
   // Prefer options that neither repeat a recent message, share high semantic overlap, nor open with the same word
-  const semanticallyFresh = options.filter((opt) => {
+  const semanticallyFresh = candidatePool.filter((opt) => {
     const trimmed = opt.trim();
     const opener = trimmed.split(/[\s,!?.]+/)[0] ?? '';
     if (recentPrefixes.has(trimmed.slice(0, 120))) return false;
@@ -238,7 +261,7 @@ function pickNonRepeating(
   if (semanticallyFresh.length > 0) {
     return pickVariant(semanticallyFresh, seedText, resolved.nextState.turnCount ?? 0);
   }
-  const freshAndVaried = options.filter((opt) => {
+  const freshAndVaried = candidatePool.filter((opt) => {
     const trimmed = opt.trim();
     const opener = trimmed.split(/[\s,!?.]+/)[0] ?? '';
     return !recentPrefixes.has(trimmed.slice(0, 120)) && (!lastOpener || opener !== lastOpener);
@@ -246,8 +269,8 @@ function pickNonRepeating(
   if (freshAndVaried.length > 0) {
     return pickVariant(freshAndVaried, seedText, resolved.nextState.turnCount ?? 0);
   }
-  const fresh = options.filter((opt) => !recentPrefixes.has(opt.trim().slice(0, 120)));
-  const pool = fresh.length > 0 ? fresh : options;
+  const fresh = candidatePool.filter((opt) => !recentPrefixes.has(opt.trim().slice(0, 120)));
+  const pool = fresh.length > 0 ? fresh : candidatePool;
   return pickVariant(pool, seedText, resolved.nextState.turnCount ?? 0);
 }
 
@@ -354,13 +377,26 @@ function buildObjectionReply(
           questionType: 'objection_followup',
         };
       }
+      if (resolved.nextState.shownFullPricing) {
+        return {
+          intent: 'objection_response',
+          reply: pickNonRepeating(
+            [
+              `${nameNote}מבין אותך, תקציב זה שיקול חשוב. בלי להעמיס עליך שוב במספרים — תרצה שנבדוק יחד מה הכי משתלם לפי כמות האימונים שלך בשבוע?`,
+              `${nameNote}לגמרי הוגן לבדוק שההוצאה מתאימה לך. כמה פעמים בשבוע אתה רואה את עצמך מגיע, כדי שאוכל לכוון אותך לאפשרות הכי משתלמת?`,
+            ],
+            resolved,
+            'too_expensive_already_shown'
+          ),
+          questionType: 'objection_followup',
+        };
+      }
       return {
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}מבין אותך לגמרי. יש לנו כמה מסלולים במחירים שונים — מ-335 ₪ לחודש בשנתי ועד 410 ₪ בחודשי גמיש, וגם כרטיסיית 10 כניסות ב-450 ₪. כמה פעמים בשבוע בערך אתה מתכנן להגיע?`,
-            `${nameNote}פייר לגמרי, חשוב שההוצאה תתאים לך. ככל שהמסלול ארוך יותר העלות החודשית יורדת (חודשי 410 ₪, תלת-חודשי 385 ₪, חצי-שנתי 360 ₪, שנתי 335 ₪). כמה פעמים בשבוע אתה רואה את עצמך מתאמן?`,
-            `${nameNote}לגמרי מובן שחשוב לך לבדוק עלויות לפני שמתחילים. אפשר להתחיל קטן עם אימון ניסיון ב-${TRIAL_PRICE_NIS} ₪ כדי לראות אם זה בכלל מרגיש שווה לך, בלי שום התחייבות. מה הכיוון שהכי מדבר אליך?`,
+            `${nameNote}מבין אותך לגמרי. המחירים משתנים לפי משך המסלול (מ-335 ₪ בשנתי ועד 410 ₪ בחודשי), ויש גם כרטיסייה ב-450 ₪. כמה פעמים בשבוע אתה מתכנן להגיע?`,
+            `${nameNote}לגמרי מובן שחשוב לך לבדוק עלויות לפני שמתחילים. אפשר גם להתחיל קטן כדי להרגיש אם זה מתאים לך. מה התקציב או התדירות שנוחים לך?`,
           ],
           resolved,
           'too_expensive'
@@ -485,15 +521,9 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}אין צורך להגיע בכושר מראש — מתאמנים לפי הקצב האישי ומקבלים התאמות תרגילים.${
-              trialAlreadyOffered
-                ? ' איזה סגנון אימון מעניין אותך — פונקציונלי, כוח, פילאטיס או קיקבוקס?'
-                : ` אפשר להתחיל מאימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪ כדי להרגיש את המקום לפני שמחליטים על מסלול.`
-            }`,
-            `${nameNote}המון מתאמנים מתחילים בלי רקע קודם. בלוח יש מגוון סגנונות (פונקציונלי, כוח, פילאטיס, קיקבוקס, טאבאטה ועיצוב). איזה סגנון נראה לך הכי מתאים להתחלה?`,
-            `${nameNote}מתאים גם למתחילים — לא מצפים מראש לכושר מסוים.${
-              trialAlreadyOffered ? ' תרצה לבדוק את שעות האימונים השבוע?' : ` אימון ניסיון ב-${TRIAL_PRICE_NIS} ₪ הוא הדרך הפשוטה לבדוק איך השיעורים מרגישים לך.`
-            }`,
+            `${nameNote}זה ממש בסדר, לא צריך להגיע בכושר כדי להתחיל. אפשר להתחיל בהדרגה ולהתקדם בקצב שלך.`,
+            `${nameNote}מבין לגמרי — הרבה מתחילים אצלנו מאפס ועם הזמן בונים ביטחון וכושר בקצב שנוח להם.`,
+            `${nameNote}אין שום ציפייה שתגיע כבר בכושר. מתחילים פשוט, עם התאמות לכל תרגיל, ולאט לאט מתחזקים.`,
           ],
           resolved,
           'beginner_new'
@@ -505,18 +535,14 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}אין אצלנו דרישה להגיע ברמה מסוימת — עובדים בהדרגה לפי היכולת של כל אחד.${
-              trialAlreadyOffered
-                ? ' איזה סוג אימון הכי נוח לך לנסות ראשון?'
-                : ` אפשר להתחיל משיעור ניסיון אחד (${TRIAL_PRICE_NIS} ₪) כדי לראות איך האווירה מרגישה.`
-            }`,
-            `${nameNote}מבין את החשש. לא מדובר בתחרות אלא באימון בקצב שלך. איזה סגנון הכי מדבר אליך להתחלה?`,
-            `${nameNote}הרבה מתחילים עם אותה תחושה. אפשר לבחור שיעור אחד שמרגיש לך נוח (למשל פילאטיס, עיצוב או פונקציונלי) ולהתקדם משם.`,
+            `${nameNote}לגמרי מבין את התחושה. אין צורך להגיע ברמה מסוימת או להכיר מראש — עובדים בהדרגה ובקצב שלך.`,
+            `${nameNote}זה חשש מאוד טבעי, ויש לא מעט שמגיעים לפעם הראשונה לבד. אף אחד לא שופט — מתחילים צעד קטן ורואים איך זה מרגיש.`,
+            `${nameNote}מבין אותך. לא מדובר בתחרות, אלא בהתאמה לקצב וליכולת שלך בכל אימון.`,
           ],
           resolved,
           'fear_of_failure'
         ),
-        questionType: 'trial_offer',
+        questionType: 'sales_discovery',
       };
     case 'just_looking':
       return {
@@ -537,9 +563,9 @@ function buildObjectionReply(
         intent: 'objection_response',
         reply: pickNonRepeating(
           [
-            `${nameNote}לא חייבים להתחייב לשנה. אפשר לבחור מנוי חודשי (410 ₪), כרטיסיית 10 כניסות (450 ₪, תוקף 3 חודשים), או להתחיל מאימון ניסיון (${TRIAL_PRICE_NIS} ₪). מה הכי מתאים לך?`,
-            `${nameNote}מבין אותך — בדיוק לכן יש גם מסלולים גמישים: כרטיסיית 10 כניסות ב-450 ₪ או מנוי חודשי ב-410 ₪, ואימון ניסיון ב-${TRIAL_PRICE_NIS} ₪ לפני החלטה.`,
-            `${nameNote}אם לא רוצים נעילה ארוכה, כרטיסייה (450 ₪ ל-3 חודשים) או מנוי חודשי (410 ₪) נותנים גמישות מלאה.`,
+            `${nameNote}מבין אותך. אם אתה לא בטוח לגבי התחייבות לשנה, אפשר לבדוק גם מסלול קצר יותר או אימון ניסיון.`,
+            `${nameNote}לגמרי פייר לחשוש מהתחייבות ארוכה. לא חייבים להתחיל בשנתי — יש גם אפשרויות קצרות וגמישות יותר.`,
+            `${nameNote}לא צריך להתחייב לשנה כדי להתחיל. כשתרצה, אפשר להסתכל על האפשרות הכי גמישה שמתאימה לך.`,
           ],
           resolved,
           'fear_of_commitment'
@@ -958,6 +984,31 @@ function tryBuildFastReplyInternal(params: {
     };
   }
 
+  // 0-pt. Personal Training inquiries ALWAYS flow through real handoff pipeline to Maya (never fast-replied with sales/pricing!)
+  if (resolved.isPersonalTrainingHandoff) {
+    return null;
+  }
+
+  // 0-gf. Girls' Fitness (אימוני כושר לילדות — כיתות ד׳–ו׳): laser-focused verified answer, zero adult pricing mixing!
+  if (resolved.isGirlsFitnessTopic && resolved.healthPainLevel === 'none' && !resolved.explicitHandoffRequested) {
+    const subType = resolved.girlsFitnessSubType ?? 'overview';
+    const isHandoffOffer =
+      subType === 'registration' ||
+      subType === 'spots_or_availability' ||
+      subType === 'trial' ||
+      (subType === 'age_fit' &&
+        Boolean(resolved.girlsFitnessAskedGrade) &&
+        !['ד', 'ה', 'ו'].includes(resolved.girlsFitnessAskedGrade!));
+    return {
+      intent: 'girls_fitness',
+      reply: `${getNaturalNamePrefix(resolved)}${buildGirlsFitnessAnswer(subType, {
+        askedGrade: resolved.girlsFitnessAskedGrade,
+        seed: resolved.nextState.turnCount ?? 0,
+      })}`,
+      questionType: isHandoffOffer ? 'explicit_handoff' : 'girls_fitness_followup',
+    };
+  }
+
   // 0a. Health, pain, injury, or red-flag symptoms — runs even on long messages > 220 chars!
   if (resolved.healthPainLevel !== 'none' && !resolved.explicitHandoffRequested) {
     const namePrefix = getNaturalNamePrefix(resolved);
@@ -994,13 +1045,217 @@ function tryBuildFastReplyInternal(params: {
     return null;
   }
 
-  // 0a-2. Bot-error apology — take ownership calmly without arguing
-  if (resolved.isBotErrorComplaint && !resolved.explicitHandoffRequested) {
+  // 0a-1. Emoji-only messages — ultra-short natural acknowledgment, zero sales pitch
+  if (resolved.isEmojiOnly && !resolved.explicitHandoffRequested) {
+    const isHeartOrPray = /[❤️🙏💙💜💗💕💖🥰😍🤗]/u.test(clean);
+    const isLaugh = /[😂🤣😄😁😆]/u.test(clean);
+    const options = isHeartOrPray
+      ? ['שמח לעזור!', 'בשמחה, תמיד כאן אם תצטרך משהו.']
+      : isLaugh
+        ? ['😄', 'כיף של אווירה.']
+        : ['👍', 'סגור, כאן אם תצטרך משהו.', 'שמח לעזור!'];
     return {
-      intent: 'bot_error_apology',
-      reply: `${getNaturalNamePrefix(resolved)}סליחה, פספסתי את מה שהתכוונת אליו קודם ולא עניתי לעניין. תכתוב לי בקצרה במה הכי חשוב לך שאעזור עכשיו, ואענה לך ישירות ולנקודה.`,
+      intent: 'emoji_ack',
+      reply: pickNonRepeating(options, resolved, clean || 'emoji'),
+      questionType: 'small_talk',
+    };
+  }
+
+  // 0a-1b. Closing or polite decline — respectful brief ack, zero reopening sales/menu/trial
+  if (
+    resolved.isClosingOrDecline &&
+    !resolved.explicitHandoffRequested &&
+    !resolved.isPricingTopic &&
+    !resolved.isLocationTopic &&
+    !resolved.isScheduleTopic &&
+    !resolved.isTrialPaymentLinkRequest
+  ) {
+    const isDecline = /(?:לא\s+מעוניי|לא\s+בשבילי|כרגע\s+לא|אולי\s+בהמשך|אבדוק\s+ואחזור|נראה\s+כבר)/i.test(clean);
+    const options = isDecline
+      ? [
+          `${getNaturalNamePrefix(resolved)}בסדר גמור, קח את הזמן.`,
+          `${getNaturalNamePrefix(resolved)}מובן לגמרי, בלי לחץ. אם בעתיד תרצה לבדוק משהו — אפשר לכתוב כאן.`,
+        ]
+      : [
+          `${getNaturalNamePrefix(resolved)}בסדר גמור, שיהיה המשך יום טוב.`,
+          `${getNaturalNamePrefix(resolved)}בכיף, אם יעלה עוד משהו אני כאן.`,
+        ];
+    return {
+      intent: 'closing_ack',
+      reply: pickNonRepeating(options, resolved, clean),
       questionType: 'general',
     };
+  }
+
+  // 0a-2. Specific customer correction recovery & bot-error apology — brief humble apology + exact answer only
+  if ((resolved.isBotErrorComplaint || resolved.correctionTarget !== null) && !resolved.explicitHandoffRequested) {
+    const namePrefix = getNaturalNamePrefix(resolved);
+    if (resolved.correctionTarget === 'trial_only') {
+      return {
+        intent: 'correction_recovery',
+        reply: `${namePrefix}צודק, סליחה על הבלבול. אימון ניסיון עולה ${TRIAL_PRICE_NIS} ₪.`,
+        questionType: 'general',
+      };
+    }
+    if (resolved.correctionTarget === 'location_only') {
+      return {
+        intent: 'correction_recovery',
+        reply: `${namePrefix}צודק, סליחה על הבלבול. אנחנו ב${STUDIO_LOCATION.streetAndNumber}, ${STUDIO_LOCATION.city}.`,
+        questionType: 'general',
+      };
+    }
+    if (resolved.correctionTarget === 'price_only') {
+      if (resolved.nextState.activeServiceContext === 'personal_training') {
+        return null;
+      }
+      if (resolved.nextState.activeServiceContext === 'girls_fitness') {
+        return {
+          intent: 'correction_recovery',
+          reply: `${namePrefix}צודק, סליחה על הבלבול. אימוני הכושר לילדות עולים 250 ₪ לחודש בהוראת קבע.`,
+          questionType: 'general',
+        };
+      }
+      return {
+        intent: 'correction_recovery',
+        reply: `${namePrefix}צודק, סליחה על הבלבול. מנוי חודשי גמיש הוא 410 ₪ לחודש, והשנתי יורד ל-335 ₪ לחודש.`,
+        questionType: 'general',
+      };
+    }
+    if (resolved.correctionTarget === 'schedule_only') {
+      if (resolved.nextState.activeServiceContext === 'girls_fitness') {
+        return {
+          intent: 'correction_recovery',
+          reply: `${namePrefix}צודק, סליחה על הבלבול. אימוני הכושר לילדות מתקיימים ביום שני בשעה 17:00 (50 דקות).`,
+          questionType: 'general',
+        };
+      }
+      return {
+        intent: 'correction_recovery',
+        reply: `${namePrefix}צודק, סליחה על הבלבול. תכתוב לי איזה יום מדויק מעניין אותך ואשלח רק את השעות של אותו יום.`,
+        questionType: 'schedule_day',
+      };
+    }
+    return {
+      intent: 'bot_error_apology',
+      reply: pickNonRepeating(
+        [
+          `${namePrefix}סליחה, פספסתי את מה שהתכוונת אליו קודם. תכתוב לי בקצרה מה הכי חשוב לך שאענה עכשיו, ואענה ישירות.`,
+          `${namePrefix}צודק, סליחה על חוסר הדיוק. במה בדיוק תרצה שאתמקד?`,
+        ],
+        resolved,
+        clean
+      ),
+      questionType: 'general',
+    };
+  }
+
+  // 0a-2b. Short implicit follow-ups ("זה כולל הכול?", "זה כולל התחייבות?", "לא הבנתי", "אפשר לנסות?")
+  if (
+    resolved.implicitFollowUpType !== null &&
+    !resolved.explicitHandoffRequested &&
+    !resolved.isMultiQuestion &&
+    !resolved.isPricingTopic &&
+    !resolved.isLocationTopic
+  ) {
+    const namePrefix = getNaturalNamePrefix(resolved);
+    const activeService = resolved.situation.activeService;
+    switch (resolved.implicitFollowUpType) {
+      case 'confused_clarify': {
+        const simplified =
+          activeService === 'girls_fitness'
+            ? 'בקצרה: אימוני הכושר לילדות (כיתות ד׳–ו׳) מתקיימים ביום שני ב-17:00 למשך 50 דקות, בעלות 250 ₪ לחודש בהוראת קבע.'
+            : resolved.prevTopic === 'pricing'
+              ? 'בקצרה: ככל שמשך המנוי ארוך יותר, המחיר החודשי יורד — בין 410 ₪ (חודשי) ל-335 ₪ (שנתי).'
+              : 'סליחה שלא הייתי ברור. תכתוב לי על מה הכי חשוב לך לקבל תשובה פשוטה — שעות, מחירים או ניסיון?';
+        return {
+          intent: 'implicit_followup',
+          reply: `${namePrefix}${simplified}`,
+          questionType: 'general',
+        };
+      }
+      case 'includes_all':
+        if (activeService === 'girls_fitness') {
+          return {
+            intent: 'implicit_followup',
+            reply: `${namePrefix}באימוני הכושר לילדות מדובר באימון השבועי ביום שני ב-17:00 (50 דקות) ב-250 ₪ לחודש. זה לא כולל את אימוני המבוגרים בסטודיו.`,
+            questionType: 'general',
+          };
+        }
+        return {
+          intent: 'implicit_followup',
+          reply: `${namePrefix}במסלולי המנוי מדובר בכניסה חופשית (UNLIMITED) לשיעורים בלוח הסטודיו. בכרטיסיית 10 כניסות מדובר ב-10 אימונים בתוקף ל-3 חודשים.`,
+          questionType: 'general',
+        };
+      case 'commitment_question':
+        return {
+          intent: 'implicit_followup',
+          reply: `${namePrefix}המנוי החודשי (410 ₪) והכרטיסייה (450 ₪) גמישים בלי התחייבות ארוכה. מסלולי 3, 6 ו-12 חודשים הם לתקופת ההתחייבות של אותו מסלול.`,
+          questionType: 'general',
+        };
+      case 'stop_or_cancel_question':
+        return {
+          intent: 'implicit_followup',
+          reply: `${namePrefix}את תנאי הביטול וההקפאה המדויקים לפי המסלול עדיף לבדוק מול הצוות כדי שלא אמסור מידע לא מדויק. תרצה שאעביר את השאלה לנציג?`,
+          questionType: 'explicit_handoff',
+        };
+      case 'total_cost_question': {
+        const plan = resolved.nextState.activePlan;
+        if (plan === 'quarterly' || plan === 'half_year' || plan === 'annual' || plan === 'monthly') {
+          const calc = calculateStudioPlanCost(plan);
+          if (calc) {
+            return {
+              intent: 'implicit_followup',
+              reply: `${namePrefix}ב${calc.label} זה ${calc.monthlyPrice} ₪ לחודש × ${calc.months} חודשים = ${calc.totalCost.toLocaleString('he-IL')} ₪ בסך הכול.`,
+              questionType: 'general',
+            };
+          }
+        }
+        if (plan === 'ten_pass') {
+          return {
+            intent: 'implicit_followup',
+            reply: `${namePrefix}כרטיסיית 10 כניסות יוצאת 450 ₪ בסך הכול (45 ₪ לאימון), בתוקף ל-3 חודשים.`,
+            questionType: 'general',
+          };
+        }
+        return {
+          intent: 'implicit_followup',
+          reply: `${namePrefix}המחיר תלוי במסלול שתבחר — תגיד אם אתה בודק חודשי, תלת-חודשי, חצי-שנתי, שנתי או כרטיסייה ואחשב לך בדיוק.`,
+          questionType: 'clarify_pricing',
+        };
+      }
+      case 'beginner_fit_question':
+        if (activeService === 'girls_fitness') {
+          return {
+            intent: 'implicit_followup',
+            reply: `${namePrefix}כן, אימוני הכושר לילדות מתאימים גם למתחילות בכיתות ד׳–ו׳, בקצב הדרגתי ומותאם לגיל.`,
+            questionType: 'general',
+          };
+        }
+        return {
+          intent: 'implicit_followup',
+          reply: `${namePrefix}כן, לא צריך להגיע בכושר מראש. עובדים בהדרגה עם התאמות לכל תרגיל, לפי הקצב שלך.`,
+          questionType: 'general',
+        };
+      case 'can_try_question':
+        if (activeService === 'girls_fitness') {
+          return {
+            intent: 'implicit_followup',
+            reply: `${namePrefix}אפשר להתחיל משיעור ניסיון לילדות ב-50 ₪ (שמתקזז בהצטרפות בהתאם לתנאים שנמסרו). תרצה שאעביר לנציג לבדיקת תיאום?`,
+            questionType: 'explicit_handoff',
+          };
+        }
+        return {
+          intent: 'implicit_followup',
+          reply: `${namePrefix}בטח, אפשר להתחיל מאימון ניסיון חד-פעמי ב-${TRIAL_PRICE_NIS} ₪ כדי להרגיש את המקום בלי התחייבות.`,
+          questionType: 'trial_offer',
+        };
+      case 'later_maybe':
+        return {
+          intent: 'closing_ack',
+          reply: `${namePrefix}בכיף, מתי שיתאים לך. אין לחץ בכלל.`,
+          questionType: 'general',
+        };
+    }
   }
 
   // 0a-3. Out-of-scope general questions — friendly redirect back to studio topics

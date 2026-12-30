@@ -1,12 +1,21 @@
-import { TRIAL_PAYMENT_URL, WEEKLY_SCHEDULE, type StudioInfoSubType } from './studioKnowledge.ts';
+import {
+  TRIAL_PAYMENT_URL,
+  WEEKLY_SCHEDULE,
+  type GirlsFitnessSubType,
+  type StudioInfoSubType,
+} from './studioKnowledge.ts';
 import type {
   ConversationQuestionType,
   ConversationStateRecord,
   CustomerLifecycleStage,
   CustomerMemoryFact,
   CustomerSegment,
+  EmotionalTone,
+  HumanSituationType,
   ObjectionType,
   SalesStage,
+  ShouldReplyMode,
+  SituationUnderstanding,
   StudioClassItem,
 } from '../shared/types.ts';
 
@@ -252,6 +261,7 @@ export type HealthPainLevel = 'none' | 'mild_pain' | 'injury_or_medical' | 'red_
 
 export type RankedIntentCategory =
   | 'prompt_injection'
+  | 'personal_training_handoff'
   | 'explicit_handoff'
   | 'safety_health'
   | 'bot_error_apology'
@@ -262,6 +272,7 @@ export type RankedIntentCategory =
   | 'request_status'
   | 'reschedule_empathy'
   | 'objection_hesitation'
+  | 'girls_fitness'
   | 'arbox_live_query'
   | 'pricing_query'
   | 'schedule_query'
@@ -333,7 +344,40 @@ export interface ResolvedTurnContext {
   memberInfoQuery: MemberInfoQueryType | null;
   privacyRequest: PrivacyRequestType | null;
   serviceIssueType: ServiceIssueType | null;
+  isPersonalTrainingHandoff: boolean;
+  isGirlsFitnessTopic: boolean;
+  girlsFitnessSubType: GirlsFitnessSubType | null;
+  girlsFitnessAskedGrade: string | null;
+  handoffReason: string | null;
+  // Situation Understanding & Listening Intelligence
+  isEmojiOnly: boolean;
+  isClosingOrDecline: boolean;
+  correctionTarget: CorrectionTarget | null;
+  explicitExperienceLevel: 'beginner' | 'returning' | 'experienced' | null;
+  implicitFollowUpType: ImplicitFollowUpType | null;
+  situation: SituationUnderstanding;
 }
+
+export type CorrectionTarget =
+  | 'trial_only'
+  | 'price_only'
+  | 'schedule_only'
+  | 'location_only'
+  | 'girls_fitness'
+  | 'personal_training'
+  | 'generic';
+
+export type ImplicitFollowUpType =
+  | 'includes_all'
+  | 'commitment_question'
+  | 'stop_or_cancel_question'
+  | 'total_cost_question'
+  | 'beginner_fit_question'
+  | 'can_try_question'
+  | 'confused_clarify'
+  | 'later_maybe'
+  | 'but_hesitation'
+  | 'not_sure_what_if';
 
 const NAME_STOP_WORDS = new Set([
   'חדש',
@@ -496,9 +540,167 @@ export function detectHealthPainContext(text: string): {
 
 export function detectBotErrorComplaint(text: string): boolean {
   const clean = normalizeHebrewText(text);
-  return /(?:לא\s+ענית(?:\s+לי)?\s+(?:על\s+)?מה\s+ששאלתי|זו\s+לא\s+התשובה|זה\s+לא\s+מה\s+ששאלתי|לא\s+קשור\s+למה\s+ששאלתי|ענית\s+לא\s+(?:קשור|לעניין)|אתה\s+לא\s+מבין\s+אותי|לא\s+הבנת\s+אותי|למה\s+(?:אתה\s+(?:שולח|נותן)|שלחת(?:\s+לי)?)(?:\s+את)?\s+(?:דוח|ה?אימון|ה?שיעור|זה|את\s+זה|לי)|שוב\s+אותה\s+תשובה|תענה\s+(?:כבר\s+)?על\s+מה\s+ששאלתי|טעית\s+בתשובה|התשובה\s+הקודמת\s+לא\s+עזרה)/i.test(
+  return /(?:לא\s+ענית(?:\s+לי)?\s+(?:על\s+)?מה\s+ששאלתי|זו\s+לא\s+התשובה|זה\s+לא\s+מה\s+ששאלתי|לא\s+לזה\s+התכוונתי|לא\s+קשור\s+למה\s+ששאלתי|זה\s+לא\s+קשור|ענית\s+לא\s+(?:קשור|לעניין)|אתה\s+לא\s+מבין(?:\s+אותי)?|לא\s+הבנת(?:\s+אותי)?|למה\s+(?:אתה\s+(?:שולח|נותן)|שלחת(?:\s+לי)?)(?:\s+את)?\s+(?:דוח|ה?אימון|ה?שיעור|זה|את\s+זה|לי)|שוב\s+אותה\s+תשובה|למה\s+אתה\s+חוזר\s+על\s+עצמך|אתה\s+חוזר\s+על\s+עצמך|תענה\s+(?:כבר\s+|רק\s+)?על\s+(?:מה\s+ששאלתי|השאלה)|תקרא\s+(?:שוב|מה\s+שכתבתי)|טעית\s+בתשובה|התשובה\s+הקודמת\s+לא\s+עזרה|ביקשתי\s+(?:רק|משהו\s+אחר)|לא\s+שאלתי\s+על\s+(?:מנוי|מחיר|מסלולים|זה)|כבר\s+אמרתי\s+לך|עזוב[,\s]+לא\s+משנה|עזוב\s+אותך)/i.test(
     clean
   );
+}
+
+/**
+ * Extracts what specific fact a customer is trying to correct the bot back to.
+ */
+export function detectCorrectionTarget(text: string): CorrectionTarget | null {
+  if (!detectBotErrorComplaint(text) && !detectSelfCorrection(text)) {
+    return null;
+  }
+  const clean = normalizeForIntentMatching(text);
+  if (/(?:אימון\s+אישי|מאמן\s+אישי|מאיה|פרטי|1\s*על\s*1)/i.test(clean)) return 'personal_training';
+  if (/(?:ילדות|ילדה|בת\s+שלי|בנות)/i.test(clean)) return 'girls_fitness';
+  if (/(?:רק\s+)?(?:ניסיון|נסיון|שיעור\s+ניסיון|אימון\s+ניסיון)/i.test(clean) && !/לא\s+שאלתי\s+על\s+(?:ה?ניסיון)/.test(clean)) {
+    return 'trial_only';
+  }
+  if (/(?:רק\s+)?(?:מחיר|עלות|כמה\s+עולה|כמה\s+זה)/i.test(clean) && !/לא\s+שאלתי\s+על\s+מחיר/.test(clean)) {
+    return 'price_only';
+  }
+  if (/(?:רק\s+)?(?:כתובת|איפה|מיקום)/i.test(clean)) return 'location_only';
+  if (/(?:רק\s+)?(?:שעות|מתי|יום|לוח)/i.test(clean)) return 'schedule_only';
+  return 'generic';
+}
+
+export function detectEmojiOnlyMessage(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const withoutSpaces = trimmed.replace(/\s+/g, '');
+  if (!withoutSpaces) return false;
+  return /^(?:\p{Extended_Pictographic}|\uFE0F|\u200D|\u{1F3FB}-\u{1F3FF})+$/u.test(withoutSpaces);
+}
+
+export function detectClosingOrDeclineMessage(text: string): boolean {
+  const clean = normalizeHebrewText(text);
+  if (!clean) return false;
+  return /^(?:ביי+|להתראות|לילה\s+טוב|שיהיה\s+יום\s+טוב|תודה\s+רבה|תודה\s+מלא|תודה|אין\s+בעיה|הבנתי|סבבה|סגור|מעולה|מצוין|אחלה|כרגע\s+לא|לא\s+כרגע|לא\s+מעוניי(?:ן|נת)(?:\s+כרגע)?|זה\s+לא\s+בשבילי|לא\s+מתאים(?:\s+לי)?(?:\s+כרגע)?|אולי\s+בהמשך|נראה\s+כבר|אבדוק\s+ואחזור|אני\s+אבדוק\s+ואחזור|נדבר\s+בהמשך|אחזור\s+אליך|עזוב\s+אותך|bye|thanks|thank\s+you|no\s+thanks|not\s+interested)[!.,\s😊👍🙏👋💪❤️😄👌]*$/i.test(
+    clean
+  );
+}
+
+export function detectExplicitExperienceLevel(
+  text: string
+): 'beginner' | 'returning' | 'experienced' | null {
+  const clean = normalizeForIntentMatching(text);
+  if (
+    /(?:מתחיל(?:ה)?|אף\s+פעם\s+לא\s+התאמנתי|לא\s+התאמנתי\s+(?:אף\s+פעם|מעולם|שנים|הרבה\s+זמן)|בלי\s+ניסיון|אין\s+לי\s+(?:כושר|ניסיון)|לא\s+בכושר|אפס\s+כושר|מאפס|חדש(?:ה)?\s+בתחום)/i.test(
+      clean
+    )
+  ) {
+    return 'beginner';
+  }
+  if (
+    /(?:כבר\s+מתאמ(?:ן|נת)\s+במקום\s+אחר|מנוי(?:ה)?\s+במקום\s+אחר|רשום(?:ה)?\s+בחדר\s+כושר\s+אחר|מתאמ(?:ן|נת)\s+(?:הרבה|קבוע|כמה\s+שנים))/i.test(
+      clean
+    )
+  ) {
+    return 'experienced';
+  }
+  if (/(?:חוזר(?:ת)?\s+להתאמן|חוזר(?:ת)?\s+אחרי\s+הפסקה|התאמנתי\s+פעם|הפסקתי\s+מזמן)/i.test(clean)) {
+    return 'returning';
+  }
+  return null;
+}
+
+export function detectImplicitFollowUpType(text: string): ImplicitFollowUpType | null {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return null;
+  if (/^(?:לא\s+הבנתי(?:\s+כלום)?|מה\s+הכוונה\??|אפשר\s+להסביר(?:\s+שוב|\s+יותר\s+פשוט)?\??|לא\s+ברור\??|תסביר\s+לי\s+קצת\??|יש\s+מצב\s+שתסביר\s+לי\s+קצת\??)[?!.,\s]*$/i.test(clean)) {
+    return 'confused_clarify';
+  }
+  if (/(?:זה\s+כולל\s+הכ(?:ו)?ל|מה\s+זה\s+כולל|כולל\s+את\s+כל\s+השיעורים|כולל\s+ה?חוגים)/i.test(clean)) {
+    return 'includes_all';
+  }
+  if (/(?:זה\s+כולל\s+התחייבות|יש\s+התחייבות|בלי\s+התחייבות\??|כמה\s+זמן\s+התחייבות)/i.test(clean)) {
+    return 'commitment_question';
+  }
+  if (/(?:מה\s+קורה\s+אם\s+(?:אני\s+)?מפסיק(?:ה)?|אפשר\s+להפסיק\s+באמצע|אם\s+אפסיק)/i.test(clean)) {
+    return 'stop_or_cancel_question';
+  }
+  if (/(?:כמה\s+זה\s+יוצא\s+בסוף|כמה\s+סה"?כ\s+יוצא|כמה\s+יוצא\s+בסה"?כ|מה\s+הסכום\s+הכולל)/i.test(clean)) {
+    return 'total_cost_question';
+  }
+  if (/(?:זה\s+מתאים\s+למתחילים|מתאים\s+למתחילים\??|גם\s+למי\s+שלא\s+בכושר)/i.test(clean)) {
+    return 'beginner_fit_question';
+  }
+  if (/^(?:ו?אפשר\s+לנסות|ו?יש\s+ניסיון|אפשר\s+להתנסות|אפשר\s+לבוא\s+לניסיון)[?!.,\s]*$/i.test(clean)) {
+    return 'can_try_question';
+  }
+  if (/^(?:אפשר\s+אחר\s+כך|אולי\s+אחר\s+כך|נראה\s+כבר|אולי\s+בהמשך)[?!.,\s]*$/i.test(clean)) {
+    return 'later_maybe';
+  }
+  if (/^כן[,\s]+אבל/i.test(clean)) {
+    return 'but_hesitation';
+  }
+  if (/(?:ומה\s+אם\s+אני\s+לא\s+בטוח|אם\s+לא\s+אהיה\s+בטוח|מה\s+אם\s+זה\s+לא\s+יתאים)/i.test(clean)) {
+    return 'not_sure_what_if';
+  }
+  return null;
+}
+
+export function detectEmotionalTone(params: {
+  text: string;
+  toneHint: ToneHint;
+  objection: ObjectionType | null;
+  isBotErrorComplaint: boolean;
+  isClosing: boolean;
+  isOptOut: boolean;
+  isEmojiOnly: boolean;
+  implicitFollowUp: ImplicitFollowUpType | null;
+}): EmotionalTone {
+  const clean = normalizeForIntentMatching(params.text);
+  if (params.isOptOut) return 'disinterested';
+  if (params.isEmojiOnly) return 'neutral';
+  if (/(?:כועס|כועסת|עצבני|עצבנית|חוצפה|בושה|זלזול|שירות\s+על\s+הפנים|רמאות|עוקץ|תביעה|אין\s+לי\s+כוח\s+לזה)/i.test(clean)) {
+    return 'angry';
+  }
+  if (params.isBotErrorComplaint || /(?:לא\s+מרוצה|התאכזבתי|שירות\s+גרוע|ממש\s+לא\s+בסדר|תלונה)/i.test(clean)) {
+    return /(?:לא\s+מרוצה|התאכזבתי|שירות\s+גרוע|תלונה)/i.test(clean) ? 'dissatisfied' : 'frustrated';
+  }
+  if (params.toneHint === 'frustrated') return 'frustrated';
+  if (params.implicitFollowUp === 'confused_clarify' || /(?:מבולבל|לא\s+הבנתי|לא\s+ברור)/i.test(clean)) {
+    return 'confused';
+  }
+  if (
+    params.objection === 'fear_of_failure' ||
+    params.objection === 'beginner_new' && /(?:לא\s+בכושר|מתבייש|חושש|מפחד|אפס\s+כושר)/i.test(clean) ||
+    /(?:מתבייש(?:ת)?|לא\s+מכיר(?:ה)?\s+אף\s+אחד|אני\s+קצת\s+חושש(?:ת)?)/i.test(clean)
+  ) {
+    return 'insecure';
+  }
+  if (
+    params.objection === 'fear_of_commitment' ||
+    params.objection === 'consistency_doubt' ||
+    params.objection === 'need_to_think' ||
+    params.implicitFollowUp === 'but_hesitation' ||
+    params.implicitFollowUp === 'not_sure_what_if' ||
+    /(?:מתלבט|לא\s+יודע\.\.\.|לא\s+בטוח|קצת\s+חושש|מפחד)/i.test(clean)
+  ) {
+    return 'hesitant';
+  }
+  if (params.isClosing || /(?:לא\s+בשבילי|כרגע\s+לא|לא\s+מעוניי(?:ן|נת))/i.test(clean)) {
+    return /(?:לא\s+בשבילי|לא\s+מעוניי(?:ן|נת))/i.test(clean) ? 'disinterested' : 'closing';
+  }
+  if (params.toneHint === 'playful' || /חחח|😂|🤣|😄/.test(clean)) return 'humorous';
+  if (params.toneHint === 'excited' || /(?:יאללה|קטלני|אש|ממש\s+בא\s+לי|מתרגש|וואלה\s+נשמע\s+טוב|נשמע\s+מדהים)/i.test(clean)) {
+    return 'excited';
+  }
+  if (clean.includes('?') || /(?:סקרן|מעניין|איך|מתי|כמה|איפה|מה\s+יש)/i.test(clean)) return 'curious';
+  return 'neutral';
+}
+
+export function recordFailedReplyFingerprint(
+  state: ConversationStateRecord,
+  badReply: string
+): ConversationStateRecord {
+  const fp = badReply.trim().slice(0, 140).toLowerCase();
+  if (!fp) return state;
+  const list = Array.from(new Set([...(state.failedReplyFingerprints ?? []), fp])).slice(-12);
+  return { ...state, failedReplyFingerprints: list };
 }
 
 export function detectOutOfScopeQuery(text: string): boolean {
@@ -535,6 +737,114 @@ export function detectBackgroundClassMention(text: string): boolean {
   return /(?:אני\s+(?:רשום|רשומה|נרשמתי|מגיע|מגיעה|אמור|אמורה)|רשום\s+ל|רשומה\s+ל|נרשמתי\s+ל|יש\s+לי\s+(?:אימון|שיעור)|מתלבט(?:ת)?\s+אם\s+(?:להגיע|לבוא)|לא\s+בטוח(?:ה)?\s+אם\s+(?:להגיע|לבוא)|לא\s+יודע(?:ת)?\s+אם\s+(?:להגיע|לבוא)|אולי\s+אבטל|חושב(?:ת)?\s+לבטל|התכוונתי\s+להגיע)/.test(
     clean
   );
+}
+
+/**
+ * Detects inquiries about personal training / private coaching / Maya directly.
+ * Excludes unrelated uses of "אישי/אישית" (e.g., "פרטים אישיים", "שאלה אישית").
+ */
+export function detectPersonalTrainingIntent(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return false;
+
+  // Strip non-PT phrases that contain "אישי/אישית/אישיים" so they never trigger false positives
+  const stripped = clean
+    .replace(
+      /(?:פרטים|מידע|נתונים)\s+אישיים|(?:שאלה|פנייה|פניה|הודעה|סיבה|בעיה|תשובה|המלצה|מדיניות|בקשה|העדפה|תחושה|חוויה)\s+אישית|(?:ניסיון|נסיון|קצב|טעם|יחס|דוא["״]?ל|אימייל|מייל|חשבון|מספר|ת["״]?ז|כרטיס)\s+אישי|באופן\s+אישי|לפי\s+קצב\s+אישי|בצורה\s+אישית/gi,
+      ' '
+    )
+    .trim();
+  if (!stripped) return false;
+
+  const ptRegex =
+    /(?:א(?:י)?מון\s+אישי|אי?מוני(?:ם)?\s+אישי?ים|מאמ[ןנ]ת?\s+אישי(?:ת|ים)?|אימון\s+פרטי|אימונים\s+פרטיים|אימון\s+פרטני|אימונים\s+פרטניים|מאמן\s+צמוד|מאמנת\s+צמודה|ליווי\s+אישי|אחד\s+על\s+אחד|אחת\s+על\s+אחת|1\s*(?:על|\/|:|-)\s*1|1on1|(?:1|one)[\s-]+on[\s-]+(?:1|one)|personal\s+train(?:ing|er)|private\s+train(?:ing|er|ing\s+session)|private\s+coach|(?<![a-z])pt(?![a-z])|(?:לדבר|שיחה|אימון|פגישה|לתאם|לקבוע|פרטים|לחזור|להעביר|להתייעץ|קשר)\s+(?:עם|אל|אצל|מול)\s+מא?יה|מאיה\s+(?:מאמנת|אימון\s+אישי|פנויה|זמינה)|אימון\s+עם\s+מאיה)/i;
+
+  return ptRegex.test(stripped);
+}
+
+/**
+ * Detects inquiries about Girls' Fitness (אימוני כושר לילדות — כיתות ד׳–ו׳).
+ */
+export function detectGirlsFitnessIntent(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return false;
+
+  // Explicit regular adult Pilates/Kickbox/etc. for adults is NOT girls' fitness
+  if (/(?:למבוגרים|מבוגר|בשבילי\s+אני\s+רוצה\s+(?:פילאטיס|קיקבוקס|טאבאטה))/i.test(clean) && !/(?:ילדה|ילדות|בת\s+שלי|בנות|כיתה)/i.test(clean)) {
+    return false;
+  }
+
+  return /(?:אי?מונ(?:י|ים)?\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?(?:ילדות|ילדת|בנות)|אי?מון\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?(?:ילדה|ילדות|ילדת|בנות)|(?:ניסיון|נסיון)\s+ל?(?:ילדה|ילדות|ילדת|בנות|בת\s+שלי)|כושר\s+ל?(?:ילדות|ילדת|ילדה|בנות|ילדים)|חוג\s+(?:כושר\s+)?ל?(?:ילדות|ילדת|ילדה|בנות|ילדים)|אי?מונ(?:י|ים)?\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?ילדים|אי?מון\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?ילדים|אימון\s+ל?בת\s+שלי|חוג\s+ל?בת\s+שלי|משהו\s+ל?(?:ילדה|בת\s+שלי|בנות|ילדות)|(?:ה?ילדה|ה?בת)\s+שלי\s+(?:רוצה|מחפשת|אוהבת|בכיתה)|(?:ילדה|ילדות|בנות|ל?בת)\s+בכיתה\s*[א-ט]|כיתות\s+ד[׳'"]?\s*[-–—]\s*ו[׳'"]?|girls?\s*(?:fitness|training|class|workout)|kids?\s*(?:fitness|training|class|workout)|training\s+for\s+(?:girls?|my\s+daughter|kids?)|class(?:es)?\s+for\s+(?:girls?|kids?))/i.test(
+    clean
+  );
+}
+
+/**
+ * Extracts whether the user is asking a short follow-up that belongs inside an active Girls' Fitness context.
+ */
+function isGirlsFitnessFollowUpSignal(clean: string): boolean {
+  return /(?:וכמה|כמה\s+זה|כמה\s+עולה|מחיר|עלות|תשלום|הוראת\s+קבע|איך\s+משלמים|ניסיון|נסיון|מתקזז|קיזוז|באיזה\s+יום|איזה\s+יום|באיזו\s+שעה|באיזה\s+שעה|מתי|כמה\s+זמן|משך|אורך|איפה|כתובת|מיקום|גדרה|מה\s+עושים|תכנים|מה\s+כולל|איך\s+נרשמים|איך\s+רושמים|לרשום|להירשם|להרשם|הרשמה|רישום|יש\s+מקום|נשאר\s+מקום|פנוי|מקומות|מתאים\s+ל|מתאימה\s+ל|כיתה\s*[א-ט]|גיל|כל\s+הפרטים|עוד\s+פרטים|פרטים\s+נוספים|כן|בטח|מעולה|ספר\s+לי\s+עוד|price|cost|when|where|trial|how\s+much|how\s+long|grade)/i.test(
+    clean
+  );
+}
+
+/**
+ * Detects an explicit switch from Girls' Fitness back to the regular adult studio.
+ */
+export function detectExplicitAdultSwitch(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return false;
+  if (detectGirlsFitnessIntent(clean)) return false;
+  return /(?:למבוגרים|מנוי\s+(?:רגיל|חודשי|תלת[- ]?חודשי|חצי[- ]?שנתי|שנתי)|כרטיסי(?:יה|יית|ית)\s*10|כרטיסיית\s+כניסות|unlimited|open\s*gym|פילאטיס|קיק\s*בוקס|טאבאטה|אימון\s+פונקציונלי|כוח\s+תחנות|עיצוב\s+ישבן|בשבילי|עבורי|לעצמי|לנו\s+המבוגרים|אימונים\s+רגילים|הסטודיו\s+הרגיל)/i.test(
+    clean
+  );
+}
+
+/**
+ * Classifies the exact sub-question asked about Girls' Fitness so replies stay short and laser-focused.
+ */
+export function detectGirlsFitnessSubType(text: string): {
+  subType: GirlsFitnessSubType;
+  askedGrade: string | null;
+} {
+  const clean = normalizeForIntentMatching(text);
+  const gradeMatch = clean.match(/כיתה\s*(י[אב]|[אבגדהוזחט])[׳'"]?(?![א-ת])/);
+  const askedGrade = gradeMatch ? gradeMatch[1] : null;
+
+  if (/(?:כל\s+הפרטים|פירוט\s+מלא|הכל\s+עליהם|כל\s+מה\s+שצריך\s+לדעת|שלח\s+לי\s+הכל|full\s+details|everything)/i.test(clean)) {
+    return { subType: 'full', askedGrade };
+  }
+  if (/(?:יש\s+מקום|נשאר\s+מקום|מקומות\s+פנויים|פנוי\s+לה|מלא\??|עוד\s+מקום|כמה\s+(?:בנות|ילדות)\s+(?:יש|רשומות)|האם\s+יש\s+מקום)/i.test(clean)) {
+    return { subType: 'spots_or_availability', askedGrade };
+  }
+  if (/(?:איך\s+נרשמים|איך\s+רושמים|רוצה\s+לרשום|לרשום\s+את|תרשום\s+את|תרשמי\s+את|איך\s+מצטרפים|רוצה\s+להירשם|להרשם|להירשם|הרשמה|רישום|הצטרפות)/i.test(clean)) {
+    return { subType: 'registration', askedGrade };
+  }
+  if (/(?:ניסיון|נסיון|התנסות|מתקזז|קיזוז|trial)/i.test(clean)) {
+    return { subType: 'trial', askedGrade };
+  }
+  if (/(?:כמה\s+זמן|אורך|משך|duration|how\s+long)/i.test(clean)) {
+    return { subType: 'duration', askedGrade };
+  }
+  if (/(?:הוראת\s+קבע|איך\s+משלמים|אופן\s+התשלום|צורת\s+תשלום|באשראי|בביט|במזומן|לשלם)/i.test(clean)) {
+    return { subType: 'payment', askedGrade };
+  }
+  if (/(?:כמה\s+(?:עולה|עולים|עולות|זה)|מחיר|עלות|תעריף|עולה|עולים|עולות|כסף|price|cost|how\s+much)/i.test(clean)) {
+    return { subType: 'price', askedGrade };
+  }
+  if (/(?:איפה|כתובת|מיקום|באיזה\s+רחוב|איך\s+מגיעים|where|location|address)/i.test(clean)) {
+    return { subType: 'location', askedGrade };
+  }
+  if (/(?:באיזה\s+יום|איזה\s+יום|באיזו\s+שעה|באיזה\s+שעה|(?<![א-ת])מתי(?![א-ת])|(?<![א-ת])שעות(?![א-ת])|(?<![א-ת])ימים(?![א-ת])|יום\s+ושעה|schedule|when|what\s+day|what\s+time)/i.test(clean)) {
+    return { subType: 'schedule', askedGrade };
+  }
+  if (/(?:מה\s+עושים|מה\s+כולל|איזה\s+סוג|תכנים|על\s+מה\s+עובדים|אופי|מה\s+יש\s+באימון|קואורדינציה|ביטחון\s+עצמי|what\s+do\s+they\s+do)/i.test(clean)) {
+    return { subType: 'content', askedGrade };
+  }
+  if (askedGrade || /(?:מתאים\s+ל|מתאימה\s+ל|לאילו\s+גילאים|איזה\s+גיל|גילאים|בת\s+כמה|grade|age)/i.test(clean)) {
+    return { subType: 'age_fit', askedGrade };
+  }
+  return { subType: 'overview', askedGrade };
 }
 
 /**
@@ -620,6 +930,7 @@ export function detectStudioInfoIntent(text: string): StudioInfoSubType | null {
 
 export function rankTurnIntent(signals: {
   isPromptInjectionSuspected: boolean;
+  isPersonalTrainingHandoff?: boolean;
   handoffConfirmedNow: boolean;
   healthPainLevel: HealthPainLevel;
   isBotErrorComplaint: boolean;
@@ -630,6 +941,7 @@ export function rankTurnIntent(signals: {
   isRequestStatusQuery: boolean;
   isRescheduleRequest: boolean;
   detectedObjection: ObjectionType | null;
+  isGirlsFitnessTopic?: boolean;
   isBackgroundClassMention: boolean;
   isPricingTopic: boolean;
   isPlanComparison: boolean;
@@ -647,6 +959,7 @@ export function rankTurnIntent(signals: {
 } {
   const ranked: RankedIntentCategory[] = [];
   if (signals.isPromptInjectionSuspected) ranked.push('prompt_injection');
+  if (signals.isPersonalTrainingHandoff) ranked.push('personal_training_handoff');
   if (signals.handoffConfirmedNow) ranked.push('explicit_handoff');
   if (signals.healthPainLevel !== 'none') ranked.push('safety_health');
   if (signals.isBotErrorComplaint) ranked.push('bot_error_apology');
@@ -657,10 +970,13 @@ export function rankTurnIntent(signals: {
   if (signals.existingServiceTopic) ranked.push('existing_service');
   if (signals.isRescheduleRequest) ranked.push('reschedule_empathy');
   if (signals.detectedObjection) ranked.push('objection_hesitation');
+  if (signals.isGirlsFitnessTopic) ranked.push('girls_fitness');
   if (signals.isLocationTopic) ranked.push('location_query');
   if (signals.isStudioInfoTopic) ranked.push('studio_info');
   if (
     signals.hasExplicitArboxIntent &&
+    !signals.isPersonalTrainingHandoff &&
+    !signals.isGirlsFitnessTopic &&
     signals.healthPainLevel === 'none' &&
     !signals.isBackgroundClassMention &&
     !signals.isBotErrorComplaint &&
@@ -690,6 +1006,7 @@ export function rankTurnIntent(signals: {
   const primaryIntent = ranked[0]!;
   const arboxBlockingPrimary = new Set<RankedIntentCategory>([
     'prompt_injection',
+    'personal_training_handoff',
     'explicit_handoff',
     'safety_health',
     'bot_error_apology',
@@ -700,12 +1017,15 @@ export function rankTurnIntent(signals: {
     'existing_service',
     'reschedule_empathy',
     'objection_hesitation',
+    'girls_fitness',
     'location_query',
     'studio_info',
     'out_of_scope',
   ]);
   const allowArboxLookup =
     !arboxBlockingPrimary.has(primaryIntent) &&
+    !signals.isPersonalTrainingHandoff &&
+    !signals.isGirlsFitnessTopic &&
     signals.healthPainLevel === 'none' &&
     !signals.isBackgroundClassMention &&
     !signals.isBotErrorComplaint &&
@@ -1154,7 +1474,7 @@ export function detectObjection(text: string): ObjectionType | null {
     return 'no_time';
   }
   if (
-    /(?:מפחד(?:ת)?\s+שלא\s+אצליח|פוחד(?:ת)?\s+שלא\s+אצליח|חושש(?:ת)?\s+שלא\s+אצליח|מפחד(?:ת)?\s+(?:להגיע|להתחיל)|פוחד(?:ת)?\s+(?:להגיע|להתחיל)|חושש(?:ת)?\s+להתחיל|לא\s+אעמוד\s+בקצב|מתבייש(?:ת)?|להתפדח|מביך\s+אותי|שלא\s+יצחקו|אפס\s+כושר|מתקשה\s+התחלה|חושש(?:ת)?\s+שזה\s+קשה)/i.test(
+    /(?:מפחד(?:ת)?\s+שלא\s+אצליח|פוחד(?:ת)?\s+שלא\s+אצליח|חושש(?:ת)?\s+שלא\s+אצליח|מפחד(?:ת)?\s+(?:להגיע|להתחיל)|פוחד(?:ת)?\s+(?:להגיע|להתחיל)|חושש(?:ת)?\s+להתחיל|אני\s+קצת\s+חושש(?:ת)?|לא\s+אעמוד\s+בקצב|מתבייש(?:ת)?(?:\s+להגיע|\s+לבוא)?(?:\s+לבד)?|לא\s+מכיר(?:ה)?\s+אף\s+אחד|להתפדח|מביך\s+אותי|שלא\s+יצחקו|אפס\s+כושר|מתקשה\s+התחלה|חושש(?:ת)?\s+שזה\s+קשה|לא\s+יודע(?:ת)?\s+איך\s+להתחיל|רוצה\s+להתחיל\s+אבל\s+לא\s+יודע(?:ת)?\s+איך)/i.test(
       clean
     )
   ) {
@@ -1166,6 +1486,9 @@ export function detectObjection(text: string): ObjectionType | null {
     )
   ) {
     return 'beginner_new';
+  }
+  if (/(?:רוצה\s+לראות\s+קודם\s+איך\s+המקום|אולי\s+בהמשך|אבדוק\s+ואחזור|אני\s+אבדוק\s+ואחזור|נראה\s+כבר|לא\s+בטוח(?:ה)?\s+שזה\s+מתאים|זה\s+לא\s+בשבילי)/i.test(clean)) {
+    return 'just_looking';
   }
 
   return null;
@@ -1845,39 +2168,98 @@ export function resolveTurnContext(
   const isBackgroundClassMention = detectBackgroundClassMention(clean);
   const isExplicitLinkResend = detectExplicitLinkResendRequest(clean);
 
-  const reschedule = healthPain.level === 'none'
-    ? detectRescheduleContext(clean)
-    : { isReschedule: false, missedDay: null, targetDay: null };
+  const isPromptInjectionSuspected = detectPromptInjectionAttempt(clean);
+  const isPersonalTrainingHandoff =
+    !isPromptInjectionSuspected && detectPersonalTrainingIntent(clean);
+  const prevServiceContext = isStaleContextReset ? null : (prevState.activeServiceContext ?? null);
+  const explicitGirlsFitness = detectGirlsFitnessIntent(clean);
+  const explicitAdultSwitch = detectExplicitAdultSwitch(clean);
+  const isExistingServiceEarly = Boolean(detectExistingServiceTopic(clean));
+  const prevQuestionTypeEarly = isStaleContextReset ? null : (prevState.lastQuestionType ?? null);
+  const isAffirmativeEarly = detectAffirmative(clean);
+  const isConfirmingPendingHandoff =
+    Boolean(prevState.awaitingHandoffConfirm) &&
+    !isStaleContextReset &&
+    (prevQuestionTypeEarly === 'explicit_handoff' || prevQuestionTypeEarly === 'girls_fitness_followup') &&
+    isAffirmativeEarly &&
+    !/(?:מחיר|עלות|כמה|יום|שעה|מתי|זמן|משך|איפה|כתובת|מיקום|ניסיון|נסיון|מתאים|כיתה|תוכן|מה\s+עושים)/i.test(clean);
+  const isGirlsFitnessContextFollowUp =
+    !isPromptInjectionSuspected &&
+    !isPersonalTrainingHandoff &&
+    !explicitAdultSwitch &&
+    !isExistingServiceEarly &&
+    !isConfirmingPendingHandoff &&
+    prevServiceContext === 'girls_fitness' &&
+    isGirlsFitnessFollowUpSignal(clean);
+  const isGirlsFitnessTopic =
+    !isPromptInjectionSuspected &&
+    !isPersonalTrainingHandoff &&
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    (explicitGirlsFitness || isGirlsFitnessContextFollowUp);
+  const girlsFitnessParsed = isGirlsFitnessTopic
+    ? detectGirlsFitnessSubType(clean)
+    : { subType: null, askedGrade: null };
+  const girlsFitnessSubType = girlsFitnessParsed.subType;
+  const girlsFitnessAskedGrade = girlsFitnessParsed.askedGrade;
+
+  const isSpecialServiceActive = isPersonalTrainingHandoff || isGirlsFitnessTopic;
+
+  const reschedule =
+    healthPain.level === 'none' && !isSpecialServiceActive
+      ? detectRescheduleContext(clean)
+      : { isReschedule: false, missedDay: null, targetDay: null };
   const relDay = detectRelativeDay(clean);
-  const rawMentionedDay = detectDayMention(clean);
+  const rawMentionedDay = isSpecialServiceActive ? null : detectDayMention(clean);
   const mentionedDay =
-    healthPain.level !== 'none' || isBotErrorComplaint || isBackgroundClassMention
+    healthPain.level !== 'none' || isBotErrorComplaint || isBackgroundClassMention || isSpecialServiceActive
       ? null
       : reschedule.isReschedule
         ? (reschedule.targetDay ?? rawMentionedDay)
         : rawMentionedDay;
-  const detectedPlan = healthPain.level !== 'none' ? null : detectPricingPlan(clean);
-  const isPricingTopic = healthPain.level === 'none' && !isBotErrorComplaint && detectPricingIntent(clean, prevState);
-  const isPlanComparison = healthPain.level === 'none' && !isBotErrorComplaint && detectPlanComparison(clean);
+  const detectedPlan =
+    healthPain.level !== 'none' || isSpecialServiceActive ? null : detectPricingPlan(clean);
+  const isPricingTopic =
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isSpecialServiceActive &&
+    detectPricingIntent(clean, prevState);
+  const isPlanComparison =
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isSpecialServiceActive &&
+    detectPlanComparison(clean);
   const isScheduleTopic =
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isBackgroundClassMention &&
+    !isSpecialServiceActive &&
     (detectScheduleIntent(clean) || Boolean(mentionedDay) || reschedule.isReschedule);
-  const isLocationTopic = healthPain.level === 'none' && !isBotErrorComplaint && detectLocationIntent(clean);
+  const isLocationTopic =
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isSpecialServiceActive &&
+    detectLocationIntent(clean);
   const locationSubType = isLocationTopic ? detectLocationSubType(clean) : null;
   const studioInfoSubType =
-    healthPain.level === 'none' && !isBotErrorComplaint && !isOutOfScope
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isOutOfScope &&
+    !isSpecialServiceActive
       ? detectStudioInfoIntent(clean)
       : null;
-  const isStudioInfoTopic = Boolean(studioInfoSubType) && !isLocationTopic;
-  const isRequestStatusQuery = healthPain.level === 'none' && !isBotErrorComplaint && detectRequestStatusIntent(clean);
-  const existingServiceTopic = detectExistingServiceTopic(clean);
-  const isAbsenceReturn = healthPain.level === 'none' && detectAbsenceReturn(clean);
-  const memberInfoQuery = healthPain.level === 'none' ? detectMemberInfoQuery(clean) : null;
+  const isStudioInfoTopic = Boolean(studioInfoSubType) && !isLocationTopic && !isSpecialServiceActive;
+  const isRequestStatusQuery =
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isPersonalTrainingHandoff &&
+    detectRequestStatusIntent(clean);
+  const existingServiceTopic = isPersonalTrainingHandoff ? null : detectExistingServiceTopic(clean);
+  const isAbsenceReturn = healthPain.level === 'none' && !isSpecialServiceActive && detectAbsenceReturn(clean);
+  const memberInfoQuery = healthPain.level === 'none' && !isSpecialServiceActive ? detectMemberInfoQuery(clean) : null;
   const privacyRequest = detectPrivacyRequest(clean);
-  const serviceIssueType = healthPain.level === 'none' ? detectComplaintOrServiceIssue(clean) : null;
-  const detectedGoal = healthPain.level === 'none' ? detectCustomerGoal(clean) : null;
+  const serviceIssueType = healthPain.level === 'none' && !isPersonalTrainingHandoff ? detectComplaintOrServiceIssue(clean) : null;
+  const detectedGoal = healthPain.level === 'none' && !isSpecialServiceActive ? detectCustomerGoal(clean) : null;
   const isExistingMemberSignal =
     detectExistingMemberIntent(clean) ||
     isRequestStatusQuery ||
@@ -1899,29 +2281,40 @@ export function resolveTurnContext(
     !isBotErrorComplaint &&
     !isStudioInfoTopic &&
     !isExistingMember &&
+    !isSpecialServiceActive &&
     (detectTrialPaymentLinkIntent(clean, prevState) || (isExplicitLinkResend && Boolean(prevState.trialLinkSent)));
-  const detectedPriceAmount = healthPain.level === 'none' ? detectBarePriceMention(clean) : null;
+  const detectedPriceAmount = healthPain.level === 'none' && !isSpecialServiceActive ? detectBarePriceMention(clean) : null;
   const isTrialOrBooking =
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isBackgroundClassMention &&
     !isStudioInfoTopic &&
+    !isSpecialServiceActive &&
     (detectTrialOrBookingIntent(clean) || isTrialPaymentLinkRequest);
   const isAffirmative = detectAffirmative(clean);
   const isNegative = detectNegative(clean);
   const isPositiveMomentum =
-    healthPain.level === 'none' && !isBotErrorComplaint && !isStudioInfoTopic && detectPositiveMomentum(clean);
-  const isDiscountRequest = healthPain.level === 'none' && !isBotErrorComplaint && detectDiscountRequest(clean);
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isStudioInfoTopic &&
+    !isSpecialServiceActive &&
+    detectPositiveMomentum(clean);
+  const isDiscountRequest =
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isSpecialServiceActive &&
+    detectDiscountRequest(clean);
   const isShortMessage = clean.length <= 28;
-  const explicitHandoffRequested = detectExplicitHandoffRequest(clean);
-  const detectedObjection = healthPain.level === 'none' && !isStudioInfoTopic ? detectObjection(clean) : null;
-  const detectedClassTypes = detectInterestedClassTypes(clean);
+  const explicitHandoffRequested = detectExplicitHandoffRequest(clean) || isPersonalTrainingHandoff;
+  const detectedObjection =
+    healthPain.level === 'none' && !isStudioInfoTopic && !isSpecialServiceActive ? detectObjection(clean) : null;
+  const detectedClassTypes = isSpecialServiceActive ? [] : detectInterestedClassTypes(clean);
   const detectedName = detectCustomerName(clean);
-  const isPromptInjectionSuspected = detectPromptInjectionAttempt(clean);
   const toneHint = detectToneHint(clean);
   const isComplaint = toneHint === 'frustrated' || isBotErrorComplaint;
   const isUnclearMessage =
     !explicitHandoffRequested &&
+    !isSpecialServiceActive &&
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isOutOfScope &&
@@ -1959,6 +2352,9 @@ export function resolveTurnContext(
   let pendingHandoffItem = isStaleContextReset ? null : prevState.pendingHandoffItem;
   let awaitingHandoffConfirm = false;
   let handoffConfirmedNow = false;
+  let handoffReason: string | null = null;
+  let nextActiveServiceContext: 'regular_studio' | 'girls_fitness' | 'personal_training' | null =
+    prevServiceContext;
 
   const concretePlanKeys = new Set<PricingPlanKey>([
     'trial',
@@ -1995,9 +2391,28 @@ export function resolveTurnContext(
       ? detectClassSelection(clean, offeredItems)
       : null;
 
-  if (explicitHandoffRequested) {
+  if (isPersonalTrainingHandoff) {
     handoffConfirmedNow = true;
     awaitingHandoffConfirm = false;
+    nextTopic = 'personal_training_handoff';
+    nextActiveServiceContext = 'personal_training';
+    nextActivePlan = null;
+    pendingHandoffItem = 'אימונים אישיים — מיועד לטיפול של מאיה (personal_training_handoff)';
+    handoffReason = 'personal_training_handoff';
+    if (prevTopic && prevTopic !== 'personal_training_handoff') topicSwitched = true;
+  } else if (explicitHandoffRequested) {
+    handoffConfirmedNow = true;
+    awaitingHandoffConfirm = false;
+    handoffReason = 'explicit_handoff';
+  } else if (isGirlsFitnessTopic) {
+    if (prevTopic && prevTopic !== 'girls_fitness') topicSwitched = true;
+    nextTopic = 'girls_fitness';
+    nextActiveServiceContext = 'girls_fitness';
+    nextActivePlan = null;
+    pendingHandoffItem =
+      girlsFitnessSubType === 'registration' || girlsFitnessSubType === 'spots_or_availability' || girlsFitnessSubType === 'trial'
+        ? 'אימוני כושר לילדות (כיתות ד׳–ו׳) — תיאום דרך הורה/אפוטרופוס'
+        : null;
   } else if (
     healthPain.level !== 'none'
   ) {
@@ -2010,7 +2425,7 @@ export function resolveTurnContext(
   } else if (
     prevState.awaitingHandoffConfirm &&
     !isStaleContextReset &&
-    prevQuestionType === 'explicit_handoff' &&
+    (prevQuestionType === 'explicit_handoff' || prevQuestionType === 'girls_fitness_followup') &&
     isAffirmative &&
     !isPricingTopic &&
     !isLocationTopic &&
@@ -2018,38 +2433,50 @@ export function resolveTurnContext(
   ) {
     handoffConfirmedNow = true;
     awaitingHandoffConfirm = false;
+    handoffReason =
+      prevServiceContext === 'girls_fitness' ? 'girls_fitness_registration' : 'explicit_handoff';
   } else if (existingServiceTopic && !explicitHandoffRequested) {
     if (prevTopic && prevTopic !== 'existing_member_service') topicSwitched = true;
     nextTopic = 'existing_member_service';
+    nextActiveServiceContext = 'regular_studio';
     nextActivePlan = null;
     pendingHandoffItem = null;
   } else if (isLocationTopic && !isPricingTopic && !isScheduleTopic && !isTrialPaymentLinkRequest) {
     if (prevTopic && prevTopic !== 'location') topicSwitched = true;
     nextTopic = 'location';
+    if (explicitAdultSwitch) nextActiveServiceContext = 'regular_studio';
     pendingHandoffItem = null;
   } else if (isStudioInfoTopic) {
     if (prevTopic && prevTopic !== 'studio_info') topicSwitched = true;
     nextTopic = 'studio_info';
+    nextActiveServiceContext = 'regular_studio';
     pendingHandoffItem = null;
   } else if (isTrialPaymentLinkRequest) {
     if (prevTopic && prevTopic !== 'trial_payment_link') topicSwitched = true;
     nextTopic = 'trial_payment_link';
+    nextActiveServiceContext = 'regular_studio';
     pendingHandoffItem = null;
   } else if (mentionedDay) {
     if (prevTopic && prevTopic !== 'schedule') topicSwitched = true;
     nextTopic = 'schedule';
+    nextActiveServiceContext = 'regular_studio';
     activeDay = mentionedDay;
     offeredItems = WEEKLY_SCHEDULE[mentionedDay] ?? [];
     pendingHandoffItem = null;
   } else if ((isPricingTopic || isPlanComparison) && !classSelectionCandidate) {
     if (prevTopic && prevTopic !== 'pricing') topicSwitched = true;
     nextTopic = detectedPlan === 'trial' ? 'trial_interest' : 'pricing';
+    nextActiveServiceContext = 'regular_studio';
     pendingHandoffItem = null;
   } else if (isScheduleTopic) {
     if (prevTopic && prevTopic !== 'schedule') topicSwitched = true;
     nextTopic = 'schedule';
+    nextActiveServiceContext = 'regular_studio';
   } else if (detectedObjection) {
     nextTopic = `objection_${detectedObjection}`;
+  } else if (explicitAdultSwitch) {
+    nextActiveServiceContext = 'regular_studio';
+    topicSwitched = prevServiceContext === 'girls_fitness';
   }
 
   if (
@@ -2190,6 +2617,224 @@ export function resolveTurnContext(
   }
   if (isOptOutRequested) setFact('opt_out', 'true', 'customer_verified');
 
+  const isEmojiOnly = detectEmojiOnlyMessage(userText);
+  const isClosingOrDecline =
+    !isPersonalTrainingHandoff &&
+    !isBotErrorComplaint &&
+    !isPricingTopic &&
+    !isLocationTopic &&
+    !isScheduleTopic &&
+    !isGirlsFitnessTopic &&
+    !existingServiceTopic &&
+    detectClosingOrDeclineMessage(clean);
+  const correctionTarget = detectCorrectionTarget(clean);
+  const explicitExperienceLevel =
+    detectExplicitExperienceLevel(clean) ?? prevState.experienceLevel ?? null;
+  const implicitFollowUpType = detectImplicitFollowUpType(clean);
+
+  // Preserve previous topic/service when switching cleanly so "return to previous topic" works
+  const nextPreviousTopic =
+    topicSwitched && prevTopic && prevTopic !== 'general' && prevTopic !== nextTopic
+      ? prevTopic
+      : (prevState.previousTopic ?? null);
+  const nextPreviousServiceContext =
+    prevServiceContext && prevServiceContext !== nextActiveServiceContext
+      ? prevServiceContext
+      : (prevState.previousServiceContext ?? null);
+  const isReturnToPreviousTopic =
+    Boolean(prevState.previousTopic) && nextTopic === prevState.previousTopic && topicSwitched;
+
+  // CRITICAL: NEVER overwrite or wipe a pending human action (e.g., Maya PT transfer)!
+  const nextPendingHumanAction = isPersonalTrainingHandoff
+    ? 'personal_training_handoff'
+    : handoffConfirmedNow && handoffReason
+      ? handoffReason
+      : (prevState.pendingHumanAction ?? null);
+
+  const nextPreferences = mergeUnique(
+    prevState.customerPreferences,
+    [
+      ...(relDay.isToday ? ['היום'] : []),
+      ...(relDay.isTomorrow ? ['מחר'] : []),
+      ...(/(?:בוקר|בבוקר)/.test(clean) ? ['בוקר'] : []),
+      ...(/(?:ערב|בערב)/.test(clean) ? ['ערב'] : []),
+      ...(/(?:שישי)/.test(clean) ? ['שישי'] : []),
+      ...(/(?:בלי\s+התחייבות|גמיש)/.test(clean) ? ['גמישות ללא התחייבות'] : []),
+    ],
+    8
+  );
+
+  const emotionalTone: EmotionalTone = detectEmotionalTone({
+    text: clean,
+    toneHint,
+    objection: detectedObjection,
+    isBotErrorComplaint,
+    isClosing: isClosingOrDecline,
+    isOptOut: isOptOutRequested,
+    isEmojiOnly,
+    implicitFollowUp: implicitFollowUpType,
+  });
+
+  const activeService: SituationUnderstanding['activeService'] = isPersonalTrainingHandoff
+    ? 'personal_training'
+    : isGirlsFitnessTopic
+      ? 'girls_fitness'
+      : existingServiceTopic
+        ? 'existing_service'
+        : isTrialPaymentLinkRequest || detectedPlan === 'trial'
+          ? 'trial'
+          : detectedPlan === 'ten_pass'
+            ? 'ten_pass'
+            : nextActiveServiceContext === 'girls_fitness'
+              ? 'girls_fitness'
+              : nextActiveServiceContext === 'personal_training'
+                ? 'personal_training'
+                : nextActiveServiceContext === 'regular_studio' || isPricingTopic || isScheduleTopic || isStudioInfoTopic
+                  ? 'regular_studio'
+                  : 'unknown';
+
+  let situationType: HumanSituationType = 'general_info_request';
+  if (isBotErrorComplaint || correctionTarget !== null) {
+    situationType = 'correcting_bot';
+  } else if (isPersonalTrainingHandoff || explicitHandoffRequested || handoffConfirmedNow) {
+    situationType = 'human_request';
+  } else if (serviceIssueType || emotionalTone === 'dissatisfied') {
+    situationType = 'dissatisfied_customer';
+  } else if (emotionalTone === 'angry' || emotionalTone === 'frustrated') {
+    situationType = 'frustrated_customer';
+  } else if (isOptOutRequested || isClosingOrDecline || isEmojiOnly) {
+    situationType = 'closing_or_thanks';
+  } else if (existingServiceTopic || isRequestStatusQuery || privacyRequest) {
+    situationType = 'existing_member_service';
+  } else if (isExistingMember && isTrialOrBooking) {
+    situationType = 'already_registered';
+  } else if (detectedObjection === 'fear_of_commitment' || detectedObjection === 'consistency_doubt') {
+    situationType = 'commitment_hesitation';
+  } else if (detectedObjection === 'fear_of_failure') {
+    situationType = 'starting_fear';
+  } else if (
+    detectedObjection === 'beginner_new' &&
+    /(?:לא\s+בכושר|אפס\s+כושר|מתחיל(?:ה)?\s+מאפס|בלי\s+ניסיון)/i.test(clean)
+  ) {
+    situationType = 'fitness_insecurity';
+  } else if (detectedObjection === 'beginner_new' || /(?:בהדרגה|בקצב\s+שלי|לאט\s+לאט)/i.test(clean)) {
+    situationType = 'gradual_start';
+  } else if (isTrialPaymentLinkRequest || nextSalesStage === 'joining_request') {
+    situationType = isTrialPaymentLinkRequest ? 'registration_request' : 'ready_to_join';
+  } else if (detectedPlan === 'trial' || implicitFollowUpType === 'can_try_question') {
+    situationType = 'trial_interest';
+  } else if (isPlanComparison) {
+    situationType = 'plan_comparison';
+  } else if (isPricingTopic || isGirlsFitnessTopic && girlsFitnessSubType === 'price') {
+    situationType = 'pricing_request';
+  } else if (detectedName || detectedGoal || detectedClassTypes.length > 0 && !isPricingTopic && !isScheduleTopic) {
+    situationType = 'providing_new_info';
+  } else if ((prevState.turnCount ?? 0) === 0) {
+    situationType = 'initial_interest';
+  } else if (isStudioInfoTopic || isLocationTopic || isScheduleTopic) {
+    situationType = 'general_info_request';
+  }
+
+  const isContinuation =
+    !topicSwitched &&
+    !isStaleContextReset &&
+    (prevState.turnCount ?? 0) > 0 &&
+    (isGirlsFitnessContextFollowUp || Boolean(implicitFollowUpType) || prevTopic === nextTopic);
+  const clarificationNeeded =
+    isUnclearMessage || (implicitFollowUpType === 'confused_clarify') || (isEmojiOnly && (prevState.turnCount ?? 0) === 0);
+  const topicConfidence = isUnclearMessage ? 0.3 : isPersonalTrainingHandoff || isGirlsFitnessTopic || existingServiceTopic ? 0.96 : isPricingTopic || isLocationTopic || mentionedDay || isStudioInfoTopic ? 0.9 : isContinuation ? 0.8 : 0.65;
+  const intentConfidence = isUnclearMessage ? 0.35 : correctionTarget || isPersonalTrainingHandoff || isOptOutRequested || isClosingOrDecline ? 0.95 : isGirlsFitnessTopic || isPricingTopic || isTrialPaymentLinkRequest || existingServiceTopic ? 0.9 : detectedObjection ? 0.88 : 0.68;
+
+  const shouldReplyMode: ShouldReplyMode = isOptOutRequested
+    ? 'brief_ack'
+    : isPersonalTrainingHandoff || handoffConfirmedNow
+      ? 'handoff'
+      : isEmojiOnly
+        ? 'minimal_emoji_ack'
+        : isClosingOrDecline
+          ? 'brief_ack'
+          : clarificationNeeded
+            ? 'clarify_once'
+            : 'full_reply';
+
+  const knownFactsList = Array.from(memoryFactMap.values()).map((f) => `${f.key}=${f.value}`);
+  if (explicitExperienceLevel && !knownFactsList.some((f) => f.startsWith('experience='))) {
+    knownFactsList.push(`experience=${explicitExperienceLevel}`);
+  }
+  const customerPriority =
+    isPersonalTrainingHandoff
+      ? 'אימונים אישיים (מאיה)'
+      : isGirlsFitnessTopic
+        ? 'אימוני כושר לילדות'
+        : existingServiceTopic
+          ? `שירות מנוי (${existingServiceTopic})`
+          : detectedObjection === 'too_expensive'
+            ? 'תקציב ומחיר'
+            : detectedObjection === 'fear_of_commitment'
+              ? 'גמישות ללא התחייבות ארוכה'
+              : detectedObjection === 'no_time'
+                ? 'שעות גמישות'
+                : detectedObjection === 'beginner_new' || detectedObjection === 'fear_of_failure'
+                  ? 'התחלה בטוחה והדרגתית'
+                  : detectedGoal ?? prevState.customerGoal ?? null;
+
+  const lastCustomerQuestion = clean.includes('?') || isPricingTopic || isScheduleTopic || isLocationTopic || isGirlsFitnessTopic || isStudioInfoTopic || existingServiceTopic
+    ? clean.slice(0, 180)
+    : (prevState.lastCustomerQuestion ?? null);
+  const unresolvedQuestion =
+    clarificationNeeded || isBotErrorComplaint
+      ? (prevState.lastCustomerQuestion ?? clean.slice(0, 180))
+      : null;
+
+  const situationSummary = [
+    `מצב=${situationType}`,
+    `טון=${emotionalTone}`,
+    `שירות=${activeService}`,
+    `נושא=${nextTopic}`,
+    customerPriority ? `עדיפות=${customerPriority}` : '',
+    isContinuation ? 'המשך=כן' : '',
+    topicSwitched ? `מעבר_נושא=${prevTopic}->${nextTopic}` : '',
+    nextPendingHumanAction ? `ממתין_לנציג=${nextPendingHumanAction}` : '',
+    explicitExperienceLevel ? `רמה=${explicitExperienceLevel}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  const situation: SituationUnderstanding = {
+    situationType,
+    emotionalTone,
+    activeService,
+    activeTopic: nextTopic,
+    currentCustomerGoal: detectedGoal ?? prevState.customerGoal ?? null,
+    lastCustomerQuestion,
+    lastBotAnswer: prevState.lastBotAnswer ?? null,
+    unresolvedQuestion,
+    knownCustomerFacts: knownFactsList,
+    customerObjections: nextObjections,
+    customerPreferences: nextPreferences,
+    conversationStage: isClosingOrDecline
+      ? 'closing'
+      : existingServiceTopic
+        ? 'service'
+        : nextSalesStage,
+    pendingHumanAction: nextPendingHumanAction,
+    lastConfirmedAction: prevState.lastConfirmedAction ?? null,
+    informationAlreadyProvided: prevState.answeredTopics ?? [],
+    clarificationNeeded,
+    topicConfidence,
+    intentConfidence,
+    isContinuation,
+    isTopicSwitch: topicSwitched,
+    isReturnToPreviousTopic,
+    isCorrection: isBotErrorComplaint || correctionTarget !== null,
+    isMultiTopic: isMultiQuestion,
+    isEmojiOnly,
+    isClosing: isClosingOrDecline,
+    shouldReplyMode,
+    customerPriority,
+    situationSummary,
+  };
+
   const nextState: ConversationStateRecord = {
     ...prevState,
     greeted: true,
@@ -2227,10 +2872,26 @@ export function resolveTurnContext(
     optOutRequested: Boolean(prevState.optOutRequested || isOptOutRequested),
     optOutAt: isOptOutRequested ? nowIso : (prevState.optOutAt ?? null),
     memoryFacts: Array.from(memoryFactMap.values()).slice(-20),
+    activeServiceContext: nextActiveServiceContext,
+    previousTopic: nextPreviousTopic,
+    previousServiceContext: nextPreviousServiceContext,
+    lastCustomerQuestion,
+    lastBotAnswer: prevState.lastBotAnswer ?? null,
+    unresolvedQuestion,
+    customerPreferences: nextPreferences,
+    experienceLevel: explicitExperienceLevel,
+    pendingHumanAction: nextPendingHumanAction,
+    lastConfirmedAction: prevState.lastConfirmedAction ?? null,
+    clarificationNeeded,
+    topicConfidence,
+    intentConfidence,
+    situationSummary,
+    failedReplyFingerprints: prevState.failedReplyFingerprints ?? [],
   };
 
   const hasExplicitArboxIntent =
     !isBackgroundClassMention &&
+    !isSpecialServiceActive &&
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     /(?:כמה\s+(?:אנשים|מתאמנים|רשומים|נרשמים|נרשמו|פנוי|נשאר|נשארו|מקומות)|יש\s+מקום|נשאר\s+מקום|מלא\??|תפוסה|עמוס\s+ב|רשימת\s+המתנה|הכי\s+פחות\s+עמוס|להירשם\s+לאימון|להרשם\s+לאימון|תרשום\s+אותי|תרשמי\s+אותי)/.test(
@@ -2239,6 +2900,7 @@ export function resolveTurnContext(
 
   const intentRanking = rankTurnIntent({
     isPromptInjectionSuspected,
+    isPersonalTrainingHandoff,
     handoffConfirmedNow,
     healthPainLevel: healthPain.level,
     isBotErrorComplaint,
@@ -2249,6 +2911,7 @@ export function resolveTurnContext(
     isRequestStatusQuery,
     isRescheduleRequest: reschedule.isReschedule,
     detectedObjection,
+    isGirlsFitnessTopic,
     isBackgroundClassMention,
     isPricingTopic,
     isPlanComparison,
@@ -2323,6 +2986,17 @@ export function resolveTurnContext(
     memberInfoQuery,
     privacyRequest,
     serviceIssueType,
+    isPersonalTrainingHandoff,
+    isGirlsFitnessTopic,
+    girlsFitnessSubType,
+    girlsFitnessAskedGrade,
+    handoffReason,
+    isEmojiOnly,
+    isClosingOrDecline,
+    correctionTarget,
+    explicitExperienceLevel,
+    implicitFollowUpType,
+    situation,
   };
 }
 
@@ -2398,15 +3072,21 @@ export function updateStateFromBotReply(
     answeredAdditions.push('trial_link');
     resolvedOpenKeys.add('trial_payment_link');
   }
-  if (replyFacts.isFullMenu) {
-    answeredAdditions.push('pricing_full');
-    resolvedOpenKeys.add('pricing_query');
-  }
-  if (replyFacts.plans.length > 0) {
-    resolvedOpenKeys.add('pricing_query');
-  }
-  for (const p of replyFacts.plans) {
-    answeredAdditions.push(`pricing_${p}`);
+  const isGirlsFitnessReply =
+    explicitIntent === 'girls_fitness' || state.currentTopic === 'girls_fitness';
+  if (isGirlsFitnessReply) {
+    answeredAdditions.push('girls_fitness');
+  } else {
+    if (replyFacts.isFullMenu) {
+      answeredAdditions.push('pricing_full');
+      resolvedOpenKeys.add('pricing_query');
+    }
+    if (replyFacts.plans.length > 0) {
+      resolvedOpenKeys.add('pricing_query');
+    }
+    for (const p of replyFacts.plans) {
+      answeredAdditions.push(`pricing_${p}`);
+    }
   }
   if (state.currentTopic === 'location' || /בעלי\s+המלאכה\s+4/.test(botReply)) {
     answeredAdditions.push('location');
@@ -2456,12 +3136,23 @@ export function updateStateFromBotReply(
     lastBotQuestion,
     lastQuestionType,
     lastIntent: explicitIntent ?? state.lastIntent ?? null,
-    shownPlans: mergeUnique(state.shownPlans, replyFacts.plans, 8),
-    shownFullPricing: Boolean(state.shownFullPricing || replyFacts.isFullMenu),
-    trialOffered: Boolean(state.trialOffered || replyFacts.mentionsTrial),
+    shownPlans: isGirlsFitnessReply
+      ? (state.shownPlans ?? [])
+      : mergeUnique(state.shownPlans, replyFacts.plans, 8),
+    shownFullPricing: isGirlsFitnessReply
+      ? Boolean(state.shownFullPricing)
+      : Boolean(state.shownFullPricing || replyFacts.isFullMenu),
+    trialOffered: isGirlsFitnessReply
+      ? Boolean(state.trialOffered)
+      : Boolean(state.trialOffered || replyFacts.mentionsTrial),
     trialLinkSent: Boolean(state.trialLinkSent || replyFacts.includesTrialLink),
     trialLinkSentAt: replyFacts.includesTrialLink ? nowIso : (state.trialLinkSentAt ?? null),
     lastBotReplies: nextReplies,
+    lastBotAnswer: trimmedReply || (state.lastBotAnswer ?? null),
+    pendingHumanAction: state.pendingHumanAction ?? null,
+    lastConfirmedAction: state.lastConfirmedAction ?? null,
+    situationSummary: state.situationSummary ?? null,
+    failedReplyFingerprints: state.failedReplyFingerprints ?? [],
     answeredTopics: mergeUnique(state.answeredTopics, answeredAdditions, 16),
     openQuestions: remainingOpenQuestions,
     // STRICT: ONLY await handoff confirmation if the bot explicitly asked to transfer to a human!

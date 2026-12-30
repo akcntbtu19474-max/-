@@ -43,9 +43,15 @@ import {
 import { sendExternalAlertWebhook } from './externalAlert.ts';
 import {
   detectExplicitHandoffRequest,
+  detectPersonalTrainingIntent,
+  recordFailedReplyFingerprint,
   resolveTurnContext,
   updateStateFromBotReply,
 } from './conversationState.ts';
+import {
+  PERSONAL_TRAINING_HANDOFF_FAILURE_REPLY,
+  PERSONAL_TRAINING_HANDOFF_SUCCESS_REPLY,
+} from './studioKnowledge.ts';
 import {
   createOrGetHandoffAlert,
   getActiveHandoffAlertsForConversation,
@@ -2816,7 +2822,8 @@ export class WhatsAppManager {
 
       // Even if already in manual_takeover, check explicit rep requests so an unresolved/missing
       // alert is NOT silently swallowed while still preventing duplicates for already-sent alerts.
-      if (detectExplicitHandoffRequest(messageTextForDb)) {
+      const isPtManualMsg = detectPersonalTrainingIntent(messageTextForDb);
+      if (detectExplicitHandoffRequest(messageTextForDb) || isPtManualMsg) {
         const targetPhones = getSystemAlertRecipients();
         const activeAlerts = getActiveHandoffAlertsForConversation(remoteJid);
         const allTargetsAlreadySent =
@@ -2833,7 +2840,9 @@ export class WhatsAppManager {
           logActivity({
             category: 'bot_action',
             level: 'info',
-            title: `לקוח ביקש נציג שוב בשיחה שכבר בטיפול אנושי (${conversation.contactName})`,
+            title: isPtManualMsg
+              ? `פנייה נוספת לאימונים אישיים בשיחה שכבר בטיפול אנושי (${conversation.contactName})`
+              : `לקוח ביקש נציג שוב בשיחה שכבר בטיפול אנושי (${conversation.contactName})`,
             details: `קיימות התראות פעילות שכבר נשלחו לכל המנהלים (${targetPhones.join(', ')}) — לא נשלחה התראה כפולה.`,
             conversationId: remoteJid,
           });
@@ -2850,6 +2859,10 @@ export class WhatsAppManager {
               customerName: conversation.contactName,
               customerMessage: messageTextForDb,
               requestedAt: new Date(receivedAtMs).toISOString(),
+              handoffType: isPtManualMsg ? 'personal_training' : 'general',
+              reasonLabel: isPtManualMsg
+                ? 'אימונים אישיים — מיועד לטיפול של מאיה (personal_training_handoff)'
+                : undefined,
             },
             overrideTransport
           );
@@ -3248,6 +3261,20 @@ export class WhatsAppManager {
       setConversationManualTakeover(batch.conversationId, true);
       dbWriteMs += Date.now() - wT0;
 
+      const isPersonalTrainingHandoff = Boolean(resolved.isPersonalTrainingHandoff);
+      const isGirlsFitnessHandoff = resolved.handoffReason === 'girls_fitness_registration';
+      const handoffType: 'general' | 'personal_training' | 'girls_fitness_registration' =
+        isPersonalTrainingHandoff
+          ? 'personal_training'
+          : isGirlsFitnessHandoff
+            ? 'girls_fitness_registration'
+            : 'general';
+      const reasonLabel = isPersonalTrainingHandoff
+        ? 'אימונים אישיים — מיועד לטיפול של מאיה (personal_training_handoff)'
+        : isGirlsFitnessHandoff
+          ? 'אימוני כושר לילדות (כיתות ד׳–ו׳) — תיאום דרך הורה/אפוטרופוס'
+          : undefined;
+
       // 2) Dispatch and AWAIT real WhatsApp alerts to ALL configured manager numbers independently
       let alertResult: {
         ok: boolean;
@@ -3268,6 +3295,8 @@ export class WhatsAppManager {
             customerName: batch.contactName,
             customerMessage: combinedText,
             requestedAt: requestedAtIso,
+            handoffType,
+            reasonLabel,
           },
           batch.transport
         );
@@ -3281,9 +3310,13 @@ export class WhatsAppManager {
 
       // 3) Truthful customer reply: exact requested text when transfer alert succeeded;
       // honest queued/pending message when manager alert could not be delivered yet
-      const handoffReply = alertResult.ok
-        ? 'העברתי את הבקשה שלך לנציג מהצוות שלנו. הוא יוכל להמשיך איתך מכאן 🙂'
-        : 'רשמתי את הבקשה שלך לעבור לנציג אנושי והפסקתי את המענה האוטומטי. ההתראה ממתינה לשליחה/טיפול הצוות במערכת ויחזרו אליך בהקדם 😊';
+      const handoffReply = isPersonalTrainingHandoff
+        ? alertResult.ok
+          ? PERSONAL_TRAINING_HANDOFF_SUCCESS_REPLY
+          : PERSONAL_TRAINING_HANDOFF_FAILURE_REPLY
+        : alertResult.ok
+          ? 'העברתי את הבקשה שלך לנציג מהצוות שלנו. הוא יוכל להמשיך איתך מכאן 🙂'
+          : 'רשמתי את הבקשה שלך לעבור לנציג אנושי והפסקתי את המענה האוטומטי. ההתראה ממתינה לשליחה/טיפול הצוות במערכת ויחזרו אליך בהקדם 😊';
 
       this.setBatchMessagesStatus(batch.items, 'send_pending');
       const sendStartMs = Date.now();
@@ -3293,7 +3326,14 @@ export class WhatsAppManager {
       if (sentWaId) markWaMessageProcessed(sentWaId);
 
       const wT1 = Date.now();
-      saveConversationState(updateStateFromBotReply(resolved.nextState, handoffReply, 'general'));
+      saveConversationState(
+        updateStateFromBotReply(
+          resolved.nextState,
+          handoffReply,
+          isPersonalTrainingHandoff ? 'personal_training_handoff' : 'general',
+          isPersonalTrainingHandoff ? 'personal_training_handoff' : undefined
+        )
+      );
       insertMessage({
         waMessageId: sentWaId,
         conversationId: batch.conversationId,
@@ -3324,27 +3364,35 @@ export class WhatsAppManager {
             ? `partial_sent:${alertResult.sentCount ?? 0}/${totalTargets} failed:${alertResult.failedCount ?? 0}`
             : `alert_sent:${alertResult.sentCount ?? 1}/${totalTargets || 1} (${alertResult.alert?.waMessageId ?? 'ok'})`
         : `alert_failed:${alertResult.error ?? 'unknown'}`;
-      this.logLine('info', 'handoff_sent', `ms=${endToEndMs} ${alertStatusLabel}`);
+      this.logLine(
+        'info',
+        isPersonalTrainingHandoff ? 'personal_training_handoff' : 'handoff_sent',
+        `ms=${endToEndMs} reason=${reasonLabel ?? 'explicit_handoff'} ${alertStatusLabel}`
+      );
       logActivity({
         category: !alertResult.ok || hasPartialFailure ? 'error' : 'bot_action',
         level: !alertResult.ok ? 'error' : hasPartialFailure ? 'warning' : 'info',
         title: alertResult.ok
-          ? hasPartialFailure
-            ? `השיחה עם ${batch.contactName} הועברה לנציג — התראה נשלחה ל-${alertResult.sentCount ?? 0}/${totalTargets} מנהלים (כשל/ניסיון חוזר ליתר)`
-            : `השיחה עם ${batch.contactName} הועברה לטיפול נציג אנושי לבקשת הלקוח`
-          : `השיחה עם ${batch.contactName} עברה לטיפול אנושי אך שליחת ההתראה ב-WhatsApp נכשלה`,
+          ? isPersonalTrainingHandoff
+            ? `השיחה עם ${batch.contactName} הועברה למאיה — אימונים אישיים (personal_training_handoff)`
+            : hasPartialFailure
+              ? `השיחה עם ${batch.contactName} הועברה לנציג — התראה נשלחה ל-${alertResult.sentCount ?? 0}/${totalTargets} מנהלים (כשל/ניסיון חוזר ליתר)`
+              : `השיחה עם ${batch.contactName} הועברה לטיפול נציג אנושי לבקשת הלקוח`
+          : isPersonalTrainingHandoff
+            ? `הפנייה לאימונים אישיים (${batch.contactName}) נעצרה למענה אנושי אך ההתראה למאיה נכשלה`
+            : `השיחה עם ${batch.contactName} עברה לטיפול אנושי אך שליחת ההתראה ב-WhatsApp נכשלה`,
         details: alertResult.ok
           ? hasPartialFailure
-            ? `תוך ${endToEndMs}ms | ${alertStatusLabel} | שגיאה: ${alertResult.error ?? 'ממתין לניסיון חוזר'}`
-            : `תוך ${endToEndMs}ms | ${alertStatusLabel}`
-          : `תוך ${endToEndMs}ms | שגיאה: ${alertResult.error ?? 'לא ידועה'}`,
+            ? `תוך ${endToEndMs}ms | ${reasonLabel ? `${reasonLabel} | ` : ''}${alertStatusLabel} | שגיאה: ${alertResult.error ?? 'ממתין לניסיון חוזר'}`
+            : `תוך ${endToEndMs}ms | ${reasonLabel ? `${reasonLabel} | ` : ''}${alertStatusLabel}`
+          : `תוך ${endToEndMs}ms | ${reasonLabel ? `${reasonLabel} | ` : ''}שגיאה: ${alertResult.error ?? 'לא ידועה'}`,
         conversationId: batch.conversationId,
       });
 
       recordBotResponseMetric({
         conversationId: batch.conversationId,
         responseSource: 'handoff_policy',
-        intent: 'explicit_handoff',
+        intent: isPersonalTrainingHandoff ? 'personal_training_handoff' : 'explicit_handoff',
         modelUsed: 'handoff_policy',
         endToEndMs,
         geminiMs: 0,
@@ -3578,7 +3626,7 @@ export class WhatsAppManager {
       }
 
       let reply = enforceBotOutputPolicy(fastMatch.reply, resolved);
-      reply = applyUnifiedQualityGate(reply, {
+      const gateResult = applyUnifiedQualityGate(reply, {
         userMessage: combinedText,
         engine: 'fast_reply',
         resolved,
@@ -3590,15 +3638,39 @@ export class WhatsAppManager {
           fastMatch.intent === 'security_boundary' ||
           fastMatch.intent === 'opt_out_ack' ||
           fastMatch.intent === 'privacy_request_ack',
-      }).text;
+      });
+      reply = gateResult.text;
+      if (resolved.situation?.isCorrection) {
+        logActivity({
+          category: 'system',
+          level: 'info',
+          title: 'אירוע איכות: תיקון לקוח (customer_correction)',
+          details: `correctionTarget=${resolved.correctionTarget ?? 'generic'} | situation=${resolved.situation.situationType}`,
+          conversationId: batch.conversationId,
+        });
+      }
       const fastQa = validateReplyQuality({
         reply,
         previousBotReplies: resolved.nextState.lastBotReplies,
         optOutRequested: Boolean(resolved.nextState.optOutRequested || resolved.isOptOutRequested),
         userMessage: combinedText,
       });
-      if (!fastQa.ok) {
-        this.logLine('warn', 'fast_reply_qa_blocked', fastQa.blockedReasons.join('; '));
+      if (!fastQa.ok || !gateResult.relevanceGate.ok) {
+        const blockDetails = [
+          ...fastQa.blockedReasons,
+          ...gateResult.relevanceGate.issues,
+        ]
+          .filter(Boolean)
+          .join('; ');
+        this.logLine('warn', 'fast_reply_qa_blocked', blockDetails);
+        logActivity({
+          category: 'system',
+          level: 'warning',
+          title: 'אירוע איכות: relevance_failed (fast_reply)',
+          details: blockDetails || 'quality_gate_blocked',
+          conversationId: batch.conversationId,
+        });
+        resolved.nextState = recordFailedReplyFingerprint(resolved.nextState, reply);
         reply = buildSafeContextualFallback(resolved, combinedText, {
           freezeStatusSummary,
         }).reply;
@@ -4038,6 +4110,8 @@ export class WhatsAppManager {
     customerMessage: string;
     requestedAt: string;
     contextBlock?: string | null;
+    handoffType?: 'general' | 'personal_training' | 'girls_fitness_registration';
+    reasonLabel?: string | null;
   }): string {
     const formattedCustomerPhone =
       formatInternationalPhoneE164(params.customerPhone) ??
@@ -4049,9 +4123,23 @@ export class WhatsAppManager {
     const hasDistinctName = Boolean(rawName) && (!normName || normName !== normCust);
     const { time } = this.formatIsraelDateTime(params.requestedAt);
 
+    const header =
+      params.handoffType === 'personal_training'
+        ? '🚨 אימונים אישיים — מיועד לטיפול של מאיה (personal_training_handoff)'
+        : params.handoffType === 'girls_fitness_registration'
+          ? '🚨 פניית אימוני כושר לילדות (כיתות ד׳–ו׳) — תיאום דרך הורה/אפוטרופוס'
+          : '🚨 בקשה לנציג אנושי';
+    const subline =
+      params.handoffType === 'personal_training'
+        ? 'התקבלה פנייה בנושא אימונים אישיים. מאיה מטפלת ישירות בפניות אלו.'
+        : params.handoffType === 'girls_fitness_registration'
+          ? 'פנייה להרשמה / בדיקת מקום לאימוני כושר לילדות (דרך הורה או אפוטרופוס).'
+          : 'לקוח ביקש לדבר עם נציג אנושי.';
+
     const lines = [
-      '🚨 בקשה לנציג אנושי',
-      'לקוח ביקש לדבר עם נציג אנושי.',
+      header,
+      subline,
+      params.reasonLabel ? `🏷️ סיבה: ${params.reasonLabel}` : '',
       `👤 שם: ${hasDistinctName ? rawName : 'לא ידוע'}`,
       `📱 מספר: ${formattedCustomerPhone}`,
       `💬 הודעה: ${params.customerMessage.trim()}`,
@@ -4264,6 +4352,8 @@ export class WhatsAppManager {
       customerName: string;
       customerMessage: string;
       requestedAt: string;
+      handoffType?: 'general' | 'personal_training' | 'girls_fitness_registration';
+      reasonLabel?: string | null;
     },
     overrideTransport?: WhatsAppTransport
   ): Promise<{
@@ -4292,8 +4382,10 @@ export class WhatsAppManager {
       formatInternationalPhoneE164(params.customerPhone) ?? params.customerPhone;
     const contextBlock = formatEnhancedHandoffContext({
       conversationId: params.conversationId,
-      reason: params.customerMessage,
-      explicitRequest: detectExplicitHandoffRequest(params.customerMessage),
+      reason: params.reasonLabel ?? params.customerMessage,
+      explicitRequest:
+        params.handoffType === 'personal_training' ||
+        detectExplicitHandoffRequest(params.customerMessage),
     });
     const messageText = this.formatHandoffAlertMessage({
       customerPhone: formattedCustomerPhone,
@@ -4301,6 +4393,8 @@ export class WhatsAppManager {
       customerMessage: params.customerMessage,
       requestedAt: params.requestedAt,
       contextBlock,
+      handoffType: params.handoffType,
+      reasonLabel: params.reasonLabel,
     });
 
     // Strict per-recipient deduplication: index active unresolved alerts by normalized targetPhone

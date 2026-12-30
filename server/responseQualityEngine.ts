@@ -121,6 +121,32 @@ export interface QualityGateContext {
   preserveExactSafetyText?: boolean;
 }
 
+export interface RelevanceGateResult {
+  ok: boolean;
+  score: number;
+  issues: string[];
+  blockedReason: string | null;
+}
+
+export interface HumanToneGateResult {
+  ok: boolean;
+  score: number;
+  issues: string[];
+  cleanedText: string;
+}
+
+export interface QualityEventRecord {
+  type:
+    | 'relevance_failed'
+    | 'tone_adjusted'
+    | 'customer_correction'
+    | 'repeated_reply_avoided'
+    | 'handoff_preserved';
+  conversationId?: string;
+  detail: string;
+  timestamp: string;
+}
+
 export interface UnifiedQualityGateResult {
   text: string;
   originalText: string;
@@ -130,6 +156,8 @@ export interface UnifiedQualityGateResult {
   relevance: RelevanceFilterResult;
   analysis: ResponseQualityAnalysis;
   multiPartDecision: MultiPartDecision;
+  relevanceGate: RelevanceGateResult;
+  humanToneGate: HumanToneGateResult;
 }
 
 export const WHATSAPP_VIEWPORT_WIDTHS = [320, 360, 375, 390, 412, 430] as const;
@@ -165,7 +193,7 @@ const TOPIC_SIGNAL_REGEXES: Record<QualityTopicTag, RegExp> = {
   location: /(?:בעלי\s+המלאכה\s+4|google\.com\/maps|maps\.app\.goo\.gl|כתובת\s*:\s*|ניווט\s*:)/i,
   classes: /(?:אימון\s+פונקציונלי|כוח\s+תחנות|טאבאטה|עיצוב\s+ישבן|קיקבוקס|פילאטיס)/i,
   hours: /(?:06:00|08:30|17:30|20:00|13:00|שעות\s+פעילות|ראשון\s+עד\s+שישי|א[׳']\s*[–-]\s*ו[׳']|אימוני\s+בוקר|אימוני\s+ערב)/i,
-  pricing: /(?:410\s*₪|385\s*₪|360\s*₪|335\s*₪|450\s*₪|50\s*₪|מחירון|מחיר(?:ים)?|לחודש)/i,
+  pricing: /(?:410\s*₪|385\s*₪|360\s*₪|335\s*₪|450\s*₪|250\s*₪|50\s*₪|מחירון|מחיר(?:ים)?|לחודש)/i,
   trial: /(?:אימון\s+(?:ה)?ניסיון|ניסיון\s+חד[- ]?פעמי|50\s*₪)/i,
   ten_pass: /(?:כרטיסיית\s+10|כרטיסיית\s+כניסות|450\s*₪)/i,
   membership: /(?:UNLIMITED|מנוי\s+(?:חודשי|תלת[- ]?חודשי|חצי[- ]?שנתי|שנתי)|הוראת\s+קבע|335[–-]410|410\s*₪)/i,
@@ -354,6 +382,28 @@ export function filterRelevantTopics(
       alreadySharedTopics,
       explicitFullCatalog: false,
       reason: 'health_safety_priority',
+    };
+  }
+
+  if (resolved?.isPersonalTrainingHandoff) {
+    return {
+      requestedTopics: ['service'],
+      allowedTopics: ['service'],
+      blockedTopics: ['pricing', 'trial', 'membership', 'ten_pass', 'hours', 'open_gym'],
+      alreadySharedTopics,
+      explicitFullCatalog: false,
+      reason: 'personal_training_handoff_priority',
+    };
+  }
+
+  if (resolved?.isGirlsFitnessTopic) {
+    return {
+      requestedTopics: ['overview', 'pricing', 'schedule', 'trial', 'location'],
+      allowedTopics: ['overview', 'pricing', 'schedule', 'trial', 'location', 'service', 'membership'],
+      blockedTopics: ['ten_pass', 'open_gym'],
+      alreadySharedTopics,
+      explicitFullCatalog: false,
+      reason: 'girls_fitness_isolated_context',
     };
   }
 
@@ -1162,9 +1212,224 @@ export function decideMultiPartSplit(
   };
 }
 
+const ROBOTIC_OPENERS_RE =
+  /^(?:(?:שלום\s+רב|בהחלט|כמובן|אני\s+שמח\s+לעזור|שמח\s+מאוד\s+לעזור|מעולה\s+שפנית\s+אלינו|תודה\s+רבה\s+שפנית\s+אלינו|תודה\s+שפנית\s+אלינו|איזה\s+כיף\s+שפנית\s+אלינו|ברוך\s+הבא\s+למערכת)[!.,—\-:\s😊👋💪😄]*)+/u;
+
+const ROBOTIC_CLOSERS_SOFT_RE =
+  /(?:\s*(?:אני\s+כאן\s+לכל\s+שאלה|אשמח\s+לעמוד\s+לרשותך(?:\s+בכל\s+שאלה)?|תמיד\s+כאן\s+לשירותך|פנייתך\s+חשובה\s+לנו)[.!😊👍]*)\s*$/u;
+
+const INTERNAL_TECH_LEAK_RE =
+  /\b(?:Arbox|SQLite|API\s+Error|Fetch\s+Failed|Timeout|Stack\s*Trace|system_instruction|GEMINI_API_KEY)\b/i;
+
+function normalizeFingerprintText(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 96);
+}
+
+/**
+ * Deterministic Relevance Gate — verifies the reply actually fits the active situation,
+ * service context, emotional state, and conversation history without mixing products or leaking internals.
+ */
+export function evaluateRelevanceGate(
+  reply: string,
+  context: QualityGateContext
+): RelevanceGateResult {
+  const trimmed = (reply ?? '').trim();
+  const issues: string[] = [];
+  let score = 100;
+
+  if (!trimmed) {
+    return {
+      ok: false,
+      score: 0,
+      issues: ['empty_reply'],
+      blockedReason: 'empty_reply',
+    };
+  }
+
+  if (INTERNAL_TECH_LEAK_RE.test(trimmed)) {
+    issues.push('internal_tech_leak');
+    score -= 60;
+  }
+
+  const activeService =
+    context.resolved?.situation?.activeService ??
+    (context.resolved?.isGirlsFitnessTopic
+      ? 'girls_fitness'
+      : context.resolved?.isPersonalTrainingHandoff
+        ? 'personal_training'
+        : context.resolved?.nextState?.activeServiceContext === 'girls_fitness'
+          ? 'girls_fitness'
+          : context.resolved?.nextState?.activeServiceContext === 'personal_training'
+            ? 'personal_training'
+            : undefined);
+
+  if (activeService === 'girls_fitness') {
+    const leaksAdultPrices = /(?:410|385|360|335|450)\s*₪|UNLIMITED|כרטיסיית\s+10/i.test(trimmed);
+    const explicitlyAskedAdult = /(?:מבוגרים|בשבילי|מנוי\s+חודשי|מנוי\s+שנתי|כרטיסיי)/i.test(
+      context.userMessage
+    );
+    if (leaksAdultPrices && !explicitlyAskedAdult) {
+      issues.push('girls_fitness_adult_price_leak');
+      score -= 45;
+    }
+  }
+
+  if (activeService === 'personal_training' && context.resolved?.isPersonalTrainingHandoff) {
+    const inventsPt = /\d{2,4}\s*₪|חביל(?:ה|ות)|מאיה\s+תחזור|תחזור\s+אליך\s+(?:תוך|מחר|היום)/i.test(
+      trimmed
+    );
+    if (inventsPt) {
+      issues.push('pt_hallucinated_details');
+      score -= 50;
+    }
+  }
+
+  const situationType = context.resolved?.situation?.situationType;
+  const userAskedPricing = Boolean(context.resolved?.isPricingTopic || context.resolved?.isTrialPaymentLinkRequest);
+  const pushesSalesCatalog =
+    /(?:410|385|360|335)\s*₪/.test(trimmed) && /(?:450|50)\s*₪/.test(trimmed);
+
+  if (
+    !userAskedPricing &&
+    pushesSalesCatalog &&
+    (situationType === 'closing_or_thanks' ||
+      situationType === 'frustrated_customer' ||
+      situationType === 'dissatisfied_customer' ||
+      situationType === 'existing_member_service' ||
+      situationType === 'correcting_bot')
+  ) {
+    issues.push('sales_push_in_non_sales_situation');
+    score -= 40;
+  }
+
+  if (context.resolved?.isEmojiOnly && (trimmed.length > 120 || pushesSalesCatalog || trimmed.includes('http'))) {
+    issues.push('emoji_only_over_reply');
+    score -= 35;
+  }
+
+  const failedPrints = context.resolved?.nextState?.failedReplyFingerprints ?? [];
+  const replyFp = normalizeFingerprintText(trimmed);
+  if (
+    replyFp.length >= 12 &&
+    failedPrints.some((fp) => {
+      const normFp = normalizeFingerprintText(fp);
+      return normFp.length >= 12 && (normFp === replyFp || replyFp.startsWith(normFp.slice(0, 48)));
+    })
+  ) {
+    issues.push('repeated_failed_reply');
+    score -= 40;
+  }
+
+  const lastReply = context.previousBotReplies?.[context.previousBotReplies.length - 1]?.trim() ?? '';
+  if (
+    lastReply.length >= 25 &&
+    trimmed.length >= 25 &&
+    lastReply === trimmed &&
+    !context.preserveExactSafetyText
+  ) {
+    issues.push('verbatim_duplicate_reply');
+    score -= 35;
+  }
+
+  const finalScore = Math.max(0, Math.min(100, score));
+  const ok = finalScore >= 65;
+  return {
+    ok,
+    score: finalScore,
+    issues,
+    blockedReason: ok ? null : issues[0] ?? 'low_relevance',
+  };
+}
+
+/**
+ * Deterministic Human Tone Gate — strips robotic openers/closers, removes emojis in sensitive
+ * moments (anger/frustration/opt-out/closing decline), and flags excessive exclamation marks.
+ */
+export function evaluateHumanToneGate(
+  reply: string,
+  context: QualityGateContext
+): HumanToneGateResult {
+  const original = (reply ?? '').trim();
+  if (!original) {
+    return { ok: false, score: 0, issues: ['empty_reply'], cleanedText: '' };
+  }
+
+  const isSafetySensitive = Boolean(
+    context.preserveExactSafetyText ||
+      (context.resolved?.healthPainLevel && context.resolved.healthPainLevel !== 'none') ||
+      context.resolved?.isPromptInjectionSuspected
+  );
+  if (isSafetySensitive) {
+    return { ok: true, score: 100, issues: [], cleanedText: original };
+  }
+
+  let cleaned = original;
+  const issues: string[] = [];
+  let score = 100;
+
+  // Strip robotic openers only if substantive text remains after stripping
+  const withoutOpener = cleaned.replace(ROBOTIC_OPENERS_RE, '').trim();
+  if (withoutOpener !== cleaned && withoutOpener.length >= 4) {
+    cleaned = withoutOpener;
+    issues.push('stripped_robotic_opener');
+    score -= 5;
+  }
+
+  // Strip soft robotic closers only if substantive text remains
+  const withoutCloser = cleaned.replace(ROBOTIC_CLOSERS_SOFT_RE, '').trim();
+  if (withoutCloser !== cleaned && withoutCloser.length >= 12) {
+    cleaned = withoutCloser;
+    issues.push('stripped_robotic_closer');
+    score -= 5;
+  }
+
+  const emotionalTone = context.resolved?.situation?.emotionalTone;
+  const forbidEmojis =
+    context.resolved?.toneHint === 'frustrated' ||
+    context.resolved?.toneHint === 'disappointed' ||
+    context.resolved?.isOptOutRequested ||
+    context.resolved?.isClosingOrDecline ||
+    emotionalTone === 'angry' ||
+    emotionalTone === 'frustrated' ||
+    emotionalTone === 'dissatisfied';
+
+  if (forbidEmojis && countEmojis(cleaned) > 0) {
+    cleaned = cleaned.replace(EMOJI_CLUSTER_RE, '').replace(/[ \t]{2,}/g, ' ').trim();
+    issues.push('removed_emoji_sensitive_tone');
+    score -= 5;
+  }
+
+  // Collapse excessive exclamation marks ("!!!" -> "!")
+  if (/!{2,}/.test(cleaned)) {
+    cleaned = cleaned.replace(/!{2,}/g, '!');
+    issues.push('collapsed_exclamations');
+    score -= 5;
+  }
+
+  // Soft flag if a short closing/correction still has more than 2 exclamation marks
+  const exclamCount = (cleaned.match(/!/g) ?? []).length;
+  if (exclamCount >= 3 && (context.resolved?.isClosingOrDecline || context.resolved?.isBotErrorComplaint)) {
+    issues.push('too_many_exclamations');
+    score -= 10;
+  }
+
+  if (!cleaned) cleaned = original;
+  return {
+    ok: score >= 70,
+    score: Math.max(0, Math.min(100, score)),
+    issues,
+    cleanedText: cleaned,
+  };
+}
+
 /**
  * Single unified quality gate for ALL engines (Fast Reply, Gemini, Fallback, Simulator).
- * Single pass reformat + re-score: deterministic, zero extra LLM calls, zero infinite loops.
+ * Single pass reformat + tone/relevance check + re-score: deterministic, zero extra LLM calls, zero infinite loops.
  */
 export function applyUnifiedQualityGate(
   reply: string,
@@ -1180,8 +1445,17 @@ export function applyUnifiedQualityGate(
   );
 
   const tone = context.resolved?.toneHint;
+  const emotionalTone = context.resolved?.situation?.emotionalTone;
   const maxEmojis =
-    tone === 'frustrated' || tone === 'disappointed' || tone === 'serious' || tone === 'rushed' || context.resolved?.isOptOutRequested
+    tone === 'frustrated' ||
+    tone === 'disappointed' ||
+    tone === 'serious' ||
+    tone === 'rushed' ||
+    emotionalTone === 'angry' ||
+    emotionalTone === 'frustrated' ||
+    emotionalTone === 'dissatisfied' ||
+    context.resolved?.isOptOutRequested ||
+    context.resolved?.isClosingOrDecline
       ? 0
       : lengthMode === 'SHORT'
         ? 1
@@ -1205,7 +1479,16 @@ export function applyUnifiedQualityGate(
     preserveExactSafetyText: isSafetySensitive,
   });
 
-  const finalText = formatted.text || originalText.trim();
+  const preToneText = formatted.text || originalText.trim();
+  const humanToneGate = evaluateHumanToneGate(preToneText, {
+    ...context,
+    preserveExactSafetyText: isSafetySensitive,
+  });
+  const finalText = humanToneGate.cleanedText || preToneText;
+  const relevanceGate = evaluateRelevanceGate(finalText, {
+    ...context,
+    preserveExactSafetyText: isSafetySensitive,
+  });
   const analysis = analyzeResponseQuality(finalText, {
     ...context,
     lengthModeOverride: lengthMode,
@@ -1215,15 +1498,19 @@ export function applyUnifiedQualityGate(
     ? { shouldSplit: false, parts: [finalText], reason: 'safety_message_never_split' }
     : decideMultiPartSplit(finalText, lengthMode);
 
+  const transformations = [...formatted.transformations, ...humanToneGate.issues];
+
   return {
     text: finalText,
     originalText,
     changed: finalText !== originalText.trim(),
-    transformations: formatted.transformations,
+    transformations,
     lengthMode,
     relevance,
     analysis,
     multiPartDecision,
+    relevanceGate,
+    humanToneGate,
   };
 }
 

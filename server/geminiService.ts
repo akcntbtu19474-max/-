@@ -9,9 +9,12 @@ import {
 } from './db.ts';
 import {
   buildFocusedBusinessKnowledge,
+  buildGirlsFitnessAnswer,
   buildStudioInfoAnswer,
   buildTrialPaymentLinkReply,
+  GIRLS_FITNESS_PRICE_NIS,
   HEALTH_POLICY_PROMPT_BLOCK,
+  PERSONAL_TRAINING_HANDOFF_FAILURE_REPLY,
   STUDIO_LOCATION,
   STUDIO_NAME,
   TRIAL_PAYMENT_URL,
@@ -340,6 +343,30 @@ function buildCompactSystemInstruction(params: {
     state.objectionsRaised?.length ? `התנגדויות שעלו: ${state.objectionsRaised.join(', ')}` : null,
     state.lastBotQuestion ? `שאלה קודמת של הבוט: "${state.lastBotQuestion}"` : null,
     params.resolved.prevQuestionType ? `סוג שאלה קודמת: ${params.resolved.prevQuestionType}` : null,
+    params.resolved.situation?.situationSummary
+      ? `הבנת סיטואציה: ${params.resolved.situation.situationSummary}`
+      : null,
+    params.resolved.situation?.emotionalTone
+      ? `טון רגשי מזוהה: ${params.resolved.situation.emotionalTone}`
+      : null,
+    params.resolved.situation?.customerPriority
+      ? `עדיפות לקוח: ${params.resolved.situation.customerPriority}`
+      : null,
+    params.resolved.situation?.knownCustomerFacts?.length
+      ? `עובדות ידועות על הלקוח: ${params.resolved.situation.knownCustomerFacts.slice(-8).join(', ')}`
+      : null,
+    params.resolved.situation?.informationAlreadyProvided?.length
+      ? `מידע שכבר נמסר (אל תחזור): ${params.resolved.situation.informationAlreadyProvided.slice(-6).join(', ')}`
+      : null,
+    params.resolved.situation?.unresolvedQuestion
+      ? `שאלה פתוחה שלא נפתרה: "${params.resolved.situation.unresolvedQuestion}"`
+      : null,
+    state.experienceLevel
+      ? `רמת ניסיון שהלקוח ציין במפורש: ${state.experienceLevel}`
+      : null,
+    state.pendingHumanAction
+      ? `פעולה ממתינה לנציג אנושי (אל תמחק ואל תדרוס): ${state.pendingHumanAction}`
+      : null,
     multiQuestionHint,
     requestStatusHint,
     answeredTopicsHint,
@@ -512,7 +539,7 @@ const INTERNAL_TECHNICAL_LEAK_PATTERNS: RegExp[] = [
 ];
 
 const CANONICAL_ALLOWED_PRICES = new Set<number>([
-  410, 385, 360, 335, 450, TRIAL_PRICE_NIS, 45, 25, 75,
+  410, 385, 360, 335, 450, TRIAL_PRICE_NIS, GIRLS_FITNESS_PRICE_NIS, 45, 25, 75,
 ]);
 
 /**
@@ -593,6 +620,29 @@ export function enforceBotOutputPolicy(
     return 'אין לי אפשרות להציע הנחות, מבצעים או זמני חזרה שלא אומתו במערכת. אם תרצה לבדוק פרטים מיוחדים מול הצוות — תרצה שאעביר אותך לנציג אנושי?';
   }
 
+  // HARD GUARDRAIL: Personal training inquiries must never invent prices, availability, or claim fake transfer
+  if (resolved.isPersonalTrainingHandoff) {
+    const inventsPtDetails =
+      /\d{2,4}\s*₪|חביל(?:ה|ות)|זמינ(?:ה|ות)\s+ב|מאיה\s+תחזור|תחזור\s+אליך\s+(?:תוך|מחר|היום|בעוד)|שעות\s+פעילות|הפנייה\s+(?:שלך\s+)?הועברה|העברתי\s+את\s+הפנייה/i.test(
+        reply
+      );
+    if (inventsPtDetails) {
+      return PERSONAL_TRAINING_HANDOFF_FAILURE_REPLY;
+    }
+  }
+
+  // HARD GUARDRAIL: Girls' Fitness replies must NEVER leak adult membership prices or invent free spots
+  if (resolved.isGirlsFitnessTopic) {
+    const leaksAdultPricing = /(?:410|385|360|335|450)\s*₪|UNLIMITED|כרטיסיית\s+10/i.test(reply);
+    const inventsSpotsOrExtra = /(?:יש|נשאר(?:ו)?)\s+(?:\d+\s+)?מקומ(?:ות)?\s+פנו(?:י|יים)|כיתות\s+[אבגזחט]/i.test(reply);
+    if (leaksAdultPricing || inventsSpotsOrExtra) {
+      return buildGirlsFitnessAnswer(resolved.girlsFitnessSubType ?? 'overview', {
+        askedGrade: resolved.girlsFitnessAskedGrade,
+        seed: resolved.nextState.turnCount ?? 0,
+      });
+    }
+  }
+
   // HARD GUARDRAIL: Never let a hallucinated non-canonical price reach the customer
   const proseNoUrls = reply
     .replaceAll(TRIAL_PAYMENT_URL, '')
@@ -600,6 +650,9 @@ export function enforceBotOutputPolicy(
   for (const pm of proseNoUrls.matchAll(/(\d{2,4})\s*₪/g)) {
     const val = Number.parseInt(pm[1], 10);
     if (!CANONICAL_ALLOWED_PRICES.has(val)) {
+      if (resolved.isGirlsFitnessTopic) {
+        return buildGirlsFitnessAnswer('price', { seed: resolved.nextState.turnCount ?? 0 });
+      }
       return 'כדי לא להטעות במחיר: המסלולים שלנו (UNLIMITED, הוראת קבע מתחדשת) הם חודשי 410 ₪, תלת-חודשי 385 ₪/חודש, חצי-שנתי 360 ₪/חודש, שנתי 335 ₪/חודש, כרטיסיית 10 כניסות 450 ₪ (תוקף 3 חודשים), ואימון ניסיון 50 ₪.';
     }
   }
@@ -630,6 +683,10 @@ export function enforceBotOutputPolicy(
   // Strip robotic opening cliches if Gemini outputs them
   const beforeStrip = reply;
   reply = reply
+    .replace(
+      /^(?:(?:שלום\s+רב|בהחלט|כמובן|אני\s+שמח\s+לעזור|שמח\s+מאוד\s+לעזור|מעולה\s+שפנית\s+אלינו|איזה\s+כיף\s+שפנית\s+אלינו|איזה\s+כיף)[!.,—\-:\s😊👋💪😄]*)+/u,
+      ''
+    )
     .replace(
       /^כדי\s+שא(?:ענה|עזור|וכל\s+לסייע)\s+לך\s+בצורה\s+(?:הכי\s+)?(?:מדויקת|ה?טובה(?:\s+ביותר)?)\s*[—\-:,.\s]*/u,
       ''
@@ -688,6 +745,27 @@ export function buildSafeContextualFallback(
       reply:
         'הבנתי לגמרי ומכבד את זה. לא נשלח לך הודעות יזומות יותר. אם בעתיד תרצה לבדוק משהו מול הסטודיו — אפשר תמיד לכתוב כאן.',
       questionType: 'general',
+    };
+  }
+
+  if (resolved.isPersonalTrainingHandoff) {
+    return {
+      reply: PERSONAL_TRAINING_HANDOFF_FAILURE_REPLY,
+      questionType: 'personal_training_handoff',
+    };
+  }
+
+  if (resolved.isGirlsFitnessTopic) {
+    const subType = resolved.girlsFitnessSubType ?? 'overview';
+    return {
+      reply: buildGirlsFitnessAnswer(subType, {
+        askedGrade: resolved.girlsFitnessAskedGrade,
+        seed: resolved.nextState.turnCount ?? 0,
+      }),
+      questionType:
+        subType === 'registration' || subType === 'spots_or_availability' || subType === 'trial'
+          ? 'explicit_handoff'
+          : 'girls_fitness_followup',
     };
   }
 
@@ -1283,6 +1361,25 @@ export async function generateTrainerBotReply(params: {
           answeredTopics: params.resolved.nextState.answeredTopics,
           shownFullPricing: params.resolved.nextState.shownFullPricing,
         });
+        if (!gated.relevanceGate.ok) {
+          logActivity({
+            category: 'system',
+            level: 'warning',
+            title: 'שער רלוונטיות בלם תשובת AI והוחלף בגיבוי בטוח',
+            details: gated.relevanceGate.issues.join(', '),
+            conversationId: params.conversationId,
+          });
+          const safeFb = buildSafeContextualFallback(params.resolved, params.latestIncomingText, {
+            freezeStatusSummary: params.freezeStatusSummary,
+          });
+          return {
+            reply: safeFb.reply,
+            questionType: safeFb.questionType,
+            modelUsed: PRIMARY_TEXT_MODEL,
+            isFallback: true,
+            retryCount,
+          };
+        }
         return {
           reply: gated.text,
           modelUsed: PRIMARY_TEXT_MODEL,

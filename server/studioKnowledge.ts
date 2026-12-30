@@ -458,7 +458,12 @@ export function buildFocusedBusinessKnowledge(params: {
 
   const includeFull = Boolean(params.explicitFullCatalog);
 
-  if (params.topic === 'location') {
+  if (params.topic === 'girls_fitness') {
+    parts.push(GIRLS_FITNESS_BLOCK);
+    parts.push(LOCATION_BLOCK);
+  } else if (params.topic === 'personal_training') {
+    parts.push(PERSONAL_TRAINING_POLICY_BLOCK);
+  } else if (params.topic === 'location') {
     parts.push(LOCATION_BLOCK);
   } else if (params.topic === 'studio_info') {
     parts.push(`מיקום בקצרה: ${STUDIO_LOCATION.city} (${STUDIO_LOCATION.streetAndNumber}).`);
@@ -507,6 +512,155 @@ export function buildFocusedBusinessKnowledge(params: {
   }
 
   return parts.join('\n\n');
+}
+
+export const GIRLS_FITNESS_PRICE_NIS = 250;
+export const GIRLS_FITNESS_TRIAL_PRICE_NIS = 50;
+
+export const GIRLS_FITNESS_SERVICE = {
+  name: 'אימוני כושר לילדות',
+  audience: 'ילדות בכיתות ד׳–ו׳',
+  day: 'יום שני',
+  time: '17:00',
+  duration: '50 דקות',
+  monthlyPriceNis: GIRLS_FITNESS_PRICE_NIS,
+  paymentMethod: 'הוראת קבע',
+  trialPriceNis: GIRLS_FITNESS_TRIAL_PRICE_NIS,
+  locationShort: 'NO LIMITS, גדרה',
+  address: `${STUDIO_LOCATION.streetAndNumber}, ${STUDIO_LOCATION.city}`,
+  character: 'קבוצה קטנה, מהנה, מקצועית ומעצימה',
+  highlights: [
+    'אימוני כוח המותאמים לגיל',
+    'שיפור קואורדינציה ושיווי משקל',
+    'פעילות גופנית מותאמת גיל',
+    'חיזוק הביטחון העצמי ותחושת המסוגלות',
+    'יצירת חברויות ואהבה לתנועה ולספורט',
+  ],
+  trialNote:
+    'אם הילדה מצטרפת לאחר אימון הניסיון, עלות אימון הניסיון (50 ₪) מתקזזת ממחיר המנוי בהתאם לתנאים שנמסרו.',
+  parentPrivacyNote:
+    'לצורך הרשמה, השארת פרטי קשר או בדיקת מקום פנוי יש לפנות דרך הורה או אפוטרופוס מול צוות הסטודיו.',
+} as const;
+
+export const GIRLS_FITNESS_BLOCK = [
+  `שירות: ${GIRLS_FITNESS_SERVICE.name} (נפרד לחלוטין ממסלולי המבוגרים!).`,
+  `קהל יעד: ${GIRLS_FITNESS_SERVICE.audience}.`,
+  `יום ושעה: ${GIRLS_FITNESS_SERVICE.day} בשעה ${GIRLS_FITNESS_SERVICE.time} (משך: ${GIRLS_FITNESS_SERVICE.duration}).`,
+  `מחיר: ${GIRLS_FITNESS_SERVICE.monthlyPriceNis} ₪ לחודש (${GIRLS_FITNESS_SERVICE.paymentMethod}).`,
+  `אימון ניסיון: ${GIRLS_FITNESS_SERVICE.trialPriceNis} ₪. ${GIRLS_FITNESS_SERVICE.trialNote}`,
+  `מיקום: ${GIRLS_FITNESS_SERVICE.address}.`,
+  `אופי האימון: ${GIRLS_FITNESS_SERVICE.character}.`,
+  `תכנים: ${GIRLS_FITNESS_SERVICE.highlights.join(', ')}.`,
+  'חוקי בטיחות ופרטיות חובה:',
+  '- אסור לעולם לערבב מחירי מבוגרים (410/385/360/335/450 ₪) בתשובה על אימוני כושר לילדות!',
+  '- אסור להמציא ימים, שעות, גילאים נוספים, הנחות, מספר מקומות פנויים או תנאי רישום שלא אומתו.',
+  '- אסור לבקש מילדות פרטים אישיים רגישים. כל רישום, בדיקת מקום או פרטי קשר עוברים דרך הורה או אפוטרופוס וצוות הסטודיו.',
+].join('\n');
+
+export const PERSONAL_TRAINING_HANDOFF_SUCCESS_REPLY =
+  'בשמחה! בנושא אימונים אישיים מאיה מטפלת ישירות בפניות, כדי שתוכלו לקבל את כל הפרטים ולהבין מה הכי מתאים לכם. אני מעביר את הפנייה שלך אליה.';
+
+export const PERSONAL_TRAINING_HANDOFF_FAILURE_REPLY =
+  'קיבלתי את הפנייה שלך בנושא אימונים אישיים — מאיה מטפלת בפניות האלו ישירות. כרגע יש תקלה זמנית בהעברת ההודעה אליה ולכן ההעברה עדיין לא הושלמה בפועל. עצרתי את המענה האוטומטי כדי שלא תקבל מידע חלקי, והמערכת תנסה להעביר את ההתראה אליה שוב.';
+
+export const PERSONAL_TRAINING_POLICY_BLOCK = [
+  'כלל חובה — אימונים אישיים (personal_training_handoff):',
+  '- מאיה (בעלת הסטודיו) מטפלת ישירות בכל פנייה בנושא אימונים אישיים / מאמן אישי / אימון פרטי / 1 על 1.',
+  '- אסור לבוט למכור, לתמחר או לתאם אימון אישי בעצמו.',
+  '- אסור להמציא מחירים, חבילות, זמינות של מאיה, שעות פעילות, מספר מפגשים או זמני חזרה.',
+  '- אסור לטעון שההעברה בוצעה אם לא בוצעה בפועל שליחת התראה מאומתת.',
+].join('\n');
+
+export type GirlsFitnessSubType =
+  | 'price'
+  | 'schedule'
+  | 'duration'
+  | 'trial'
+  | 'content'
+  | 'age_fit'
+  | 'location'
+  | 'payment'
+  | 'registration'
+  | 'spots_or_availability'
+  | 'overview'
+  | 'full';
+
+export function buildGirlsFitnessAnswer(
+  subType: GirlsFitnessSubType,
+  options?: { askedGrade?: string | null; seed?: number }
+): string {
+  const s = GIRLS_FITNESS_SERVICE;
+  const askedGrade = options?.askedGrade ?? null;
+  const seed = options?.seed ?? 0;
+
+  switch (subType) {
+    case 'price':
+      return `אימוני כושר לילדות עולים ${s.monthlyPriceNis} ₪ לחודש (${s.paymentMethod}).\nרוצה לשמוע גם על אימון הניסיון או על היום והשעה?`;
+    case 'payment':
+      return `התשלום לאימוני כושר לילדות הוא ${s.monthlyPriceNis} ₪ לחודש ב${s.paymentMethod}.\nלפרטי הצטרפות ותנאים מסודרים אפשר להמשיך דרך הורה או אפוטרופוס מול צוות הסטודיו.`;
+    case 'schedule':
+      return `אימוני כושר לילדות מתקיימים ב${s.day} בשעה ${s.time} (משך האימון: ${s.duration}).\nרוצה שאספר גם על המחיר או על מה עושים באימון?`;
+    case 'duration':
+      return `כל אימון כושר לילדות נמשך ${s.duration}, ומתקיים ב${s.day} בשעה ${s.time}.`;
+    case 'trial':
+      return `אימון ניסיון לילדות עולה ${s.trialPriceNis} ₪.\nאם הילדה מצטרפת לאחר אימון הניסיון, עלות אימון הניסיון מתקזזת ממחיר המנוי בהתאם לתנאים שנמסרו.\nלתיאום אימון ניסיון דרך הורה או אפוטרופוס — תרצה שאעביר את הפנייה לנציג אנושי?`;
+    case 'content':
+      return [
+        `אימוני הכושר לילדות מתקיימים ב${s.character} וכוללים:`,
+        '• אימוני כוח מותאמים לגיל',
+        '• שיפור קואורדינציה ושיווי משקל',
+        '• חיזוק הביטחון העצמי ותחושת המסוגלות',
+        '• יצירת חברויות ואהבה לתנועה ולספורט',
+        '',
+        'רוצה לשמוע על המחיר או על אימון הניסיון?',
+      ].join('\n');
+    case 'age_fit': {
+      if (askedGrade === 'ד' || askedGrade === 'ה' || askedGrade === 'ו') {
+        return `כן! אימוני הכושר לילדות מיועדים במיוחד ל${s.audience}, כך שכיתה ${askedGrade}׳ מתאימה בדיוק לקבוצה.\nהאימון מתקיים ב${s.day} בשעה ${s.time} (${s.duration}). רוצה לשמוע על המחיר או על אימון הניסיון?`;
+      }
+      if (askedGrade) {
+        return `הקבוצה שיש לי עליה מידע מאומת כרגע היא ל${s.audience} בלבד.\nלגבי התאמה לכיתה ${askedGrade}׳ או קבוצות אחרות, אין לי מידע מאומת כאן — הכי בטוח לבדוק מול צוות הסטודיו (דרך הורה או אפוטרופוס). תרצה שאעביר אליהם את הפנייה?`;
+      }
+      return `אימוני הכושר לילדות מיועדים ל${s.audience}, ב${s.character}.\nרוצה לבדוק גם את היום, השעה או המחיר?`;
+    }
+    case 'location':
+      return `אימוני הכושר לילדות מתקיימים ב-${s.locationShort}, כתובת: ${s.address}.\n${STUDIO_LOCATION.googleMapsUrl}`;
+    case 'registration':
+      return [
+        `שמחים על ההתעניינות באימוני כושר לילדות (${s.audience})!`,
+        'כדי לשמור על פרטיות ובטיחות, הרישום ותיאום אימון הניסיון מתבצעים דרך הורה או אפוטרופוס מול צוות הסטודיו — אנא אל תשלחו כאן פרטים אישיים של ילדות.',
+        'תרצה שאעביר את הפנייה לנציג אנושי להמשך רישום ובדיקת מקום?',
+      ].join('\n');
+    case 'spots_or_availability':
+      return `אין לי כאן מידע בזמן אמת על מספר המקומות הפנויים בקבוצת אימוני כושר לילדות, ואני לא רוצה לנחש.\nבדיקת מקום מתבצעת מול צוות הסטודיו דרך הורה או אפוטרופוס — תרצה שאעביר אליהם את הבקשה?`;
+    case 'full':
+      return [
+        `${s.name} — ${s.audience}`,
+        `• יום ושעה: ${s.day}, ${s.time} (${s.duration})`,
+        `• מחיר: ${s.monthlyPriceNis} ₪ לחודש (${s.paymentMethod})`,
+        `• אימון ניסיון: ${s.trialPriceNis} ₪ (מתקזז ממחיר המנוי בהצטרפות לאחר הניסיון, בהתאם לתנאים שנמסרו)`,
+        `• מיקום: ${s.address}`,
+        `• אופי האימון: ${s.character} — כוח מותאם גיל, קואורדינציה, שיווי משקל, ביטחון עצמי וחברויות`,
+        '',
+        'הרשמה ובדיקת מקום נעשות דרך הורה או אפוטרופוס מול צוות הסטודיו. תרצה שאעביר את הפנייה לנציג?',
+      ].join('\n');
+    case 'overview':
+    default:
+      return seed % 2 === 0
+        ? [
+            `כן! יש לנו ${s.name} (${s.audience}) — ${s.character}.`,
+            `• מתי: ${s.day} בשעה ${s.time} (${s.duration})`,
+            `• איפה: ${s.locationShort}`,
+            '',
+            'רוצה לשמוע על המחיר, אימון הניסיון או מה עושים באימון?',
+          ].join('\n')
+        : [
+            `ב-No Limits בגדרה יש ${s.name} (${s.audience}).`,
+            `האימונים מתקיימים ב${s.day} בשעה ${s.time} (${s.duration}), בקבוצה קטנה, מהנה ומעצימה.`,
+            '',
+            'מעניין אותך המחיר, אימון הניסיון או תכני האימון?',
+          ].join('\n');
+  }
 }
 
 export const HEALTH_DISCLAIMER_NATURAL =
