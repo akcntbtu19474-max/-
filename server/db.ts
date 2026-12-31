@@ -1066,6 +1066,24 @@ interface StoredConvContextJson {
   customerGoal?: string | null;
   customerLifecycleStage?: ConversationStateRecord['customerLifecycleStage'];
   openQuestions?: string[];
+  activeServiceContext?: ConversationStateRecord['activeServiceContext'];
+  previousTopic?: string | null;
+  previousServiceContext?: ConversationStateRecord['previousServiceContext'];
+  lastCustomerQuestion?: string | null;
+  lastBotAnswer?: string | null;
+  unresolvedQuestion?: string | null;
+  customerPreferences?: string[];
+  experienceLevel?: ConversationStateRecord['experienceLevel'];
+  pendingHumanAction?: string | null;
+  lastConfirmedAction?: string | null;
+  clarificationNeeded?: boolean;
+  topicConfidence?: number;
+  intentConfidence?: number;
+  situationSummary?: string | null;
+  failedReplyFingerprints?: string[];
+  pendingAction?: ConversationStateRecord['pendingAction'];
+  lastCompletedActionId?: string | null;
+  recentActionKeys?: string[];
 }
 
 export function getConversationState(
@@ -1185,6 +1203,51 @@ export function getConversationState(
     openQuestions: Array.isArray(ctx.openQuestions)
       ? ctx.openQuestions.filter((q): q is string => typeof q === 'string').slice(-10)
       : [],
+    activeServiceContext:
+      ctx.activeServiceContext === 'regular_studio' ||
+      ctx.activeServiceContext === 'girls_fitness' ||
+      ctx.activeServiceContext === 'personal_training'
+        ? ctx.activeServiceContext
+        : null,
+    previousTopic: typeof ctx.previousTopic === 'string' ? ctx.previousTopic : null,
+    previousServiceContext:
+      ctx.previousServiceContext === 'regular_studio' ||
+      ctx.previousServiceContext === 'girls_fitness' ||
+      ctx.previousServiceContext === 'personal_training'
+        ? ctx.previousServiceContext
+        : null,
+    lastCustomerQuestion:
+      typeof ctx.lastCustomerQuestion === 'string' ? ctx.lastCustomerQuestion : null,
+    lastBotAnswer: typeof ctx.lastBotAnswer === 'string' ? ctx.lastBotAnswer : null,
+    unresolvedQuestion: typeof ctx.unresolvedQuestion === 'string' ? ctx.unresolvedQuestion : null,
+    customerPreferences: Array.isArray(ctx.customerPreferences)
+      ? ctx.customerPreferences.filter((p): p is string => typeof p === 'string').slice(-10)
+      : [],
+    experienceLevel:
+      ctx.experienceLevel === 'beginner' ||
+      ctx.experienceLevel === 'returning' ||
+      ctx.experienceLevel === 'experienced'
+        ? ctx.experienceLevel
+        : null,
+    pendingHumanAction: typeof ctx.pendingHumanAction === 'string' ? ctx.pendingHumanAction : null,
+    lastConfirmedAction:
+      typeof ctx.lastConfirmedAction === 'string' ? ctx.lastConfirmedAction : null,
+    clarificationNeeded: Boolean(ctx.clarificationNeeded),
+    topicConfidence: typeof ctx.topicConfidence === 'number' ? ctx.topicConfidence : undefined,
+    intentConfidence: typeof ctx.intentConfidence === 'number' ? ctx.intentConfidence : undefined,
+    situationSummary: typeof ctx.situationSummary === 'string' ? ctx.situationSummary : null,
+    failedReplyFingerprints: Array.isArray(ctx.failedReplyFingerprints)
+      ? ctx.failedReplyFingerprints.filter((f): f is string => typeof f === 'string').slice(-10)
+      : [],
+    pendingAction:
+      ctx.pendingAction && typeof ctx.pendingAction === 'object' && typeof ctx.pendingAction.actionId === 'string'
+        ? ctx.pendingAction
+        : null,
+    lastCompletedActionId:
+      typeof ctx.lastCompletedActionId === 'string' ? ctx.lastCompletedActionId : null,
+    recentActionKeys: Array.isArray(ctx.recentActionKeys)
+      ? ctx.recentActionKeys.filter((k): k is string => typeof k === 'string').slice(-15)
+      : [],
   };
 }
 
@@ -1216,6 +1279,24 @@ export function saveConversationState(state: ConversationStateRecord): void {
     customerGoal: state.customerGoal ?? null,
     customerLifecycleStage: state.customerLifecycleStage,
     openQuestions: (state.openQuestions ?? []).slice(-10),
+    activeServiceContext: state.activeServiceContext ?? null,
+    previousTopic: state.previousTopic ?? null,
+    previousServiceContext: state.previousServiceContext ?? null,
+    lastCustomerQuestion: state.lastCustomerQuestion ?? null,
+    lastBotAnswer: state.lastBotAnswer ?? null,
+    unresolvedQuestion: state.unresolvedQuestion ?? null,
+    customerPreferences: (state.customerPreferences ?? []).slice(-10),
+    experienceLevel: state.experienceLevel ?? null,
+    pendingHumanAction: state.pendingHumanAction ?? null,
+    lastConfirmedAction: state.lastConfirmedAction ?? null,
+    clarificationNeeded: Boolean(state.clarificationNeeded),
+    topicConfidence: state.topicConfidence,
+    intentConfidence: state.intentConfidence,
+    situationSummary: state.situationSummary ?? null,
+    failedReplyFingerprints: (state.failedReplyFingerprints ?? []).slice(-10),
+    pendingAction: state.pendingAction ?? null,
+    lastCompletedActionId: state.lastCompletedActionId ?? null,
+    recentActionKeys: (state.recentActionKeys ?? []).slice(-15),
   };
   stmtSaveConvState.run(
     state.conversationId,

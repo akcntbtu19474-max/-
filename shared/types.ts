@@ -155,7 +155,49 @@ export interface ConversationStateRecord {
   intentConfidence?: number;
   situationSummary?: string | null;
   failedReplyFingerprints?: string[];
+  // Durable Pending Action & idempotency guard (persisted safely in context_json)
+  pendingAction?: PendingAction | null;
+  lastCompletedActionId?: string | null;
+  recentActionKeys?: string[];
 }
+
+export type PendingActionType =
+  | 'send_trial_payment_link'
+  | 'send_girls_fitness_registration_info'
+  | 'send_plan_details'
+  | 'send_pricing_menu'
+  | 'send_discounted_plans'
+  | 'handoff_maya_pt'
+  | 'handoff_girls_fitness'
+  | 'handoff_human'
+  | 'check_availability'
+  | 'send_more_info';
+
+export type PendingActionStatus = 'pending' | 'processing' | 'completed' | 'failed';
+
+export interface PendingAction {
+  actionId: string;
+  type: PendingActionType;
+  serviceContext: 'regular_studio' | 'girls_fitness' | 'personal_training' | 'trial' | 'unknown';
+  status: PendingActionStatus;
+  label?: string;
+  planId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  completedAt?: string | null;
+  resultSummary?: string | null;
+  idempotencyKey?: string | null;
+}
+
+export type HandoffCategory =
+  | 'human_request'
+  | 'personal_training_inquiry'
+  | 'explicit_maya_request'
+  | 'girls_fitness_registration'
+  | 'manager_action_needed'
+  | 'payment_issue'
+  | 'out_of_scope_help';
 
 export type HumanSituationType =
   | 'initial_interest'

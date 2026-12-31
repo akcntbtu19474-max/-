@@ -40,6 +40,19 @@ export function computeTypingDelayMs(params: {
   return Math.max(0, targetMs - elapsed);
 }
 
+export const DEFAULT_PRE_TYPING_DELAY_MS = 3000;
+
+export function resolvePreTypingDelayMs(): number {
+  const raw = process.env.PRE_TYPING_DELAY_MS;
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.min(15000, Math.floor(parsed));
+    }
+  }
+  return DEFAULT_PRE_TYPING_DELAY_MS;
+}
+
 function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0 || signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
@@ -47,13 +60,31 @@ function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     const onAbort = () => {
       clearTimeout(timer);
       resolve();
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+/**
+ * Waits until at least `delayMs` (default 3000ms) have elapsed since `earliestReceivedMs`
+ * BEFORE sending WhatsApp `composing` presence. Aborts immediately if `signal` fires.
+ */
+export async function waitUntilPreTypingDelay(
+  earliestReceivedMs: number,
+  delayMs: number = resolvePreTypingDelayMs(),
+  signal?: AbortSignal
+): Promise<{ waitedMs: number; aborted: boolean }> {
+  if (signal?.aborted) return { waitedMs: 0, aborted: true };
+  const targetDelay = Math.max(0, delayMs);
+  const elapsed = Math.max(0, Date.now() - earliestReceivedMs);
+  const remaining = Math.max(0, targetDelay - elapsed);
+  if (remaining > 0) {
+    await waitAbortable(remaining, signal);
+  }
+  return { waitedMs: remaining, aborted: Boolean(signal?.aborted) };
 }
 
 function withPresenceTimeout<T>(promise: Promise<T>, timeoutMs = 2500): Promise<T> {

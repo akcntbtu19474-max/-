@@ -1,8 +1,16 @@
-import type { BotSettings, ConversationQuestionType, ObjectionType } from '../shared/types.ts';
+import type {
+  BotSettings,
+  ConversationQuestionType,
+  HandoffCategory,
+  ObjectionType,
+  PendingAction,
+} from '../shared/types.ts';
 import { runtimeCache } from './cache.ts';
 import {
+  createPendingAction,
   detectComparedPlans,
   detectComparisonPeriodMonths,
+  isActionAlreadyCompleted,
   isTrialLinkRecentlySent,
   normalizeForIntentMatching,
   normalizeHebrewText,
@@ -18,6 +26,7 @@ import {
   buildTrialPaymentLinkReply,
   calculateStudioPlanCost,
   compareStudioPlans,
+  replaceEmDashesPreservingUrls,
   STUDIO_LOCATION,
   TRIAL_PAYMENT_URL,
   TRIAL_PRICE_NIS,
@@ -89,12 +98,18 @@ export type FastReplyIntent =
   | 'emoji_ack'
   | 'closing_ack'
   | 'correction_recovery'
-  | 'implicit_followup';
+  | 'implicit_followup'
+  | 'bot_identity';
 
 export interface FastReplyResult {
   reply: string;
   intent: FastReplyIntent;
   questionType?: ConversationQuestionType | null;
+  pendingActionToSet?: PendingAction | null;
+  completedPendingActionId?: string | null;
+  completedPendingActionSummary?: string | null;
+  requiresHandoff?: boolean;
+  handoffCategory?: HandoffCategory | null;
 }
 
 // Medical, facility, or nuanced multi-part questions always flow to Gemini
@@ -931,9 +946,25 @@ export function tryBuildFastReply(params: {
       raw.intent === 'opt_out_ack' ||
       raw.intent === 'privacy_request_ack',
   });
+  let pendingActionToSet = raw.pendingActionToSet;
+  if (
+    pendingActionToSet === undefined &&
+    raw.questionType === 'trial_payment_link_offer' &&
+    !params.resolved.isGirlsFitnessTopic &&
+    !params.resolved.isExistingMember &&
+    !params.resolved.nextState.optOutRequested
+  ) {
+    pendingActionToSet = createPendingAction({
+      type: 'send_trial_payment_link',
+      serviceContext: 'regular_studio',
+      label: 'שליחת קישור לתשלום והרשמה לאימון ניסיון (50 ₪)',
+      planId: 'trial',
+    });
+  }
   return {
     ...raw,
-    reply: gated.text,
+    reply: replaceEmDashesPreservingUrls(gated.text),
+    pendingActionToSet,
   };
 }
 
@@ -984,16 +1015,43 @@ function tryBuildFastReplyInternal(params: {
     };
   }
 
+  // 0-id. Direct honest answer ONLY when customer explicitly asks if talking to a bot/human
+  if (resolved.isBotIdentityQuestion && !resolved.explicitHandoffRequested) {
+    return {
+      intent: 'bot_identity',
+      reply:
+        'כן, אני העוזר הדיגיטלי של No Limits. אם מעדיף לדבר עם נציג אנושי מהצוות - פשוט תכתוב לי ואעביר.',
+      questionType: 'explicit_handoff',
+      pendingActionToSet: createPendingAction({
+        type: 'handoff_human',
+        serviceContext: resolved.nextState.activeServiceContext ?? 'regular_studio',
+        label: 'העברה לנציג אנושי',
+      }),
+    };
+  }
+
   // 0-pt. Personal Training inquiries ALWAYS flow through real handoff pipeline to Maya (never fast-replied with sales/pricing!)
   if (resolved.isPersonalTrainingHandoff) {
     return null;
   }
 
-  // 0-gf. Girls' Fitness (אימוני כושר לילדות — כיתות ד׳–ו׳): laser-focused verified answer, zero adult pricing mixing!
+  // 0-gf. Girls' Fitness (אימוני כושר לילדות - כיתות ד׳–ו׳): laser-focused verified answer, zero adult pricing/URL mixing!
   if (resolved.isGirlsFitnessTopic && resolved.healthPainLevel === 'none' && !resolved.explicitHandoffRequested) {
-    const subType = resolved.girlsFitnessSubType ?? 'overview';
+    // If customer just said "כן" to a pending girls' fitness handoff offer, let whatsappService run real handoff!
+    if (
+      resolved.isAffirmative &&
+      (resolved.activePendingAction?.type === 'handoff_girls_fitness' ||
+        resolved.prevQuestionType === 'explicit_handoff')
+    ) {
+      return null;
+    }
+    const subType =
+      resolved.isPaymentWhereQuestion || resolved.isTrialPaymentLinkRequest
+        ? 'payment'
+        : (resolved.girlsFitnessSubType ?? 'overview');
     const isHandoffOffer =
       subType === 'registration' ||
+      subType === 'payment' ||
       subType === 'spots_or_availability' ||
       subType === 'trial' ||
       (subType === 'age_fit' &&
@@ -1006,6 +1064,13 @@ function tryBuildFastReplyInternal(params: {
         seed: resolved.nextState.turnCount ?? 0,
       })}`,
       questionType: isHandoffOffer ? 'explicit_handoff' : 'girls_fitness_followup',
+      pendingActionToSet: isHandoffOffer
+        ? createPendingAction({
+            type: 'handoff_girls_fitness',
+            serviceContext: 'girls_fitness',
+            label: 'העברת פניית אימוני כושר לילדות לנציג אנושי',
+          })
+        : null,
     };
   }
 
@@ -1149,13 +1214,13 @@ function tryBuildFastReplyInternal(params: {
     };
   }
 
-  // 0a-2b. Short implicit follow-ups ("זה כולל הכול?", "זה כולל התחייבות?", "לא הבנתי", "אפשר לנסות?")
+  // 0a-2b. Short implicit follow-ups ("זה כולל הכול?", "זה כולל התחייבות?", "לא הבנתי", "אפשר לנסות?", "כמה זה יוצא בסוף?")
   if (
     resolved.implicitFollowUpType !== null &&
     !resolved.explicitHandoffRequested &&
     !resolved.isMultiQuestion &&
-    !resolved.isPricingTopic &&
-    !resolved.isLocationTopic
+    !resolved.isLocationTopic &&
+    (!resolved.isPricingTopic || resolved.implicitFollowUpType === 'total_cost_question')
   ) {
     const namePrefix = getNaturalNamePrefix(resolved);
     const activeService = resolved.situation.activeService;
@@ -1165,8 +1230,8 @@ function tryBuildFastReplyInternal(params: {
           activeService === 'girls_fitness'
             ? 'בקצרה: אימוני הכושר לילדות (כיתות ד׳–ו׳) מתקיימים ביום שני ב-17:00 למשך 50 דקות, בעלות 250 ₪ לחודש בהוראת קבע.'
             : resolved.prevTopic === 'pricing'
-              ? 'בקצרה: ככל שמשך המנוי ארוך יותר, המחיר החודשי יורד — בין 410 ₪ (חודשי) ל-335 ₪ (שנתי).'
-              : 'סליחה שלא הייתי ברור. תכתוב לי על מה הכי חשוב לך לקבל תשובה פשוטה — שעות, מחירים או ניסיון?';
+              ? 'בקצרה: ככל שמשך המנוי ארוך יותר, המחיר החודשי יורד - בין 410 ₪ (חודשי) ל-335 ₪ (שנתי).'
+              : 'סליחה שלא הייתי ברור. תכתוב לי על מה הכי חשוב לך לקבל תשובה פשוטה - שעות, מחירים או ניסיון?';
         return {
           intent: 'implicit_followup',
           reply: `${namePrefix}${simplified}`,
@@ -1199,13 +1264,21 @@ function tryBuildFastReplyInternal(params: {
           questionType: 'explicit_handoff',
         };
       case 'total_cost_question': {
-        const plan = resolved.nextState.activePlan;
+        const plan =
+          resolved.detectedPlan === 'quarterly' ||
+          resolved.detectedPlan === 'half_year' ||
+          resolved.detectedPlan === 'annual' ||
+          resolved.detectedPlan === 'monthly' ||
+          resolved.detectedPlan === 'ten_pass'
+            ? resolved.detectedPlan
+            : resolved.nextState.activePlan;
         if (plan === 'quarterly' || plan === 'half_year' || plan === 'annual' || plan === 'monthly') {
           const calc = calculateStudioPlanCost(plan);
           if (calc) {
+            const label = VERIFIED_PLAN_PRICING[plan].labelHe;
             return {
               intent: 'implicit_followup',
-              reply: `${namePrefix}ב${calc.label} זה ${calc.monthlyPrice} ₪ לחודש × ${calc.months} חודשים = ${calc.totalCost.toLocaleString('he-IL')} ₪ בסך הכול.`,
+              reply: `${namePrefix}ב${label} זה ${calc.monthlyPriceNis} ₪ לחודש × ${calc.months} חודשים = ${calc.totalNis.toLocaleString('en-US')} ₪ בסך הכול.`,
               questionType: 'general',
             };
           }
@@ -1219,7 +1292,7 @@ function tryBuildFastReplyInternal(params: {
         }
         return {
           intent: 'implicit_followup',
-          reply: `${namePrefix}המחיר תלוי במסלול שתבחר — תגיד אם אתה בודק חודשי, תלת-חודשי, חצי-שנתי, שנתי או כרטיסייה ואחשב לך בדיוק.`,
+          reply: `${namePrefix}המחיר תלוי במסלול שתבחר - תגיד אם אתה בודק חודשי, תלת-חודשי, חצי-שנתי, שנתי או כרטיסייה ואחשב לך בדיוק.`,
           questionType: 'clarify_pricing',
         };
       }
@@ -1513,19 +1586,34 @@ function tryBuildFastReplyInternal(params: {
     };
   }
 
-  // 0d. IMMEDIATE Trial Payment Link — NEVER delay with clarifying questions or plan menus!
-  // Also avoid spamming the exact same payment URL if already sent unless customer explicitly asks to resend.
+  // 0d. IMMEDIATE Trial Payment Link (adult trial ONLY - never for Girls' Fitness or subscriptions!)
   if (
-    resolved.isTrialPaymentLinkRequest &&
+    (resolved.isTrialPaymentLinkRequest ||
+      (resolved.isPaymentWhereQuestion &&
+        resolved.nextState.activeServiceContext !== 'girls_fitness' &&
+        !['monthly', 'quarterly', 'half_year', 'annual', 'ten_pass'].includes(resolved.nextState.activePlan ?? ''))) &&
     !resolved.isExistingMember &&
     !resolved.explicitHandoffRequested
   ) {
     const linkSentRecently = isTrialLinkRecentlySent(resolved.nextState);
-    if (linkSentRecently && !resolved.isExplicitLinkResend) {
+    if (linkSentRecently && !resolved.isExplicitLinkResend && !resolved.isPaymentWhereQuestion) {
       return {
         intent: 'trial_payment_link',
         reply: `${getNaturalNamePrefix(resolved)}שלחתי לך את הקישור לאימון הניסיון (${TRIAL_PRICE_NIS} ₪) מוקדם יותר בשיחה 🙂 אם הוא נאבד לך או שלא נפתח, כתוב "תשלח שוב" ואשלח מיד. רוצה לבדוק גם שעות אימון?`,
         questionType: 'schedule_day',
+      };
+    }
+    if (resolved.isPaymentWhereQuestion && !resolved.isTrialPaymentLinkRequest && !linkSentRecently) {
+      return {
+        intent: 'pricing_trial',
+        reply: `לאימון ניסיון מבוגרים (${TRIAL_PRICE_NIS} ₪) יש קישור תשלום והרשמה ישיר. רוצה שאשלח לך אותו כאן?`,
+        questionType: 'trial_payment_link_offer',
+        pendingActionToSet: createPendingAction({
+          type: 'send_trial_payment_link',
+          serviceContext: 'regular_studio',
+          label: 'שליחת קישור לתשלום והרשמה לאימון ניסיון (50 ₪)',
+          planId: 'trial',
+        }),
       };
     }
     return {
@@ -1538,18 +1626,120 @@ function tryBuildFastReplyInternal(params: {
     };
   }
 
+  // 0d-2. Adult subscription payment where ("איפה משלמים?" when focused on monthly/quarterly/half_year/annual/ten_pass)
+  if (
+    resolved.isPaymentWhereQuestion &&
+    resolved.nextState.activeServiceContext !== 'girls_fitness' &&
+    ['monthly', 'quarterly', 'half_year', 'annual', 'ten_pass'].includes(resolved.nextState.activePlan ?? '') &&
+    !resolved.isExistingMember &&
+    !resolved.explicitHandoffRequested
+  ) {
+    return {
+      intent: 'registration_guidance',
+      reply:
+        'כרגע אין כאן קישור תשלום ישיר למנויים או כרטיסיות (יש קישור ישיר רק לאימון הניסיון ב-50 ₪). להסדרת התשלום וההצטרפות מול הצוות - תרצה שאעביר אותך לנציג אנושי?',
+      questionType: 'explicit_handoff',
+      pendingActionToSet: createPendingAction({
+        type: 'handoff_human',
+        serviceContext: 'regular_studio',
+        label: 'הסדרת תשלום והרשמה למסלול מול נציג',
+        planId: resolved.nextState.activePlan ?? null,
+      }),
+    };
+  }
+
   const isOptedOut = Boolean(resolved.nextState.optOutRequested);
-  // 1. Contextual "yes" / "no" based strictly on what the bot JUST asked
+  // 1. Contextual "yes" / "no" — durable pendingAction ALWAYS takes priority!
   if (resolved.isAffirmative && !resolved.isPricingTopic && !resolved.mentionedDay) {
+    const activeAction = resolved.activePendingAction;
+    if (activeAction) {
+      if (
+        activeAction.idempotencyKey &&
+        isActionAlreadyCompleted(resolved.nextState, activeAction.idempotencyKey)
+      ) {
+        return {
+          intent: 'context_yes',
+          reply:
+            activeAction.type === 'send_trial_payment_link'
+              ? `שלחתי לך כבר את הקישור לאימון הניסיון (${TRIAL_PRICE_NIS} ₪) ממש קודם. אם לא נפתח לך, תכתוב "תשלח שוב" ואשלח פעם נוספת.`
+              : 'כבר שלחתי לך את זה קודם. יש משהו ספציפי שתרצה לבדוק?',
+          questionType: 'general',
+        };
+      }
+      if (activeAction.type === 'send_trial_payment_link') {
+        if (isOptedOut) {
+          return {
+            intent: 'context_yes',
+            reply:
+              'בסדר גמור. אם תרצה לקבל קישור להרשמה או מידע ספציפי - רק תכתוב במפורש ואשלח.',
+            questionType: 'general',
+          };
+        }
+        if (activeAction.serviceContext === 'girls_fitness' || resolved.nextState.activeServiceContext === 'girls_fitness') {
+          return {
+            intent: 'girls_fitness',
+            reply: buildGirlsFitnessAnswer('payment'),
+            questionType: 'explicit_handoff',
+            pendingActionToSet: createPendingAction({
+              type: 'handoff_girls_fitness',
+              serviceContext: 'girls_fitness',
+              label: 'העברת פניית אימוני כושר לילדות לנציג אנושי',
+            }),
+          };
+        }
+        if (!resolved.isExistingMember) {
+          return {
+            intent: 'trial_payment_link',
+            reply: buildTrialPaymentLinkReply(resolved.nextState.turnCount ?? 0, false),
+            questionType: 'general',
+            completedPendingActionId: activeAction.actionId,
+            completedPendingActionSummary: 'נשלח קישור לאימון ניסיון (50 ₪)',
+          };
+        }
+      }
+      if (activeAction.type === 'send_discounted_plans' && studioIndex.usesCanonicalPricing) {
+        return {
+          intent: 'pricing_all',
+          reply: [
+            'אלו המסלולים המוזלים (UNLIMITED, בהוראת קבע):',
+            '• תלת-חודשי: 385 ₪ לחודש',
+            '• חצי-שנתי: 360 ₪ לחודש',
+            '• שנתי: 335 ₪ לחודש',
+            '',
+            'יש גם כרטיסיית 10 כניסות ב-450 ₪ ואימון ניסיון ב-50 ₪. איזה כיוון הכי מדבר אליך?',
+          ].join('\n'),
+          questionType: 'pricing_menu',
+          completedPendingActionId: activeAction.actionId,
+          completedPendingActionSummary: 'הוצגו המסלולים המוזלים',
+        };
+      }
+      if (activeAction.type === 'send_pricing_menu' && studioIndex.usesCanonicalPricing) {
+        return {
+          intent: 'context_yes',
+          reply: buildPricingMenuText(Boolean(resolved.nextState.shownFullPricing), true, isOptedOut),
+          questionType: 'pricing_menu',
+          completedPendingActionId: activeAction.actionId,
+          completedPendingActionSummary: 'הוצג מחירון מלא',
+        };
+      }
+      if (activeAction.type === 'handoff_girls_fitness' || activeAction.type === 'handoff_human') {
+        // Real handoff executes inside whatsappService.ts — never fake a reply here!
+        return null;
+      }
+    }
+
     if (
       resolved.prevQuestionType === 'trial_payment_link_offer' ||
       resolved.prevQuestionType === 'trial_offer'
     ) {
+      if (resolved.nextState.activeServiceContext === 'girls_fitness') {
+        return null;
+      }
       if (isOptedOut) {
         return {
           intent: 'context_yes',
           reply:
-            'בסדר גמור. אם תרצה לקבל קישור להרשמה או מידע ספציפי — רק תכתוב במפורש ואשלח.',
+            'בסדר גמור. אם תרצה לקבל קישור להרשמה או מידע ספציפי - רק תכתוב במפורש ואשלח.',
           questionType: 'general',
         };
       }
@@ -1563,7 +1753,7 @@ function tryBuildFastReplyInternal(params: {
       return {
         intent: 'context_yes',
         reply:
-          'מעולה! אם תרצה לבדוק גם אילו אימונים יש ביום שנוח לך — רק כתוב לי יום או סוג אימון ואשלח לך מיד 😊',
+          'מעולה! אם תרצה לבדוק גם אילו אימונים יש ביום שנוח לך - רק כתוב לי יום או סוג אימון ואשלח לך מיד 😊',
         questionType: 'schedule_day',
       };
     }
@@ -1584,7 +1774,7 @@ function tryBuildFastReplyInternal(params: {
     if (resolved.prevQuestionType === 'schedule_day' && studioIndex.usesCanonicalSchedule) {
       return {
         intent: 'context_yes',
-        reply: 'בכיף! איזה יום הכי נוח לך — אמצע השבוע או שישי?',
+        reply: 'בכיף! איזה יום הכי נוח לך - אמצע השבוע או שישי?',
         questionType: 'schedule_day',
       };
     }
@@ -1592,7 +1782,7 @@ function tryBuildFastReplyInternal(params: {
       if (isOptedOut) {
         return {
           intent: 'context_yes',
-          reply: 'בסדר גמור. אם תצטרך מידע על שעות או מסלולים — תוכל לכתוב כאן בכל זמן.',
+          reply: 'בסדר גמור. אם תצטרך מידע על שעות או מסלולים - תוכל לכתוב כאן בכל זמן.',
           questionType: 'general',
         };
       }
@@ -1600,6 +1790,11 @@ function tryBuildFastReplyInternal(params: {
         intent: 'context_yes',
         reply: 'יאללה מעולה! בא לך שאשלח את לוח האימונים או את המחירים?',
         questionType: 'pricing_offer',
+        pendingActionToSet: createPendingAction({
+          type: 'send_pricing_menu',
+          serviceContext: 'regular_studio',
+          label: 'הצגת מחירים',
+        }),
       };
     }
     if (resolved.nextState.activePlan === 'annual') {
@@ -1612,8 +1807,14 @@ function tryBuildFastReplyInternal(params: {
       }
       return {
         intent: 'context_yes',
-        reply: 'מעולה. המנוי השנתי (UNLIMITED) הוא 335 ₪ לחודש בהוראת קבע מתחדשת שלא תופסת מסגרת אשראי. להסדרת ההצטרפות מול הצוות — תרצה שאעביר אותך לנציג אנושי?',
+        reply: 'מעולה. המנוי השנתי (UNLIMITED) הוא 335 ₪ לחודש בהוראת קבע מתחדשת שלא תופסת מסגרת אשראי. להסדרת ההצטרפות מול הצוות - תרצה שאעביר אותך לנציג אנושי?',
         questionType: 'explicit_handoff',
+        pendingActionToSet: createPendingAction({
+          type: 'handoff_human',
+          serviceContext: 'regular_studio',
+          label: 'הרשמה למנוי שנתי מול נציג',
+          planId: 'annual',
+        }),
       };
     }
     // Never treat a bare "כן" as consent to send a trial payment link unless the previous turn explicitly offered it!
@@ -1790,7 +1991,11 @@ function tryBuildFastReplyInternal(params: {
   }
 
   // 3. Polite acknowledgments (matches casual Israeli slang like "תודה אחי", "מלך", "אלוף")
-  if (PURE_POLITE_ACK_PATTERN.test(clean) && !resolved.handoffConfirmedNow) {
+  if (
+    PURE_POLITE_ACK_PATTERN.test(clean) &&
+    !resolved.handoffConfirmedNow &&
+    !(resolved.activePendingAction && resolved.isAffirmative)
+  ) {
     const isBro = /(?:אחי|גבר)/.test(clean);
     const isSis = /(?:אחותי)/.test(clean);
     const options = isBro
@@ -2478,21 +2683,49 @@ function tryBuildFastReplyInternal(params: {
       };
     }
 
-    if (plan === 'cheapest') {
+    if (plan === 'cheapest' || resolved.isCheaperPlanRequest) {
+      if (resolved.isFullCatalogRequest) {
+        return {
+          intent: 'pricing_all',
+          reply: maybeGreeting(
+            buildPricingMenuText(false, includeStandingOrder, isOptedOut),
+            resolved
+          ),
+          questionType: 'pricing_menu',
+        };
+      }
       return {
         intent: 'pricing_cheapest',
         reply: maybeGreeting(
-          `${namePrefix}הכי משתלם אצלנו זה המנוי השנתי (UNLIMITED): 335 ₪ לחודש${standingSuffix}. רוצה לשמוע עוד על השנתי או לראות את לוח האימונים?`,
+          `${namePrefix}כן, במסלולים ארוכים יותר המחיר החודשי יורד משמעותית (עד 335 ₪ לחודש בשנתי). רוצה לראות את המסלולים המוזלים?`,
           resolved
         ),
-        questionType: 'sales_discovery',
+        questionType: 'pricing_offer',
+        pendingActionToSet: createPendingAction({
+          type: 'send_discounted_plans',
+          serviceContext: 'regular_studio',
+          label: 'הצגת המסלולים המוזלים',
+        }),
       };
     }
 
-    // Short ambiguous "כמה עולה" / "וכמה?" / "כמה זה" / "כמה" — respect activePlan first!
-    // ("תגידו כמה עולה?" falls through to direct compact pricing instead of an extra clarifying round-trip.)
+    // Explicit full catalog request ("כל המחירים", "מחירון מלא", "כל המסלולים")
+    if (resolved.isFullCatalogRequest) {
+      return {
+        intent: 'pricing_all',
+        reply: maybeGreeting(
+          buildPricingMenuText(shownFull, includeStandingOrder, isOptedOut),
+          resolved
+        ),
+        questionType: 'pricing_menu',
+      };
+    }
+
+    // Short ambiguous "כמה עולה" / "וכמה?" / "כמה זה" / "כמה" / "מה המחיר?" — progressive natural sales!
     const isVeryShortPriceQuestion =
-      /^(?:ו?כמה\s+עולה|ו?כמה\s+זה|ו?כמה|מחיר|מה\s+המחיר)[?!.,\s]*$/.test(matchText);
+      /^(?:ו?כמה\s+עולה|ו?כמה\s+זה|ו?כמה|מחיר|מחירים|מה\s+המחיר|מה\s+המחירים|תגיד\s+מחיר|אפשר\s+מחיר)[?!.,\s]*$/.test(
+        matchText
+      );
 
     if (isVeryShortPriceQuestion) {
       const activePlan = resolved.nextState.activePlan;
@@ -2554,48 +2787,60 @@ function tryBuildFastReplyInternal(params: {
           questionType: linkSentRecently ? 'general' : 'trial_payment_link_offer',
         };
       }
-      if (
-        resolved.prevTopic === 'pricing' ||
-        resolved.prevQuestionType === 'pricing_menu' ||
-        shownFull
-      ) {
+      if (shownFull) {
         return {
           intent: 'pricing_all',
-          reply: shownFull
-            ? buildPricingMenuText(true, false, true)
-            : buildPricingMenuText(true, includeStandingOrder && resolved.toneHint !== 'rushed', isOptedOut),
+          reply: buildPricingMenuText(true, false, true),
           questionType: 'pricing_menu',
         };
       }
       if (isOptedOut || resolved.toneHint === 'rushed') {
         return {
+          intent: 'pricing_specific_tier',
+          reply: maybeGreeting('המנוי החודשי אצלנו עולה 410 ₪.', resolved),
+          questionType: 'general',
+        };
+      }
+      if (resolved.prevTopic === 'pricing' && resolved.prevQuestionType === 'pricing_offer') {
+        return {
           intent: 'pricing_all',
-          reply: maybeGreeting(
-            buildPricingMenuText(true, false, isOptedOut),
-            resolved
-          ),
+          reply: buildPricingMenuText(false, includeStandingOrder, isOptedOut),
           questionType: 'pricing_menu',
         };
       }
-      const trialDeclined = (resolved.nextState.answeredTopics ?? []).includes('trial_declined');
-      if (trialDeclined) {
-        return {
-          intent: 'pricing_all',
-          reply: maybeGreeting(buildPricingMenuText(true, includeStandingOrder, true), resolved),
-          questionType: 'clarify_pricing',
-        };
-      }
+      // Progressive default: answer clearly & briefly first — NEVER dump all 6 items!
       return {
-        intent: 'pricing_clarify',
+        intent: 'pricing_specific_tier',
         reply: maybeGreeting(
-          `בטח! אתה מתעניין במנוי חודשי, בכרטיסיית כניסות או באימון ניסיון (${TRIAL_PRICE_NIS} ₪)? ואם בא לך את כל המחירון במרוכז — רק תגיד.`,
+          'המנוי החודשי אצלנו עולה 410 ₪. רוצה לשמוע גם על המסלולים המוזלים?',
           resolved
         ),
-        questionType: 'clarify_pricing',
+        questionType: 'pricing_offer',
+        pendingActionToSet: createPendingAction({
+          type: 'send_discounted_plans',
+          serviceContext: 'regular_studio',
+          label: 'הצגת המסלולים המוזלים',
+        }),
       };
     }
 
-    // General pricing inquiry — compact if full pricing was already shown earlier or customer is rushed
+    // General pricing inquiry without explicit full catalog — still start progressive unless previously shown!
+    if (!shownFull && (!plan || plan === 'all')) {
+      return {
+        intent: 'pricing_specific_tier',
+        reply: maybeGreeting(
+          'המנוי החודשי אצלנו עולה 410 ₪. רוצה לשמוע גם על המסלולים המוזלים?',
+          resolved
+        ),
+        questionType: 'pricing_offer',
+        pendingActionToSet: createPendingAction({
+          type: 'send_discounted_plans',
+          serviceContext: 'regular_studio',
+          label: 'הצגת המסלולים המוזלים',
+        }),
+      };
+    }
+
     const isRushed = resolved.toneHint === 'rushed';
     return {
       intent: 'pricing_all',

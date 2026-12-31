@@ -13,6 +13,9 @@ import type {
   EmotionalTone,
   HumanSituationType,
   ObjectionType,
+  PendingAction,
+  PendingActionStatus,
+  PendingActionType,
   SalesStage,
   ShouldReplyMode,
   SituationUnderstanding,
@@ -356,6 +359,12 @@ export interface ResolvedTurnContext {
   explicitExperienceLevel: 'beginner' | 'returning' | 'experienced' | null;
   implicitFollowUpType: ImplicitFollowUpType | null;
   situation: SituationUnderstanding;
+  activePendingAction: PendingAction | null;
+  isExplicitMayaRequest: boolean;
+  isBotIdentityQuestion: boolean;
+  isCheaperPlanRequest: boolean;
+  isFullCatalogRequest: boolean;
+  isPaymentWhereQuestion: boolean;
 }
 
 export type CorrectionTarget =
@@ -451,6 +460,37 @@ const NAME_STOP_WORDS = new Set([
   'קצת',
   'טוב',
   'בסדר',
+  'מפחד',
+  'מפחדת',
+  'פוחד',
+  'פוחדת',
+  'חושש',
+  'חוששת',
+  'בטוח',
+  'בטוחה',
+  'עצבני',
+  'עצבנית',
+  'מתוסכל',
+  'מתוסכלת',
+  'מאוכזב',
+  'מאוכזבת',
+  'צודק',
+  'צודקת',
+  'טועה',
+  'הולך',
+  'הולכת',
+  'אוהב',
+  'אוהבת',
+  'מרגיש',
+  'מרגישה',
+  'אולי',
+  'כרגע',
+  'חוזר',
+  'חוזרת',
+  'פנוי',
+  'פנויה',
+  'עסוק',
+  'שמח',
 ]);
 
 /**
@@ -471,7 +511,7 @@ export function detectCustomerName(text: string): string | null {
 
   // Handle concise "היי אני דניאל" or "אני דניאל, רציתי לשאול..."
   const introMatch = clean.match(
-    /^(?:(?:היי+|שלום|אהלן)[,!\s]+)?אני\s+(?!(?:לא|כבר|רוצה|צריך|צריכה|מעוניין|מעוניינת|מחפש|מחפשת|בן|בת|גר|גרה|מנוי|מנויה|רשום|רשומה|מתאמן|מתאמנת|מתעניין|מתעניינת|חוזר|חוזרת|חדש|חדשה|מתחיל|מתחילה|עייף|עייפה|בחופש|ממהר|ממהרת|חושב|חושבת|אחשוב|מאוכזב|מאוכזבת|כועס|כועסת|מגיע|מגיעה|יכול|יכולה|אוכל|מנסה|בא|באה|ממש|רק|עוד|גם|אחרי|לפני|בדרך|סובל|סובלת|מרגיש|מרגישה|פצוע|פצועה|בהריון|בהיריון|לאחר)(?:[,\s.!]|$))([א-ת]{2,12})(?:[,\s.!]|$)/i
+    /^(?:(?:היי+|שלום|אהלן)[,!\s]+)?אני\s+(?!(?:לא|כבר|רוצה|צריך|צריכה|מעוניין|מעוניינת|מחפש|מחפשת|בן|בת|גר|גרה|מנוי|מנויה|רשום|רשומה|מתאמן|מתאמנת|מתעניין|מתעניינת|חוזר|חוזרת|חדש|חדשה|מתחיל|מתחילה|עייף|עייפה|בחופש|ממהר|ממהרת|חושב|חושבת|אחשוב|מאוכזב|מאוכזבת|כועס|כועסת|מפחד|מפחדת|פוחד|פוחדת|חושש|חוששת|מתלבט|מתלבטת|בטוח|בטוחה|עצבני|עצבנית|מתוסכל|מתוסכלת|מגיע|מגיעה|יכול|יכולה|אוכל|מנסה|בא|באה|ממש|רק|עוד|גם|אחרי|לפני|בדרך|סובל|סובלת|מרגיש|מרגישה|פצוע|פצועה|בהריון|בהיריון|לאחר|אוהב|אוהבת|מוכן|מוכנה)(?:[,\s.!]|$))([א-ת]{2,12})(?:[,\s.!]|$)/i
   );
   if (introMatch) {
     const candidate = introMatch[1].trim();
@@ -540,7 +580,7 @@ export function detectHealthPainContext(text: string): {
 
 export function detectBotErrorComplaint(text: string): boolean {
   const clean = normalizeHebrewText(text);
-  return /(?:לא\s+ענית(?:\s+לי)?\s+(?:על\s+)?מה\s+ששאלתי|זו\s+לא\s+התשובה|זה\s+לא\s+מה\s+ששאלתי|לא\s+לזה\s+התכוונתי|לא\s+קשור\s+למה\s+ששאלתי|זה\s+לא\s+קשור|ענית\s+לא\s+(?:קשור|לעניין)|אתה\s+לא\s+מבין(?:\s+אותי)?|לא\s+הבנת(?:\s+אותי)?|למה\s+(?:אתה\s+(?:שולח|נותן)|שלחת(?:\s+לי)?)(?:\s+את)?\s+(?:דוח|ה?אימון|ה?שיעור|זה|את\s+זה|לי)|שוב\s+אותה\s+תשובה|למה\s+אתה\s+חוזר\s+על\s+עצמך|אתה\s+חוזר\s+על\s+עצמך|תענה\s+(?:כבר\s+|רק\s+)?על\s+(?:מה\s+ששאלתי|השאלה)|תקרא\s+(?:שוב|מה\s+שכתבתי)|טעית\s+בתשובה|התשובה\s+הקודמת\s+לא\s+עזרה|ביקשתי\s+(?:רק|משהו\s+אחר)|לא\s+שאלתי\s+על\s+(?:מנוי|מחיר|מסלולים|זה)|כבר\s+אמרתי\s+לך|עזוב[,\s]+לא\s+משנה|עזוב\s+אותך)/i.test(
+  return /(?:לא\s+ענית(?:\s+לי)?\s+(?:על\s+)?מה\s+ששאלתי|זו\s+לא\s+התשובה|זה\s+לא\s+מה\s+ששאלתי|לא\s+לזה\s+התכוונתי|לא\s+קשור\s+למה\s+ששאלתי|זה\s+לא\s+קשור|ענית\s+לא\s+(?:קשור|לעניין)|לא\s+עונה\s+לעניין|בכלל\s+לא\s+עונה|תפסיק\s+לחפור|אתה\s+לא\s+מבין(?:\s+אותי)?|לא\s+הבנת(?:\s+אותי)?|למה\s+(?:אתה\s+(?:שולח|נותן)|שלחת(?:\s+לי)?)(?:\s+את)?\s+(?:דוח|ה?אימון|ה?שיעור|זה|את\s+זה|לי)|שוב\s+אותה\s+תשובה|למה\s+אתה\s+חוזר\s+על\s+עצמך|אתה\s+חוזר\s+על\s+עצמך|תענה\s+(?:כבר\s+|רק\s+)?על\s+(?:מה\s+ששאלתי|השאלה)|תקרא\s+(?:שוב|מה\s+שכתבתי)|טעית\s+בתשובה|התשובה\s+הקודמת\s+לא\s+עזרה|ביקשתי\s+(?:רק|משהו\s+אחר)|לא\s+שאלתי\s+על\s+(?:מנוי|מחיר|מסלולים|זה)|כבר\s+אמרתי\s+לך|עזוב[,\s]+לא\s+משנה|עזוב\s+אותך)/i.test(
     clean
   );
 }
@@ -577,7 +617,7 @@ export function detectEmojiOnlyMessage(text: string): boolean {
 export function detectClosingOrDeclineMessage(text: string): boolean {
   const clean = normalizeHebrewText(text);
   if (!clean) return false;
-  return /^(?:ביי+|להתראות|לילה\s+טוב|שיהיה\s+יום\s+טוב|תודה\s+רבה|תודה\s+מלא|תודה|אין\s+בעיה|הבנתי|סבבה|סגור|מעולה|מצוין|אחלה|כרגע\s+לא|לא\s+כרגע|לא\s+מעוניי(?:ן|נת)(?:\s+כרגע)?|זה\s+לא\s+בשבילי|לא\s+מתאים(?:\s+לי)?(?:\s+כרגע)?|אולי\s+בהמשך|נראה\s+כבר|אבדוק\s+ואחזור|אני\s+אבדוק\s+ואחזור|נדבר\s+בהמשך|אחזור\s+אליך|עזוב\s+אותך|bye|thanks|thank\s+you|no\s+thanks|not\s+interested)[!.,\s😊👍🙏👋💪❤️😄👌]*$/i.test(
+  return /^(?:ביי+|להתראות|לילה\s+טוב|שיהיה\s+יום\s+טוב|תודה\s+רבה|תודה\s+מלא|תודה|אין\s+בעיה|הבנתי|סבבה|סגור|מעולה|מצוין|אחלה|טוב\s+תודה|סגור\s+תודה|אחלה\s+ביי|כרגע\s+לא|לא\s+כרגע|כרגע\s+לא\s+מעוניי(?:ן|נת)|לא\s+מעוניי(?:ן|נת)(?:\s+כרגע)?|זה\s+לא\s+בשבילי|לא\s+מתאים(?:\s+לי)?(?:\s+כרגע)?|אולי\s+בהמשך|נראה\s+כבר|אבדוק\s+ואחזור|אני\s+אבדוק\s+ואחזור|נדבר\s+בהמשך|אדבר\s+איתכם\s+בהמשך|אחזור\s+אליך|עזוב\s+אותך|bye|thanks|thank\s+you|no\s+thanks|not\s+interested)[!.,\s😊👍🙏👋💪❤️😄👌]*$/i.test(
     clean
   );
 }
@@ -586,15 +626,19 @@ export function detectExplicitExperienceLevel(
   text: string
 ): 'beginner' | 'returning' | 'experienced' | null {
   const clean = normalizeForIntentMatching(text);
+  // NEVER infer the customer's own experience when they only ask IF a class fits beginners!
+  if (/(?:זה\s+מתאים\s+למתחיל|מתאים\s+למתחיל|מתאימה\s+למתחיל|מתאימות\s+למתחיל|מתאים\s+לבת\s+מתחיל|האם\s+.*מתחיל)/i.test(clean)) {
+    return null;
+  }
   if (
-    /(?:מתחיל(?:ה)?|אף\s+פעם\s+לא\s+התאמנתי|לא\s+התאמנתי\s+(?:אף\s+פעם|מעולם|שנים|הרבה\s+זמן)|בלי\s+ניסיון|אין\s+לי\s+(?:כושר|ניסיון)|לא\s+בכושר|אפס\s+כושר|מאפס|חדש(?:ה)?\s+בתחום)/i.test(
+    /(?:אני\s+(?:מתחיל|מתחילה|חדש|חדשה)|מתחיל(?:ה)?\s+(?:לגמרי|מאפס)|אף\s+פעם\s+לא\s+התאמנתי|לא\s+התאמנתי\s+(?:אף\s+פעם|מעולם|שנים|הרבה\s+זמן)|בלי\s+ניסיון|אין\s+לי\s+(?:כושר|ניסיון)|לא\s+בכושר|אפס\s+כושר|מאפס|חדש(?:ה)?\s+בתחום)/i.test(
       clean
     )
   ) {
     return 'beginner';
   }
   if (
-    /(?:כבר\s+מתאמ(?:ן|נת)\s+במקום\s+אחר|מנוי(?:ה)?\s+במקום\s+אחר|רשום(?:ה)?\s+בחדר\s+כושר\s+אחר|מתאמ(?:ן|נת)\s+(?:הרבה|קבוע|כמה\s+שנים))/i.test(
+    /(?:כבר\s+מתאמ(?:ן|נת)\s+במקום\s+אחר|מנוי(?:ה)?\s+במקום\s+אחר|רשום(?:ה)?\s+בחדר\s+כושר\s+אחר|מתאמ(?:ן|נת)\s+(?:הרבה|קבוע|כמה\s+שנים|שנים)|אני\s+מתקדם|אני\s+מתקדמת)/i.test(
       clean
     )
   ) {
@@ -618,13 +662,13 @@ export function detectImplicitFollowUpType(text: string): ImplicitFollowUpType |
   if (/(?:זה\s+כולל\s+התחייבות|יש\s+התחייבות|בלי\s+התחייבות\??|כמה\s+זמן\s+התחייבות)/i.test(clean)) {
     return 'commitment_question';
   }
-  if (/(?:מה\s+קורה\s+אם\s+(?:אני\s+)?מפסיק(?:ה)?|אפשר\s+להפסיק\s+באמצע|אם\s+אפסיק)/i.test(clean)) {
+  if (/(?:מה\s+קורה\s+אם\s+(?:אני\s+)?מפסיק(?:ה)?|אפשר\s+להפסיק\s+באמצע|אם\s+אפסיק|איך\s+יוצאים\s+מהמנוי|אם\s+רוצים\s+לצאת)/i.test(clean)) {
     return 'stop_or_cancel_question';
   }
-  if (/(?:כמה\s+זה\s+יוצא\s+בסוף|כמה\s+סה"?כ\s+יוצא|כמה\s+יוצא\s+בסה"?כ|מה\s+הסכום\s+הכולל)/i.test(clean)) {
+  if (/(?:כמה\s+זה\s+יוצא\s+בסוף|כמה\s+(?:זה\s+יוצא\s+)?סה["״']?כ|כמה\s+יוצא\s+בסה["״']?כ|מה\s+הסכום\s+הכולל|וכמה\s+יוצא)/i.test(clean)) {
     return 'total_cost_question';
   }
-  if (/(?:זה\s+מתאים\s+למתחילים|מתאים\s+למתחילים\??|גם\s+למי\s+שלא\s+בכושר)/i.test(clean)) {
+  if (/(?:זה\s+מתאים\s+למתחיל(?:ים|ות)|מתאים\s+למתחיל(?:ים|ות)\??|גם\s+למי\s+שלא\s+בכושר)/i.test(clean)) {
     return 'beginner_fit_question';
   }
   if (/^(?:ו?אפשר\s+לנסות|ו?יש\s+ניסיון|אפשר\s+להתנסות|אפשר\s+לבוא\s+לניסיון)[?!.,\s]*$/i.test(clean)) {
@@ -699,8 +743,134 @@ export function recordFailedReplyFingerprint(
 ): ConversationStateRecord {
   const fp = badReply.trim().slice(0, 140).toLowerCase();
   if (!fp) return state;
-  const list = Array.from(new Set([...(state.failedReplyFingerprints ?? []), fp])).slice(-12);
+  const list = Array.from(new Set([...(state.failedReplyFingerprints ?? []), fp])).slice(-10);
   return { ...state, failedReplyFingerprints: list };
+}
+
+// --- Durable Pending Action Lifecycle & Idempotency Helpers ---
+
+const PENDING_ACTION_TTL_MS = 30 * 60 * 1000; // 30 minutes active confirmation window
+
+export function createPendingAction(params: {
+  type: PendingActionType;
+  serviceContext: PendingAction['serviceContext'];
+  label?: string;
+  planId?: string | null;
+  idempotencyKey?: string | null;
+  ttlMs?: number;
+}): PendingAction {
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const expiresIso = new Date(now + (params.ttlMs ?? PENDING_ACTION_TTL_MS)).toISOString();
+  const rand = Math.random().toString(36).slice(2, 8);
+  const actionId = `act_${params.type}_${now.toString(36)}_${rand}`;
+  return {
+    actionId,
+    type: params.type,
+    serviceContext: params.serviceContext,
+    status: 'pending',
+    label: params.label,
+    planId: params.planId ?? null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    expiresAt: expiresIso,
+    completedAt: null,
+    resultSummary: null,
+    idempotencyKey: params.idempotencyKey ?? `${params.type}:${params.serviceContext}:${params.planId ?? 'default'}`,
+  };
+}
+
+export function getActivePendingAction(
+  state: ConversationStateRecord,
+  nowMs = Date.now()
+): PendingAction | null {
+  const pa = state.pendingAction;
+  if (!pa || pa.status !== 'pending') return null;
+  const expMs = pa.expiresAt ? Date.parse(pa.expiresAt) : NaN;
+  if (Number.isFinite(expMs) && nowMs > expMs) {
+    return null;
+  }
+  return pa;
+}
+
+export function markPendingActionStatus(
+  state: ConversationStateRecord,
+  actionId: string,
+  status: PendingActionStatus,
+  resultSummary?: string | null
+): ConversationStateRecord {
+  const pa = state.pendingAction;
+  const nowIso = new Date().toISOString();
+  const isSame = pa && pa.actionId === actionId;
+  const updatedPa: PendingAction | null = isSame
+    ? {
+        ...pa,
+        status,
+        updatedAt: nowIso,
+        completedAt: status === 'completed' ? nowIso : (pa.completedAt ?? null),
+        resultSummary: resultSummary ?? pa.resultSummary ?? null,
+      }
+    : pa ?? null;
+  const nextRecentKeys =
+    status === 'completed' && isSame && pa.idempotencyKey
+      ? mergeUnique(state.recentActionKeys, [pa.idempotencyKey], 15)
+      : (state.recentActionKeys ?? []);
+  return {
+    ...state,
+    pendingAction: status === 'completed' || status === 'failed' ? null : updatedPa,
+    lastCompletedActionId: status === 'completed' ? actionId : (state.lastCompletedActionId ?? null),
+    lastConfirmedAction: status === 'completed' && isSame ? pa.type : (state.lastConfirmedAction ?? null),
+    recentActionKeys: nextRecentKeys,
+    updatedAt: nowIso,
+  };
+}
+
+export function isActionAlreadyCompleted(
+  state: ConversationStateRecord,
+  idempotencyKey: string
+): boolean {
+  if (!idempotencyKey) return false;
+  return (state.recentActionKeys ?? []).includes(idempotencyKey);
+}
+
+export function detectExplicitMayaRequest(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return false;
+  return /(?:לדבר|שיחה|קשר|להעביר|להתייעץ|פגישה|לתאם|לחזור)\s+(?:עם|אל|אצל|מול)\s+מא?יה|רוצה\s+את\s+מא?יה|מאיה\s+בבקשה/i.test(
+    clean
+  );
+}
+
+export function detectBotIdentityQuestion(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return false;
+  return /(?:אתה\s+בוט|את\s+בוט|זה\s+בוט|מדבר(?:ת)?\s+עם\s+בוט|רובוט|בינה\s+מלאכותית|מערכת\s+אוטומטית|אני\s+מדבר(?:ת)?\s+עם\s+אדם|יש\s+כאן\s+בן\s+אדם|אתה\s+אדם\s+אמיתי|are\s+you\s+a\s+bot|is\s+this\s+a\s+bot)/i.test(
+    clean
+  );
+}
+
+export function detectCheaperPlanRequest(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return false;
+  return /(?:יש\s+(?:משהו\s+)?(?:יותר|הכי)\s+זול|משהו\s+(?:יותר\s+)?זול|אופצי[הת]\s+זול(?:ה|ות)|מסלול\s+(?:יותר\s+)?זול|מוזל(?:ים|ות)?|אפשר\s+להוזיל|פחות\s+מ-?410)/i.test(
+    clean
+  );
+}
+
+export function detectFullCatalogRequest(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return false;
+  return /(?:כל\s+ה(?:מחירים|מסלולים|אפשרויות|פרטים)|מחירון\s+מלא|מחירון\s+שלם|תפרט\s+(?:את\s+)?הכל|תן\s+לי\s+את\s+כל\s+המחירים|כל\s+מה\s+שיש|all\s+prices|full\s+pricing)/i.test(
+    clean
+  );
+}
+
+export function detectPaymentWhereQuestion(text: string): boolean {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) return false;
+  return /(?:איפה\s+(?:אפשר\s+)?(?:לשלם|משלמים|נרשמים|להירשם)|איך\s+(?:אפשר\s+)?(?:לשלם|משלמים|נרשמים|להירשם)|אפשר\s+לשלם|יש\s+קישור\s+(?:לתשלום|להרשמה)?|קישור\s+(?:לתשלום|להרשמה)|לינק\s+(?:לתשלום|להרשמה))/i.test(
+    clean
+  );
 }
 
 export function detectOutOfScopeQuery(text: string): boolean {
@@ -757,13 +927,13 @@ export function detectPersonalTrainingIntent(text: string): boolean {
   if (!stripped) return false;
 
   const ptRegex =
-    /(?:א(?:י)?מון\s+אישי|אי?מוני(?:ם)?\s+אישי?ים|מאמ[ןנ]ת?\s+אישי(?:ת|ים)?|אימון\s+פרטי|אימונים\s+פרטיים|אימון\s+פרטני|אימונים\s+פרטניים|מאמן\s+צמוד|מאמנת\s+צמודה|ליווי\s+אישי|אחד\s+על\s+אחד|אחת\s+על\s+אחת|1\s*(?:על|\/|:|-)\s*1|1on1|(?:1|one)[\s-]+on[\s-]+(?:1|one)|personal\s+train(?:ing|er)|private\s+train(?:ing|er|ing\s+session)|private\s+coach|(?<![a-z])pt(?![a-z])|(?:לדבר|שיחה|אימון|פגישה|לתאם|לקבוע|פרטים|לחזור|להעביר|להתייעץ|קשר)\s+(?:עם|אל|אצל|מול)\s+מא?יה|מאיה\s+(?:מאמנת|אימון\s+אישי|פנויה|זמינה)|אימון\s+עם\s+מאיה)/i;
+    /(?:א(?:י)?מון\s+אישי|אי?מוני(?:ם)?\s+אישי?ים|מאמ[ןנ]ת?\s+אישי(?:ת|ים)?|אימון\s+פרטי|אימונים\s+פרטיים|אימון\s+פרטני|אימונים\s+פרטניים|^(?:יש|אפשר)\s+פרטי[?!.\s]*$|^פרטי[?!.\s]*$|מאמן\s+צמוד|מאמנת\s+צמודה|ליווי\s+אישי|אחד\s+על\s+אחד|אחת\s+על\s+אחת|1\s*(?:על|\/|:|-)\s*1|1on1|(?:1|one)[\s-]+on[\s-]+(?:1|one)|personal\s+train(?:ing|er)|private\s+train(?:ing|er|ing\s+session)|private\s+coach|(?<![a-z])pt(?![a-z])|(?:לדבר|שיחה|אימון|פגישה|לתאם|לקבוע|פרטים|לחזור|להעביר|להתייעץ|קשר)\s+(?:עם|אל|אצל|מול)\s+מא?יה|מאיה\s+(?:מאמנת|אימון\s+אישי|פנויה|זמינה)|אימון\s+עם\s+מאיה)/i;
 
   return ptRegex.test(stripped);
 }
 
 /**
- * Detects inquiries about Girls' Fitness (אימוני כושר לילדות — כיתות ד׳–ו׳).
+ * Detects inquiries about Girls' Fitness (אימוני כושר לילדות - כיתות ד׳-ו׳).
  */
 export function detectGirlsFitnessIntent(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
@@ -774,7 +944,7 @@ export function detectGirlsFitnessIntent(text: string): boolean {
     return false;
   }
 
-  return /(?:אי?מונ(?:י|ים)?\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?(?:ילדות|ילדת|בנות)|אי?מון\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?(?:ילדה|ילדות|ילדת|בנות)|(?:ניסיון|נסיון)\s+ל?(?:ילדה|ילדות|ילדת|בנות|בת\s+שלי)|כושר\s+ל?(?:ילדות|ילדת|ילדה|בנות|ילדים)|חוג\s+(?:כושר\s+)?ל?(?:ילדות|ילדת|ילדה|בנות|ילדים)|אי?מונ(?:י|ים)?\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?ילדים|אי?מון\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?ילדים|אימון\s+ל?בת\s+שלי|חוג\s+ל?בת\s+שלי|משהו\s+ל?(?:ילדה|בת\s+שלי|בנות|ילדות)|(?:ה?ילדה|ה?בת)\s+שלי\s+(?:רוצה|מחפשת|אוהבת|בכיתה)|(?:ילדה|ילדות|בנות|ל?בת)\s+בכיתה\s*[א-ט]|כיתות\s+ד[׳'"]?\s*[-–—]\s*ו[׳'"]?|girls?\s*(?:fitness|training|class|workout)|kids?\s*(?:fitness|training|class|workout)|training\s+for\s+(?:girls?|my\s+daughter|kids?)|class(?:es)?\s+for\s+(?:girls?|kids?))/i.test(
+  return /(?:אי?מונ(?:י|ים)?\s+(?:ה)?(?:כושר\s+|ניסיון\s+|נסיון\s+)?(?:ל|של\s+)?(?:ה)?(?:ילדות|ילדת|בנות)|אי?מון\s+(?:ה)?(?:כושר\s+|ניסיון\s+|נסיון\s+)?(?:ל|של\s+)?(?:ה)?(?:ילדה|ילדות|ילדת|בנות)|(?:ניסיון|נסיון)\s+ל?(?:ילדה|ילדות|ילדת|בנות|בת\s+שלי)|כושר\s+ל?(?:ילדות|ילדת|ילדה|בנות|ילדים)|חוג\s+(?:ה)?(?:כושר\s+)?(?:ל|של\s+)?(?:ה)?(?:ילדות|ילדת|ילדה|בנות|ילדים)|אי?מונ(?:י|ים)?\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?ילדים|אי?מון\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?ילדים|אימון\s+ל?בת\s+שלי|חוג\s+ל?בת\s+שלי|התכוונתי\s+ל?(?:ה)?ילדות|משהו\s+ל?(?:ילדה|בת\s+שלי|בנות|ילדות)|(?:ה?ילדה|ה?בת)\s+שלי\s+(?:רוצה|מחפשת|אוהבת|בכיתה)|(?:ילדה|ילדות|בנות|ל?בת)\s+בכיתה\s*[א-ט]|כיתות\s+ד[׳'"]?\s*[-–—]\s*ו[׳'"]?|girls?\s*(?:fitness|training|class|workout)|kids?\s*(?:fitness|training|class|workout)|training\s+for\s+(?:girls?|my\s+daughter|kids?)|class(?:es)?\s+for\s+(?:girls?|kids?))/i.test(
     clean
   );
 }
@@ -783,7 +953,7 @@ export function detectGirlsFitnessIntent(text: string): boolean {
  * Extracts whether the user is asking a short follow-up that belongs inside an active Girls' Fitness context.
  */
 function isGirlsFitnessFollowUpSignal(clean: string): boolean {
-  return /(?:וכמה|כמה\s+זה|כמה\s+עולה|מחיר|עלות|תשלום|הוראת\s+קבע|איך\s+משלמים|ניסיון|נסיון|מתקזז|קיזוז|באיזה\s+יום|איזה\s+יום|באיזו\s+שעה|באיזה\s+שעה|מתי|כמה\s+זמן|משך|אורך|איפה|כתובת|מיקום|גדרה|מה\s+עושים|תכנים|מה\s+כולל|איך\s+נרשמים|איך\s+רושמים|לרשום|להירשם|להרשם|הרשמה|רישום|יש\s+מקום|נשאר\s+מקום|פנוי|מקומות|מתאים\s+ל|מתאימה\s+ל|כיתה\s*[א-ט]|גיל|כל\s+הפרטים|עוד\s+פרטים|פרטים\s+נוספים|כן|בטח|מעולה|ספר\s+לי\s+עוד|price|cost|when|where|trial|how\s+much|how\s+long|grade)/i.test(
+  return /(?:וכמה|כמה\s+זה|כמה\s+עולה|מחיר|עלות|תשלום|הוראת\s+קבע|איך\s+משלמים|איפה\s+(?:אפשר\s+)?משלמים|אפשר\s+לשלם|יש\s+קישור|קישור|לינק|ניסיון|נסיון|מתקזז|קיזוז|באיזה\s+יום|איזה\s+יום|באיזו\s+שעה|באיזה\s+שעה|מתי|כמה\s+זמן|משך|אורך|איפה|כתובת|מיקום|גדרה|מה\s+עושים|תכנים|מה\s+כולל|זה\s+כולל|כולל\s+הכול|כולל\s+הכל|איך\s+נרשמים|איך\s+רושמים|לרשום|להירשם|להרשמה|הרשמה|רישום|יש\s+מקום|נשאר\s+מקום|פנוי|מקומות|מתאים\s+ל|מתאימה\s+ל|מתחילות|כיתה\s*[א-ט]|גיל|כל\s+הפרטים|עוד\s+פרטים|פרטים\s+נוספים|כן|כע|בטח|מעולה|ספר\s+לי\s+עוד|price|cost|when|where|trial|how\s+much|how\s+long|grade)/i.test(
     clean
   );
 }
@@ -1807,7 +1977,7 @@ export function detectPricingIntent(
   }
 
   if (
-    /(?:מחיר|מחירים|מחירון|עלות|עולה|כמה\s+עול|כמה\s+זה|כמה\s+אני\s+משלם|כמה\s+משלמים|כמה\s+יוצא|כמה\s+עולים|הפרש|מה\s+ההבדל|הבדל\s+בין|מנוי|מסלול|מסלולים|כרטיסייה|ניסיון|נסיון|לנסות|להתנסות|תשלום|משלמים|הוראת\s+קבע|מסגרת\s+אשראי|הכי\s+זול|הזול\s+ביותר|הכי\s+משתלם|UNLIMITED|חודשי?|חודש\s+אחד|תלת[-\s]*חודשי|שלושה?\s*חודש|3\s*חודש|רבעוני|חצי\s*שנ|6\s*חודש|שנתי|(?<![א-ת])(?:ל|ה|ב|ו)?שנה(?![א-ת])|(?<![א-ת])השנתי(?![א-ת]))/i.test(
+    /(?:מחיר|מחירים|מחירון|(?<![א-ת])(?:ו|ה|ב|ל)?עלות|(?<![א-ת])(?:ו|ש|ה)?עולה(?![א-ת])|כמה\s+עול|כמה\s+זה|כמה\s+אני\s+משלם|כמה\s+משלמים|כמה\s+יוצא|כמה\s+עולים|הפרש|מה\s+ההבדל|הבדל\s+בין|מנוי|מסלול|מסלולים|כרטיסייה|ניסיון|נסיון|לנסות|להתנסות|תשלום|משלמים|הוראת\s+קבע|מסגרת\s+אשראי|הכי\s+זול|הזול\s+ביותר|הכי\s+משתלם|UNLIMITED|חודשי?|חודש\s+אחד|תלת[-\s]*חודשי|שלושה?\s*חודש|3\s*חודש|רבעוני|חצי\s*שנ|6\s*חודש|שנתי|(?<![א-ת])(?:ל|ה|ב|ו)?שנה(?![א-ת])|(?<![א-ת])השנתי(?![א-ת]))/i.test(
       clean
     )
   ) {
@@ -1916,7 +2086,7 @@ export function detectScheduleIntent(text: string): boolean {
   if (/(?<![א-ת])אין\s+לי\s+כוח(?![א-ת])|עייף|עייפה|מותש/.test(clean)) {
     return false;
   }
-  return /(?:אימונים|אימון|שיעור|שיעורים|לוח|לוז|מערכת\s+(?:ה)?שעות|שעות\s+אימונים|שעות\s+פעילות|באילו\s+שעות|באיזה\s+שעות|מתי\s+אפשר\s+(?:להגיע\s+)?להתאמן|ו?מה\s+לגבי\s+(?:ה)?שעות|ה?שעות\s+של\s+(?:ה)?(?:בוקר|צהריים|ערב)|מתי\s+יש|איזה\s+אימון|פונקציונלי|פילאטיס|טאבאטה|טבטה|קיק\s*בוקס|open\s*gym|(?<![א-ת])כוח(?![א-ת])|עיצוב|בבוקר|בערב|יש\s+היום|יש\s+מחר)/i.test(
+  return /(?:אימונים|אימוני|אימון|שיעורים|שיעורי|שיעור|לוח|לוז|מערכת\s+(?:ה)?שעות|שעות\s+אימונים|שעות\s+פעילות|באילו\s+שעות|באיזה\s+שעות|מתי\s+אפשר\s+(?:להגיע\s+)?להתאמן|ו?מה\s+לגבי\s+(?:ה)?שעות|ה?שעות\s+של\s+(?:ה)?(?:בוקר|צהריים|ערב)|מתי\s+יש|איזה\s+אימון|פונקציונלי|פילאטיס|טאבאטה|טבטה|קיק\s*בוקס|open\s*gym|(?<![א-ת])כוח(?![א-ת])|עיצוב|בבוקר|בערב|יש\s+היום|יש\s+מחר)/i.test(
     withoutTrialPhrase
   );
 }
@@ -1924,7 +2094,7 @@ export function detectScheduleIntent(text: string): boolean {
 export function detectAffirmative(text: string): boolean {
   const clean = normalizeHebrewText(text);
   if (/(?<![א-ת])לא(?![א-ת])/.test(clean)) return false;
-  return /^(?:כן+|בטח|כמובן|אשמח|תעביר|תעבירו|העבר|מעוניין|מעוניינת|סבבה|אוקיי|אוקי|יאללה|כן\s+בטח|כן\s+תעביר|כן\s+אשמח|כן\s+מעוניין|כן\s+מעוניינת|כן\s+בבקשה|כן\s+שלח|כן\s+תשלח|בטח\s+שלח|בטח\s+תשלח|תשלח\s+לי|שלח\s+לי|בכיף|הולך|נשמע\s+טוב|סגור|אני\s+רוצה|תשלח|ברור|שלח|ספרי|ספר)[!.?\s😊👍💪]*$/i.test(
+  return /^(?:כן+|כע+|יאפ|בטח|כמובן|אשמח|אפשר|תעביר|תעבירו|העבר|מעוניין|מעוניינת|סבבה|מעולה|אוקיי|אוקי|יאללה|כן\s+תודה|כע\s+תודה|כן\s+יאללה|כע\s+יאללה|כן\s+בטח|כע\s+בטח|כן\s+תעביר|כן\s+אשמח|כע\s+אשמח|כן\s+מעוניין|כן\s+מעוניינת|כן\s+בבקשה|כן\s+שלח|כע\s+שלח|כן\s+שלחי|כע\s+שלחי|כן\s+תשלח|כע\s+תשלח|כן\s+ברור|ברור\s+שלח|בטח\s+שלח|בטח\s+שלחי|בטח\s+תשלח|יאללה\s+שלח|יאללה\s+שלחי|יאללה\s+תשלח|סבבה\s+שלח|בסדר\s+שלח|תשלח\s+לי|שלחי\s+לי|שלח\s+לי|בכיף|הולך|נשמע\s+טוב|סגור|אני\s+רוצה|תשלח|ברור|שלח|שלחי|ספרי|ספר|yes|yep|yeah|sure|ok|send)[!.?\s😊👍💪❤️]*$/i.test(
     clean
   );
 }
@@ -2176,13 +2346,22 @@ export function resolveTurnContext(
   const explicitAdultSwitch = detectExplicitAdultSwitch(clean);
   const isExistingServiceEarly = Boolean(detectExistingServiceTopic(clean));
   const prevQuestionTypeEarly = isStaleContextReset ? null : (prevState.lastQuestionType ?? null);
+  const activePendingAction = isStaleContextReset ? null : getActivePendingAction(prevState);
   const isAffirmativeEarly = detectAffirmative(clean);
   const isConfirmingPendingHandoff =
-    Boolean(prevState.awaitingHandoffConfirm) &&
     !isStaleContextReset &&
-    (prevQuestionTypeEarly === 'explicit_handoff' || prevQuestionTypeEarly === 'girls_fitness_followup') &&
     isAffirmativeEarly &&
-    !/(?:מחיר|עלות|כמה|יום|שעה|מתי|זמן|משך|איפה|כתובת|מיקום|ניסיון|נסיון|מתאים|כיתה|תוכן|מה\s+עושים)/i.test(clean);
+    (
+      activePendingAction?.type === 'handoff_human' ||
+      activePendingAction?.type === 'handoff_girls_fitness' ||
+      activePendingAction?.type === 'handoff_maya_pt' ||
+      (
+        Boolean(prevState.awaitingHandoffConfirm) &&
+        prevQuestionTypeEarly === 'explicit_handoff' &&
+        !activePendingAction
+      )
+    ) &&
+    !/(?:מחיר|עלות|כמה|יום|שעה|מתי|זמן|משך|איפה|כתובת|מיקום|מתאים|כיתה|תוכן|מה\s+עושים)/i.test(clean);
   const isGirlsFitnessContextFollowUp =
     !isPromptInjectionSuspected &&
     !isPersonalTrainingHandoff &&
@@ -2219,11 +2398,15 @@ export function resolveTurnContext(
         : rawMentionedDay;
   const detectedPlan =
     healthPain.level !== 'none' || isSpecialServiceActive ? null : detectPricingPlan(clean);
+  const isCheaperPlanRequest =
+    healthPain.level === 'none' && !isBotErrorComplaint && !isSpecialServiceActive && detectCheaperPlanRequest(clean);
+  const isFullCatalogRequest =
+    healthPain.level === 'none' && !isBotErrorComplaint && !isSpecialServiceActive && detectFullCatalogRequest(clean);
   const isPricingTopic =
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isSpecialServiceActive &&
-    detectPricingIntent(clean, prevState);
+    (detectPricingIntent(clean, prevState) || isCheaperPlanRequest || isFullCatalogRequest);
   const isPlanComparison =
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
@@ -2397,13 +2580,15 @@ export function resolveTurnContext(
     nextTopic = 'personal_training_handoff';
     nextActiveServiceContext = 'personal_training';
     nextActivePlan = null;
-    pendingHandoffItem = 'אימונים אישיים — מיועד לטיפול של מאיה (personal_training_handoff)';
-    handoffReason = 'personal_training_handoff';
+    pendingHandoffItem = 'אימונים אישיים - לטיפול של מאיה';
+    handoffReason = detectExplicitMayaRequest(clean)
+      ? 'explicit_maya_request'
+      : 'personal_training_inquiry';
     if (prevTopic && prevTopic !== 'personal_training_handoff') topicSwitched = true;
   } else if (explicitHandoffRequested) {
     handoffConfirmedNow = true;
     awaitingHandoffConfirm = false;
-    handoffReason = 'explicit_handoff';
+    handoffReason = 'human_request';
   } else if (isGirlsFitnessTopic) {
     if (prevTopic && prevTopic !== 'girls_fitness') topicSwitched = true;
     nextTopic = 'girls_fitness';
@@ -2411,7 +2596,7 @@ export function resolveTurnContext(
     nextActivePlan = null;
     pendingHandoffItem =
       girlsFitnessSubType === 'registration' || girlsFitnessSubType === 'spots_or_availability' || girlsFitnessSubType === 'trial'
-        ? 'אימוני כושר לילדות (כיתות ד׳–ו׳) — תיאום דרך הורה/אפוטרופוס'
+        ? 'אימוני כושר לילדות (כיתות ד׳-ו׳) - תיאום דרך הורה/אפוטרופוס'
         : null;
   } else if (
     healthPain.level !== 'none'
@@ -2423,18 +2608,30 @@ export function resolveTurnContext(
   } else if (isBotErrorComplaint) {
     nextTopic = 'bot_error_apology';
   } else if (
-    prevState.awaitingHandoffConfirm &&
     !isStaleContextReset &&
-    (prevQuestionType === 'explicit_handoff' || prevQuestionType === 'girls_fitness_followup') &&
     isAffirmative &&
     !isPricingTopic &&
     !isLocationTopic &&
-    !mentionedDay
+    !mentionedDay &&
+    (
+      activePendingAction?.type === 'handoff_human' ||
+      activePendingAction?.type === 'handoff_girls_fitness' ||
+      activePendingAction?.type === 'handoff_maya_pt' ||
+      (
+        prevState.awaitingHandoffConfirm &&
+        prevQuestionType === 'explicit_handoff' &&
+        !activePendingAction
+      )
+    )
   ) {
     handoffConfirmedNow = true;
     awaitingHandoffConfirm = false;
     handoffReason =
-      prevServiceContext === 'girls_fitness' ? 'girls_fitness_registration' : 'explicit_handoff';
+      activePendingAction?.type === 'handoff_girls_fitness' || prevServiceContext === 'girls_fitness'
+        ? 'girls_fitness_registration'
+        : activePendingAction?.type === 'handoff_maya_pt'
+          ? 'explicit_maya_request'
+          : 'human_request';
   } else if (existingServiceTopic && !explicitHandoffRequested) {
     if (prevTopic && prevTopic !== 'existing_member_service') topicSwitched = true;
     nextTopic = 'existing_member_service';
@@ -2626,6 +2823,7 @@ export function resolveTurnContext(
     !isScheduleTopic &&
     !isGirlsFitnessTopic &&
     !existingServiceTopic &&
+    !(activePendingAction && isAffirmative) &&
     detectClosingOrDeclineMessage(clean);
   const correctionTarget = detectCorrectionTarget(clean);
   const explicitExperienceLevel =
@@ -2997,6 +3195,12 @@ export function resolveTurnContext(
     explicitExperienceLevel,
     implicitFollowUpType,
     situation,
+    activePendingAction,
+    isExplicitMayaRequest: detectExplicitMayaRequest(clean),
+    isBotIdentityQuestion: detectBotIdentityQuestion(clean),
+    isCheaperPlanRequest,
+    isFullCatalogRequest,
+    isPaymentWhereQuestion: detectPaymentWhereQuestion(clean),
   };
 }
 

@@ -14,7 +14,11 @@ import makeWASocket, {
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { tryHandleAdminCommand } from './adminCommands.ts';
-import { TypingPresenceController } from './typingPresence.ts';
+import {
+  resolvePreTypingDelayMs,
+  TypingPresenceController,
+  waitUntilPreTypingDelay,
+} from './typingPresence.ts';
 import {
   dispatchToAllManagers,
   flushPendingManagerAlerts,
@@ -44,6 +48,7 @@ import { sendExternalAlertWebhook } from './externalAlert.ts';
 import {
   detectExplicitHandoffRequest,
   detectPersonalTrainingIntent,
+  markPendingActionStatus,
   recordFailedReplyFingerprint,
   resolveTurnContext,
   updateStateFromBotReply,
@@ -51,6 +56,7 @@ import {
 import {
   PERSONAL_TRAINING_HANDOFF_FAILURE_REPLY,
   PERSONAL_TRAINING_HANDOFF_SUCCESS_REPLY,
+  replaceEmDashesPreservingUrls,
 } from './studioKnowledge.ts';
 import {
   createOrGetHandoffAlert,
@@ -746,6 +752,13 @@ export class WhatsAppManager {
   private activeAbortControllers = new Map<string, AbortController>();
   private inFlightMessageIds = new Set<string>();
   private typingPresence = new TypingPresenceController();
+
+  private async waitPreTypingDelay(
+    earliestReceivedMs: number,
+    signal?: AbortSignal
+  ): Promise<{ waitedMs: number; aborted: boolean }> {
+    return waitUntilPreTypingDelay(earliestReceivedMs, resolvePreTypingDelayMs(), signal);
+  }
   private watchdogInFlight = false;
   private recoveryInFlight = false;
   private handoffRetryInFlight = false;
@@ -2861,7 +2874,7 @@ export class WhatsAppManager {
               requestedAt: new Date(receivedAtMs).toISOString(),
               handoffType: isPtManualMsg ? 'personal_training' : 'general',
               reasonLabel: isPtManualMsg
-                ? 'אימונים אישיים — מיועד לטיפול של מאיה (personal_training_handoff)'
+                ? 'אימונים אישיים - לטיפול של מאיה'
                 : undefined,
             },
             overrideTransport
@@ -3261,19 +3274,29 @@ export class WhatsAppManager {
       setConversationManualTakeover(batch.conversationId, true);
       dbWriteMs += Date.now() - wT0;
 
-      const isPersonalTrainingHandoff = Boolean(resolved.isPersonalTrainingHandoff);
-      const isGirlsFitnessHandoff = resolved.handoffReason === 'girls_fitness_registration';
-      const handoffType: 'general' | 'personal_training' | 'girls_fitness_registration' =
-        isPersonalTrainingHandoff
+      const isExplicitMayaHandoff = Boolean(resolved.isExplicitMayaRequest);
+      const isPersonalTrainingHandoff = Boolean(resolved.isPersonalTrainingHandoff) && !isExplicitMayaHandoff;
+      const isGirlsFitnessHandoff =
+        resolved.handoffReason === 'girls_fitness_registration' ||
+        resolved.activePendingAction?.type === 'handoff_girls_fitness';
+      const handoffType:
+        | 'general'
+        | 'personal_training'
+        | 'explicit_maya_request'
+        | 'girls_fitness_registration' = isExplicitMayaHandoff
+        ? 'explicit_maya_request'
+        : isPersonalTrainingHandoff
           ? 'personal_training'
           : isGirlsFitnessHandoff
             ? 'girls_fitness_registration'
             : 'general';
-      const reasonLabel = isPersonalTrainingHandoff
-        ? 'אימונים אישיים — מיועד לטיפול של מאיה (personal_training_handoff)'
-        : isGirlsFitnessHandoff
-          ? 'אימוני כושר לילדות (כיתות ד׳–ו׳) — תיאום דרך הורה/אפוטרופוס'
-          : undefined;
+      const reasonLabel = isExplicitMayaHandoff
+        ? 'בקשה מפורשת לדבר עם מאיה'
+        : isPersonalTrainingHandoff
+          ? 'פנייה בנושא אימונים אישיים - לטיפול של מאיה'
+          : isGirlsFitnessHandoff
+            ? 'אימוני כושר לילדות (כיתות ד׳–ו׳) - תיאום דרך הורה או אפוטרופוס'
+            : undefined;
 
       // 2) Dispatch and AWAIT real WhatsApp alerts to ALL configured manager numbers independently
       let alertResult: {
@@ -3326,12 +3349,23 @@ export class WhatsAppManager {
       if (sentWaId) markWaMessageProcessed(sentWaId);
 
       const wT1 = Date.now();
+      const handoffStateAfter =
+        resolved.activePendingAction &&
+        (resolved.activePendingAction.type === 'handoff_girls_fitness' ||
+          resolved.activePendingAction.type === 'handoff_human')
+          ? markPendingActionStatus(
+              resolved.nextState,
+              resolved.activePendingAction.actionId,
+              alertResult.ok ? 'completed' : 'failed',
+              alertResult.ok ? 'הועבר למענה אנושי' : 'כשל בשליחת התראה'
+            )
+          : resolved.nextState;
       saveConversationState(
         updateStateFromBotReply(
-          resolved.nextState,
+          handoffStateAfter,
           handoffReply,
-          isPersonalTrainingHandoff ? 'personal_training_handoff' : 'general',
-          isPersonalTrainingHandoff ? 'personal_training_handoff' : undefined
+          isPersonalTrainingHandoff || isExplicitMayaHandoff ? 'explicit_handoff' : 'general',
+          handoffType
         )
       );
       insertMessage({
@@ -3366,21 +3400,23 @@ export class WhatsAppManager {
         : `alert_failed:${alertResult.error ?? 'unknown'}`;
       this.logLine(
         'info',
-        isPersonalTrainingHandoff ? 'personal_training_handoff' : 'handoff_sent',
-        `ms=${endToEndMs} reason=${reasonLabel ?? 'explicit_handoff'} ${alertStatusLabel}`
+        isPersonalTrainingHandoff ? 'personal_training_handoff' : isExplicitMayaHandoff ? 'explicit_maya_handoff' : 'handoff_sent',
+        `ms=${endToEndMs} type=${handoffType} ${alertStatusLabel}`
       );
       logActivity({
         category: !alertResult.ok || hasPartialFailure ? 'error' : 'bot_action',
         level: !alertResult.ok ? 'error' : hasPartialFailure ? 'warning' : 'info',
         title: alertResult.ok
-          ? isPersonalTrainingHandoff
-            ? `השיחה עם ${batch.contactName} הועברה למאיה — אימונים אישיים (personal_training_handoff)`
-            : hasPartialFailure
-              ? `השיחה עם ${batch.contactName} הועברה לנציג — התראה נשלחה ל-${alertResult.sentCount ?? 0}/${totalTargets} מנהלים (כשל/ניסיון חוזר ליתר)`
-              : `השיחה עם ${batch.contactName} הועברה לטיפול נציג אנושי לבקשת הלקוח`
-          : isPersonalTrainingHandoff
-            ? `הפנייה לאימונים אישיים (${batch.contactName}) נעצרה למענה אנושי אך ההתראה למאיה נכשלה`
-            : `השיחה עם ${batch.contactName} עברה לטיפול אנושי אך שליחת ההתראה ב-WhatsApp נכשלה`,
+          ? isExplicitMayaHandoff
+            ? `השיחה עם ${batch.contactName} הועברה למאיה לבקשת הלקוח`
+            : isPersonalTrainingHandoff
+              ? `השיחה עם ${batch.contactName} הועברה למאיה - אימון אישי`
+              : hasPartialFailure
+                ? `השיחה עם ${batch.contactName} הועברה לנציג - התראה נשלחה ל-${alertResult.sentCount ?? 0}/${totalTargets} מנהלים`
+                : `השיחה עם ${batch.contactName} הועברה למענה אנושי`
+          : isPersonalTrainingHandoff || isExplicitMayaHandoff
+            ? `הפנייה למאיה (${batch.contactName}) נעצרה למענה אנושי אך ההתראה נכשלה`
+            : `השיחה עם ${batch.contactName} עברה לטיפול אנושי אך שליחת ההתראה נכשלה`,
         details: alertResult.ok
           ? hasPartialFailure
             ? `תוך ${endToEndMs}ms | ${reasonLabel ? `${reasonLabel} | ` : ''}${alertStatusLabel} | שגיאה: ${alertResult.error ?? 'ממתין לניסיון חוזר'}`
@@ -3392,7 +3428,7 @@ export class WhatsAppManager {
       recordBotResponseMetric({
         conversationId: batch.conversationId,
         responseSource: 'handoff_policy',
-        intent: isPersonalTrainingHandoff ? 'personal_training_handoff' : 'explicit_handoff',
+        intent: handoffType,
         modelUsed: 'handoff_policy',
         endToEndMs,
         geminiMs: 0,
@@ -3639,10 +3675,10 @@ export class WhatsAppManager {
           fastMatch.intent === 'opt_out_ack' ||
           fastMatch.intent === 'privacy_request_ack',
       });
-      reply = gateResult.text;
+      reply = replaceEmDashesPreservingUrls(gateResult.text);
       if (resolved.situation?.isCorrection) {
         logActivity({
-          category: 'system',
+          category: 'bot_action',
           level: 'info',
           title: 'אירוע איכות: תיקון לקוח (customer_correction)',
           details: `correctionTarget=${resolved.correctionTarget ?? 'generic'} | situation=${resolved.situation.situationType}`,
@@ -3664,16 +3700,26 @@ export class WhatsAppManager {
           .join('; ');
         this.logLine('warn', 'fast_reply_qa_blocked', blockDetails);
         logActivity({
-          category: 'system',
+          category: 'bot_action',
           level: 'warning',
           title: 'אירוע איכות: relevance_failed (fast_reply)',
           details: blockDetails || 'quality_gate_blocked',
           conversationId: batch.conversationId,
         });
         resolved.nextState = recordFailedReplyFingerprint(resolved.nextState, reply);
-        reply = buildSafeContextualFallback(resolved, combinedText, {
-          freezeStatusSummary,
-        }).reply;
+        reply = replaceEmDashesPreservingUrls(
+          buildSafeContextualFallback(resolved, combinedText, {
+            freezeStatusSummary,
+          }).reply
+        );
+      }
+
+      // If executing a durable pendingAction, transition to 'processing' BEFORE sending to prevent duplicate execution
+      let workingState = resolved.nextState;
+      const completingActionId = fastMatch.completedPendingActionId ?? null;
+      if (completingActionId) {
+        workingState = markPendingActionStatus(workingState, completingActionId, 'processing');
+        saveConversationState(workingState);
       }
 
       this.setBatchMessagesStatus(batch.items, 'send_pending');
@@ -3681,21 +3727,18 @@ export class WhatsAppManager {
       let sent: { key?: { id?: string | null } } | undefined;
       const fastAbortController = new AbortController();
       this.activeAbortControllers.set(batch.conversationId, fastAbortController);
-      await this.typingPresence.start(batch.conversationId, transport.sendPresence);
       try {
-        const isUrgentReply =
-          fastMatch.intent === 'bot_error_apology' ||
-          fastMatch.intent === 'security_boundary' ||
-          fastMatch.intent === 'opt_out_ack' ||
-          fastMatch.intent === 'request_status' ||
-          fastMatch.intent === 'health_pain_guidance';
-        await this.typingPresence.waitRemainingTypingTime({
-          jid: batch.conversationId,
-          replyLength: reply.length,
-          urgent: isUrgentReply,
-          signal: fastAbortController.signal,
-        });
-        // Re-verify takeover/block/active & abort/epoch after typing sleep so exact terminal status is recorded
+        // 3-second pre-typing delay from inbound receipt BEFORE sending WhatsApp `composing` presence
+        const preWait = await this.waitPreTypingDelay(
+          earliestReceivedMs,
+          fastAbortController.signal
+        );
+        if (preWait.aborted) {
+          if (completingActionId) {
+            saveConversationState(markPendingActionStatus(workingState, completingActionId, 'failed', 'aborted_before_send'));
+          }
+          return makeSkipped('superseded_during_pre_typing_delay', 'processed');
+        }
         if (isPhoneBlocked(batch.phone)) {
           return makeSkipped('blocked_after_fast_typing_delay', 'skipped_blocked');
         }
@@ -3709,7 +3752,16 @@ export class WhatsAppManager {
         if (fastAbortController.signal.aborted || epochAfterDelay !== epochAtStart) {
           return makeSkipped('superseded_after_fast_typing_delay', 'processed');
         }
+
+        await this.typingPresence.start(batch.conversationId, transport.sendPresence);
         sent = await transport.sendText(batch.conversationId, reply);
+      } catch (sendErr: unknown) {
+        if (completingActionId) {
+          saveConversationState(
+            markPendingActionStatus(workingState, completingActionId, 'failed', 'send_error')
+          );
+        }
+        throw sendErr;
       } finally {
         if (this.activeAbortControllers.get(batch.conversationId) === fastAbortController) {
           this.activeAbortControllers.delete(batch.conversationId);
@@ -3722,8 +3774,22 @@ export class WhatsAppManager {
       if (sentWaId) markWaMessageProcessed(sentWaId);
 
       const wT1 = Date.now();
+      if (completingActionId) {
+        workingState = markPendingActionStatus(
+          workingState,
+          completingActionId,
+          'completed',
+          fastMatch.completedPendingActionSummary ?? 'הושלם בהצלחה'
+        );
+      }
+      if (fastMatch.pendingActionToSet !== undefined) {
+        workingState = {
+          ...workingState,
+          pendingAction: fastMatch.pendingActionToSet,
+        };
+      }
       const nextState = updateStateFromBotReply(
-        resolved.nextState,
+        workingState,
         reply,
         fastMatch.questionType ?? null,
         fastMatch.intent
@@ -3787,6 +3853,28 @@ export class WhatsAppManager {
     this.activeAbortControllers.set(batch.conversationId, abortController);
 
     try {
+      // 3-second pre-typing delay from inbound receipt BEFORE emitting WhatsApp `composing` presence
+      const preWait = await this.waitPreTypingDelay(
+        earliestReceivedMs,
+        abortController.signal
+      );
+      if (preWait.aborted) {
+        return makeSkipped('superseded_during_pre_typing_delay', 'processed');
+      }
+      if (isPhoneBlocked(batch.phone)) {
+        return makeSkipped('blocked_before_gemini_typing', 'skipped_blocked');
+      }
+      if (isConversationManualTakeover(batch.conversationId)) {
+        return makeSkipped('manual_takeover_before_gemini_typing', 'skipped_manual');
+      }
+      if (!getBotSettings().isActive) {
+        return makeSkipped('bot_disabled_before_gemini_typing', 'skipped_inactive');
+      }
+      const epochBeforeTyping = this.conversationEpochs.get(batch.conversationId) ?? 0;
+      if (abortController.signal.aborted || epochBeforeTyping !== epochAtStart) {
+        return makeSkipped('superseded_before_gemini_typing', 'processed');
+      }
+
       await this.typingPresence.start(batch.conversationId, transport.sendPresence);
       const geminiStartMs = Date.now();
       const genResult = await generateTrainerBotReply({
@@ -3815,14 +3903,16 @@ export class WhatsAppManager {
       }
 
       let safeAiReply = sanitizeCustomerFacingReply(genResult.reply);
-      safeAiReply = applyUnifiedQualityGate(safeAiReply, {
-        userMessage: combinedText,
-        engine: genResult.isFallback ? 'fallback' : 'gemini',
-        resolved,
-        previousBotReplies: resolved.nextState.lastBotReplies,
-        answeredTopics: resolved.nextState.answeredTopics,
-        shownFullPricing: resolved.nextState.shownFullPricing,
-      }).text;
+      safeAiReply = replaceEmDashesPreservingUrls(
+        applyUnifiedQualityGate(safeAiReply, {
+          userMessage: combinedText,
+          engine: genResult.isFallback ? 'fallback' : 'gemini',
+          resolved,
+          previousBotReplies: resolved.nextState.lastBotReplies,
+          answeredTopics: resolved.nextState.answeredTopics,
+          shownFullPricing: resolved.nextState.shownFullPricing,
+        }).text
+      );
       const aiQa = validateReplyQuality({
         reply: safeAiReply,
         previousBotReplies: resolved.nextState.lastBotReplies,
@@ -3831,28 +3921,25 @@ export class WhatsAppManager {
       });
       if (!aiQa.ok) {
         this.logLine('warn', 'gemini_reply_qa_blocked', aiQa.blockedReasons.join('; '));
-        safeAiReply = buildSafeContextualFallback(resolved, combinedText, {
-          freezeStatusSummary,
-        }).reply;
+        safeAiReply = replaceEmDashesPreservingUrls(
+          buildSafeContextualFallback(resolved, combinedText, {
+            freezeStatusSummary,
+          }).reply
+        );
       }
-      await this.typingPresence.waitRemainingTypingTime({
-        jid: batch.conversationId,
-        replyLength: safeAiReply.length,
-        urgent: Boolean(genResult.isFallback),
-        signal: abortController.signal,
-      });
+      // NO extra 3-second artificial wait after Gemini finishes thinking — send immediately!
       if (isPhoneBlocked(batch.phone)) {
-        return makeSkipped('blocked_after_typing_delay', 'skipped_blocked');
+        return makeSkipped('blocked_before_send', 'skipped_blocked');
       }
       if (isConversationManualTakeover(batch.conversationId)) {
-        return makeSkipped('manual_takeover_after_typing_delay', 'skipped_manual');
+        return makeSkipped('manual_takeover_before_send', 'skipped_manual');
       }
       if (!getBotSettings().isActive) {
-        return makeSkipped('bot_disabled_after_typing_delay', 'skipped_inactive');
+        return makeSkipped('bot_disabled_before_send', 'skipped_inactive');
       }
-      const epochAfterDelay = this.conversationEpochs.get(batch.conversationId) ?? 0;
-      if (abortController.signal.aborted || epochAfterDelay !== epochAtStart) {
-        return makeSkipped('aborted_after_typing_delay', 'processed');
+      const epochBeforeSend = this.conversationEpochs.get(batch.conversationId) ?? 0;
+      if (abortController.signal.aborted || epochBeforeSend !== epochAtStart) {
+        return makeSkipped('aborted_before_send', 'processed');
       }
       this.setBatchMessagesStatus(batch.items, 'send_pending');
       const sendStartMs = Date.now();
@@ -4110,7 +4197,11 @@ export class WhatsAppManager {
     customerMessage: string;
     requestedAt: string;
     contextBlock?: string | null;
-    handoffType?: 'general' | 'personal_training' | 'girls_fitness_registration';
+    handoffType?:
+      | 'general'
+      | 'personal_training'
+      | 'explicit_maya_request'
+      | 'girls_fitness_registration';
     reasonLabel?: string | null;
   }): string {
     const formattedCustomerPhone =
@@ -4121,32 +4212,62 @@ export class WhatsAppManager {
     const normName = normalizePhoneNumber(rawName);
     const normCust = normalizePhoneNumber(params.customerPhone);
     const hasDistinctName = Boolean(rawName) && (!normName || normName !== normCust);
+    const displayName = hasDistinctName ? rawName : 'לא צוין';
+    const cleanMsg = params.customerMessage.trim().replace(/—/g, '-');
+
+    if (params.handoffType === 'personal_training') {
+      return [
+        '🚨 פנייה חדשה - אימון אישי',
+        'הפנייה מיועדת לטיפול ישיר של מאיה.',
+        `👤 שם: ${displayName}`,
+        `📱 טלפון: ${formattedCustomerPhone}`,
+        '💬 הודעת לקוח:',
+        `"${cleanMsg}"`,
+        '📌 נדרש טיפול:',
+        'יצירת קשר עם הלקוח בנוגע לאימונים אישיים.',
+        'סטטוס: השיחה הועברה למענה אנושי.',
+      ].join('\n');
+    }
+
+    if (params.handoffType === 'explicit_maya_request') {
+      return [
+        '🚨 בקשה לדבר עם מאיה',
+        `👤 שם: ${displayName}`,
+        `📱 טלפון: ${formattedCustomerPhone}`,
+        '💬 הודעת לקוח:',
+        `"${cleanMsg}"`,
+        '📌 נדרש טיפול:',
+        'יצירת קשר עם הלקוח לבקשתו לדבר עם מאיה.',
+        'סטטוס: השיחה הועברה למענה אנושי.',
+      ].join('\n');
+    }
+
+    if (params.handoffType === 'girls_fitness_registration') {
+      return [
+        '🚨 פנייה חדשה - אימוני כושר לילדות',
+        'כיתות ד׳–ו׳ | תיאום דרך הורה או אפוטרופוס',
+        `👤 שם: ${displayName}`,
+        `📱 טלפון: ${formattedCustomerPhone}`,
+        '💬 הודעת לקוח:',
+        `"${cleanMsg}"`,
+        '📌 נדרש טיפול:',
+        'המשך רישום ובדיקת מקום דרך הורה או אפוטרופוס.',
+        'סטטוס: השיחה הועברה למענה אנושי.',
+      ].join('\n');
+    }
+
     const { time } = this.formatIsraelDateTime(params.requestedAt);
-
-    const header =
-      params.handoffType === 'personal_training'
-        ? '🚨 אימונים אישיים — מיועד לטיפול של מאיה (personal_training_handoff)'
-        : params.handoffType === 'girls_fitness_registration'
-          ? '🚨 פניית אימוני כושר לילדות (כיתות ד׳–ו׳) — תיאום דרך הורה/אפוטרופוס'
-          : '🚨 בקשה לנציג אנושי';
-    const subline =
-      params.handoffType === 'personal_training'
-        ? 'התקבלה פנייה בנושא אימונים אישיים. מאיה מטפלת ישירות בפניות אלו.'
-        : params.handoffType === 'girls_fitness_registration'
-          ? 'פנייה להרשמה / בדיקת מקום לאימוני כושר לילדות (דרך הורה או אפוטרופוס).'
-          : 'לקוח ביקש לדבר עם נציג אנושי.';
-
     const lines = [
-      header,
-      subline,
-      params.reasonLabel ? `🏷️ סיבה: ${params.reasonLabel}` : '',
-      `👤 שם: ${hasDistinctName ? rawName : 'לא ידוע'}`,
-      `📱 מספר: ${formattedCustomerPhone}`,
-      `💬 הודעה: ${params.customerMessage.trim()}`,
-      params.contextBlock ? `\n${params.contextBlock}` : '',
+      '🚨 בקשה לנציג אנושי',
+      `👤 שם: ${displayName}`,
+      `📱 טלפון: ${formattedCustomerPhone}`,
+      '💬 הודעת לקוח:',
+      `"${cleanMsg}"`,
+      params.contextBlock ? `\n${params.contextBlock.replace(/—/g, '-')}` : '',
       `🕒 שעה: ${time}`,
-      'השיחה הועברה למצב מענה אנושי.',
-      'יש להיכנס למערכת הניהול ולטפל בשיחה.',
+      '📌 נדרש טיפול:',
+      'מענה אנושי ללקוח.',
+      'סטטוס: השיחה הועברה למענה אנושי.',
     ].filter(Boolean);
     return lines.join('\n');
   }
@@ -4352,7 +4473,11 @@ export class WhatsAppManager {
       customerName: string;
       customerMessage: string;
       requestedAt: string;
-      handoffType?: 'general' | 'personal_training' | 'girls_fitness_registration';
+      handoffType?:
+        | 'general'
+        | 'personal_training'
+        | 'explicit_maya_request'
+        | 'girls_fitness_registration';
       reasonLabel?: string | null;
     },
     overrideTransport?: WhatsAppTransport
@@ -4380,13 +4505,14 @@ export class WhatsAppManager {
 
     const formattedCustomerPhone =
       formatInternationalPhoneE164(params.customerPhone) ?? params.customerPhone;
-    const contextBlock = formatEnhancedHandoffContext({
-      conversationId: params.conversationId,
-      reason: params.reasonLabel ?? params.customerMessage,
-      explicitRequest:
-        params.handoffType === 'personal_training' ||
-        detectExplicitHandoffRequest(params.customerMessage),
-    });
+    const contextBlock =
+      params.handoffType === 'personal_training' || params.handoffType === 'explicit_maya_request'
+        ? null
+        : formatEnhancedHandoffContext({
+            conversationId: params.conversationId,
+            reason: params.reasonLabel ?? params.customerMessage,
+            explicitRequest: detectExplicitHandoffRequest(params.customerMessage),
+          });
     const messageText = this.formatHandoffAlertMessage({
       customerPhone: formattedCustomerPhone,
       customerName: params.customerName,

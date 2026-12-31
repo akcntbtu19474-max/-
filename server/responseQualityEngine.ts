@@ -429,9 +429,24 @@ export function filterRelevantTopics(
     };
   }
 
+  if (
+    resolved?.isAffirmative &&
+    (resolved.activePendingAction?.type === 'send_discounted_plans' ||
+      resolved.activePendingAction?.type === 'send_pricing_menu')
+  ) {
+    return {
+      requestedTopics: ['pricing', 'membership'],
+      allowedTopics: ['pricing', 'membership', 'ten_pass', 'trial', 'comparison'],
+      blockedTopics: ['hours', 'location', 'open_gym'],
+      alreadySharedTopics: [],
+      explicitFullCatalog: resolved.activePendingAction.type === 'send_pricing_menu',
+      reason: 'confirmed_pending_pricing_action',
+    };
+  }
+
   const asksPricing =
-    Boolean(resolved?.isPricingTopic) ||
-    /(?:כמה\s+עולה|מחיר|עלות|מחירון|כמה\s+זה|כסף|תשלום)/i.test(clean);
+    Boolean(resolved?.isPricingTopic || resolved?.isCheaperPlanRequest || resolved?.isFullCatalogRequest) ||
+    /(?:כמה\s+עולה|מחיר|עלות|מחירון|כמה\s+זה|כסף|תשלום|יותר\s+זול|מוזל)/i.test(clean);
   const asksLocation =
     Boolean(resolved?.isLocationTopic) ||
     /(?:איפה|כתובת|מיקום|להגיע|איך\s+מגיעים|גדרה)/i.test(clean);
@@ -1251,7 +1266,8 @@ export function evaluateRelevanceGate(
     };
   }
 
-  if (INTERNAL_TECH_LEAK_RE.test(trimmed)) {
+  const textWithoutUrls = trimmed.replace(/https?:\/\/\S+/gi, ' ');
+  if (INTERNAL_TECH_LEAK_RE.test(textWithoutUrls)) {
     issues.push('internal_tech_leak');
     score -= 60;
   }
@@ -1309,7 +1325,7 @@ export function evaluateRelevanceGate(
 
   if (context.resolved?.isEmojiOnly && (trimmed.length > 120 || pushesSalesCatalog || trimmed.includes('http'))) {
     issues.push('emoji_only_over_reply');
-    score -= 35;
+    score -= 40;
   }
 
   const failedPrints = context.resolved?.nextState?.failedReplyFingerprints ?? [];
@@ -1333,7 +1349,7 @@ export function evaluateRelevanceGate(
     !context.preserveExactSafetyText
   ) {
     issues.push('verbatim_duplicate_reply');
-    score -= 35;
+    score -= 40;
   }
 
   const finalScore = Math.max(0, Math.min(100, score));
@@ -1365,10 +1381,15 @@ export function evaluateHumanToneGate(
       context.resolved?.isPromptInjectionSuspected
   );
   if (isSafetySensitive) {
-    return { ok: true, score: 100, issues: [], cleanedText: original };
+    const safeCleaned = original.replace(/(https?:\/\/\S+)|—/g, (_m, url) => (url ? url : '-'));
+    return { ok: true, score: 100, issues: [], cleanedText: safeCleaned };
   }
 
-  let cleaned = original;
+  let cleaned = original.replace(/(https?:\/\/\S+)|—/g, (_m, url) => (url ? url : '-'));
+  if (cleaned !== original) {
+    // Also collapse accidental triple spaces around replaced hyphen
+    cleaned = cleaned.replace(/(https?:\/\/\S+)|[ \t]{2,}/g, (_m, url) => (url ? url : ' '));
+  }
   const issues: string[] = [];
   let score = 100;
 
@@ -1543,11 +1564,12 @@ export function buildGeminiReadabilityDirective(
       : '';
 
   return [
-    `כללי קריאות בוואטסאפ (מצב ${mode} — ${modeHe[mode]}):`,
+    `כללי קריאות בוואטסאפ (מצב ${mode} - ${modeHe[mode]}):`,
     '- אל תשפוך קטלוג מלא (מחירים + שעות + כתובת + כל סוגי האימונים + ניסיון) אלא אם הלקוח ביקש זאת במפורש.',
     '- כתוב פסקאות קצרות ואווריריות (רעיון אחד בכל פסקה, שורה ריקה בין נושאים).',
     `- ברשימות השתמש ב-• (עד ${budget.maxListItems} פריטים כברירת מחדל), בלי שורת | דחוסה, ובלי אימוג׳י אחרי כל פריט.`,
     '- אל תוסיף כותרות מיותרות כמו "פרטים נוספים:" או "כל מה שצריך לדעת:".',
+    '- אל תשתמש במקף ארוך (—) - תמיד השתמש במקף רגיל (-) בלבד.',
     '- עד 0–2 אימוג׳ים בכל ההודעה, ולכל היותר שאלת המשך טבעית אחת בסיום (אם בכלל תורמת).',
     blockedNote,
     sharedNote,

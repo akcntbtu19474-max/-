@@ -358,21 +358,13 @@ export function formatNewCustomerAlertMessage(params: {
   atIso: string;
 }): string {
   const e164 = formatInternationalPhoneE164(params.phone) ?? params.phone;
-  const nameLine = params.displayName?.trim() || 'לא זמין';
+  const nameLine = params.displayName?.trim() || 'לא צוין';
   return [
-    '🆕 לקוח חדש פנה ל-No Limits!',
-    '• סוג אירוע: לקוח חדש',
-    `• חשיבות: ${severityLabelHe('info')}`,
-    '',
-    `👤 שם איש הקשר: ${nameLine}`,
-    `📱 מספר טלפון: ${e164}`,
-    '💬 הודעה ראשונה:',
-    truncateText(sanitizeAlertDetail(params.firstMessage), 500),
-    '',
-    '🤖 מה הבוט כבר עשה: זיהה פנייה ראשונית והחל לטפל בשיחה לפי המידע הרשמי.',
-    '📌 מה עדיין דורש טיפול: מעקב פסיבי בלבד (או התערבות אם הלקוח יבקש נציג).',
-    '➡️ צעד מומלץ: לעקוב אחרי סיכום השיחה האוטומטי או להיכנס לשיחה במקרה של עניין גבוה.',
-    `🕒 זמן האירוע: ${formatIsraelDateTime(params.atIso)}`,
+    '🆕 פנייה חדשה - No Limits',
+    `👤 שם: ${nameLine}`,
+    `📱 טלפון: ${e164}`,
+    `💬 הודעה: "${truncateText(sanitizeAlertDetail(params.firstMessage), 400)}"`,
+    `🕒 ${formatIsraelDateTime(params.atIso)}`,
   ].join('\n');
 }
 
@@ -384,23 +376,17 @@ export function formatReturningCustomerAlertMessage(params: {
   atIso: string;
 }): string {
   const e164 = formatInternationalPhoneE164(params.phone) ?? params.phone;
-  const nameLine = params.displayName?.trim() || 'לא זמין';
+  const nameLine = params.displayName?.trim() || 'לא צוין';
   const prevLine = params.previousLastContactAt
     ? formatIsraelDateTime(params.previousLastContactAt)
     : 'לא ידוע';
   return [
-    '🔁 שיחה חדשה מלקוח קיים — No Limits',
-    '• סוג אירוע: לקוח חוזר',
-    `• חשיבות: ${severityLabelHe('info')}`,
-    '',
-    `👤 שם איש הקשר: ${nameLine}`,
-    `📱 מספר טלפון: ${e164}`,
+    '🔁 פנייה חוזרת - No Limits',
+    `👤 שם: ${nameLine}`,
+    `📱 טלפון: ${e164}`,
     `🗓️ פנייה קודמת: ${prevLine}`,
-    `💬 הודעה: ${truncateText(sanitizeAlertDetail(params.messageText), 350)}`,
-    '',
-    '🤖 מה הבוט כבר עשה: זיהה לקוח חוזר ושמר על רצף השיחה.',
-    '➡️ צעד מומלץ: לבדוק אם מדובר במתאמן קיים שזקוק לליווי אישי.',
-    `🕒 זמן האירוע: ${formatIsraelDateTime(params.atIso)}`,
+    `💬 הודעה: "${truncateText(sanitizeAlertDetail(params.messageText), 320)}"`,
+    `🕒 ${formatIsraelDateTime(params.atIso)}`,
   ].join('\n');
 }
 
@@ -413,20 +399,14 @@ export function formatRegistrationInterestAlertMessage(params: {
   atIso: string;
 }): string {
   const e164 = formatInternationalPhoneE164(params.phone) ?? params.phone;
-  const nameLine = params.displayName?.trim() || 'לא זמין';
+  const nameLine = params.displayName?.trim() || 'לא צוין';
   return [
-    '🔥 עניין גבוה בהרשמה / אימון ניסיון — No Limits',
-    '• סוג אירוע: מתעניין חם בהרשמה',
-    `• חשיבות: ${severityLabelHe('warning')}`,
-    '',
-    `👤 לקוח: ${nameLine}`,
+    '🔥 עניין בהרשמה / אימון ניסיון - No Limits',
+    `👤 שם: ${nameLine}`,
     `📱 טלפון: ${e164}`,
-    `💬 תקציר הודעה: ${truncateText(sanitizeAlertDetail(params.messageText), 320)}`,
-    `🔎 סיבה: ${params.reason?.trim() || 'זיהוי כוונת הרשמה או אימון ניסיון'}`,
-    `🤖 מה הבוט כבר עשה: ${params.botAction?.trim() || 'הציג מידע רשמי על אימון ניסיון (50 ₪) והמסלולים.'}`,
-    '📌 מה עדיין דורש טיפול: יצירת קשר מהירה להשלמת תיאום/הרשמה.',
-    '➡️ צעד מומלץ: לחזור ללקוח בהקדם ולסגור מועד לאימון ניסיון.',
-    `🕒 זמן האירוע: ${formatIsraelDateTime(params.atIso)}`,
+    `💬 הודעה: "${truncateText(sanitizeAlertDetail(params.messageText), 300)}"`,
+    `📌 נדרש: יצירת קשר לתיאום והשלמת הרשמה.`,
+    `🕒 ${formatIsraelDateTime(params.atIso)}`,
   ].join('\n');
 }
 
@@ -439,21 +419,18 @@ export function formatComplaintAlertMessage(params: {
   atIso: string;
 }): string {
   const e164 = formatInternationalPhoneE164(params.phone) ?? params.phone;
-  const nameLine = params.displayName?.trim() || 'לא זמין';
+  const nameLine = params.displayName?.trim() || 'לא צוין';
   return [
-    '⚠️ תלונה או אי-שביעות רצון — No Limits',
-    '• סוג אירוע: תלונת לקוח',
-    `• חשיבות: ${severityLabelHe('critical')}`,
-    '',
-    `👤 לקוח: ${nameLine}`,
+    '⚠️ תלונה או אי-שביעות רצון - No Limits',
+    `👤 שם: ${nameLine}`,
     `📱 טלפון: ${e164}`,
-    `💬 תקציר: ${truncateText(sanitizeAlertDetail(params.messageText), 320)}`,
-    `🔎 סיבה: ${params.reason?.trim() || 'זוהתה שפה של תלונה או אכזבה'}`,
-    `🤖 מה הבוט כבר עשה: ${params.botAction?.trim() || 'השיב באמפתיה והפנה את הפנייה לתשומת לב מנהל.'}`,
-    '📌 מה עדיין דורש טיפול: בדיקה אנושית ומענה אישי מרגיע.',
-    '➡️ צעד מומלץ: להיכנס לשיחה, לבדוק היסטוריה וליצור קשר אישי עם הלקוח.',
-    `🕒 זמן האירוע: ${formatIsraelDateTime(params.atIso)}`,
-  ].join('\n');
+    `💬 הודעה: "${truncateText(sanitizeAlertDetail(params.messageText), 300)}"`,
+    params.reason?.trim() ? `🔎 רקע: ${truncateText(sanitizeAlertDetail(params.reason.trim()), 180)}` : '',
+    '📌 נדרש: בדיקה ומענה אנושי אישי.',
+    `🕒 ${formatIsraelDateTime(params.atIso)}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function formatUnansweredCustomerAlertMessage(params: {
@@ -464,20 +441,14 @@ export function formatUnansweredCustomerAlertMessage(params: {
   atIso: string;
 }): string {
   const e164 = formatInternationalPhoneE164(params.phone) ?? params.phone;
-  const nameLine = params.displayName?.trim() || 'לא זמין';
+  const nameLine = params.displayName?.trim() || 'לא צוין';
   return [
-    '⏳ לקוח ממתין למענה — No Limits',
-    '• סוג אירוע: לקוח שלא קיבל מענה',
-    `• חשיבות: ${severityLabelHe(params.waitingMinutes >= 60 ? 'critical' : 'warning')}`,
-    '',
-    `👤 לקוח: ${nameLine}`,
+    '⏳ לקוח ממתין למענה - No Limits',
+    `👤 שם: ${nameLine}`,
     `📱 טלפון: ${e164}`,
-    `⏱️ זמן המתנה משוער: ${params.waitingMinutes} דק׳`,
-    `💬 הודעה אחרונה: ${truncateText(sanitizeAlertDetail(params.lastMessage), 260)}`,
-    '🤖 מה הבוט כבר עשה: השיחה זוהתה כממתינה ללא מענה יוצא אחרון.',
-    '📌 מה עדיין דורש טיפול: מענה ידני או החזרת השיחה לבוט.',
-    '➡️ צעד מומלץ: לפתוח את השיחה במערכת הניהול ולהשיב ללקוח.',
-    `🕒 זמן האירוע: ${formatIsraelDateTime(params.atIso)}`,
+    `⏱️ המתנה: כ-${params.waitingMinutes} דקות`,
+    `💬 הודעה אחרונה: "${truncateText(sanitizeAlertDetail(params.lastMessage), 240)}"`,
+    `🕒 ${formatIsraelDateTime(params.atIso)}`,
   ].join('\n');
 }
 
@@ -489,18 +460,12 @@ export function formatQualityIssueAlertMessage(params: {
   recommendedStep: string;
   atIso: string;
 }): string {
-  const sev = params.severity ?? 'warning';
   return [
-    `🧪 חריגת איכות בוט — ${params.title}`,
-    '• סוג אירוע: בקרת איכות',
-    `• חשיבות: ${severityLabelHe(sev)}`,
-    '',
-    `📝 תקציר: ${truncateText(sanitizeAlertDetail(params.summary), 300)}`,
-    `🔎 סיבה: ${truncateText(sanitizeAlertDetail(params.reason), 240)}`,
-    '🤖 מה הבוט כבר עשה: המערכת רשמה את החריגה למעקב במעבדת AI.',
-    '📌 מה עדיין דורש טיפול: בדיקת תרחישים או הצעות ידע במרכז הניהול.',
-    `➡️ צעד מומלץ: ${truncateText(params.recommendedStep, 220)}`,
-    `🕒 זמן האירוע: ${formatIsraelDateTime(params.atIso)}`,
+    `🧪 חריגת איכות - ${params.title}`,
+    `חומרה: ${severityLabelHe(params.severity ?? 'warning')}`,
+    `📝 תקציר: ${truncateText(sanitizeAlertDetail(params.summary), 280)}`,
+    `➡️ פעולה מומלצת: ${truncateText(params.recommendedStep, 200)}`,
+    `🕒 ${formatIsraelDateTime(params.atIso)}`,
   ].join('\n');
 }
 
@@ -561,7 +526,7 @@ export function buildRuleBasedSummary(
   const nextStep =
     interestLevel === 'גבוהה'
       ? 'מומלץ לחזור ללקוח בהקדם לתיאום אימון ניסיון (50 ₪) או השלמת פרטים.'
-      : 'אין חובה דחופה — ניתן לעבור על השיחה במערכת הניהול לפי הצורך.';
+      : 'אין חובה דחופה - ניתן לעבור על השיחה לפי הצורך.';
 
   return { topic, goal, interestLevel, summaryText, nextStep, usedGemini: false };
 }
@@ -574,23 +539,15 @@ export function formatConversationSummaryMessage(params: {
   atIso: string;
 }): string {
   const e164 = formatInternationalPhoneE164(params.phone) ?? params.phone;
-  const nameLine = params.displayName?.trim() || 'לא זמין';
+  const nameLine = params.displayName?.trim() || 'לא צוין';
   return [
-    '📋 סיכום שיחה — No Limits',
-    '• סוג אירוע: סיכום שיחה',
-    `• חשיבות: ${severityLabelHe(params.summary.interestLevel === 'גבוהה' ? 'warning' : 'info')}`,
-    '',
-    `👤 לקוח: ${nameLine}`,
-    `📱 טלפון: ${e164}`,
-    `💬 הודעות מהלקוח: ${params.inboundCount}`,
+    '📋 סיכום שיחה - No Limits',
+    `👤 לקוח: ${nameLine} (${e164})`,
     `🎯 נושא: ${params.summary.topic}`,
-    `🧭 מטרה: ${params.summary.goal}`,
     `🔥 רמת עניין: ${params.summary.interestLevel}`,
-    '',
     `📝 תקציר: ${params.summary.summaryText}`,
-    '🤖 מה הבוט כבר עשה: טיפל בשאלות הלקוח והפיק סיכום אוטומטי.',
-    `➡️ צעד מומלץ: ${params.summary.nextStep}`,
-    `🕒 זמן האירוע: ${formatIsraelDateTime(params.atIso)}`,
+    `➡️ המשך: ${params.summary.nextStep}`,
+    `🕒 ${formatIsraelDateTime(params.atIso)}`,
   ].join('\n');
 }
 
@@ -603,24 +560,22 @@ export function formatEnhancedHandoffContext(params: {
   const history = getRecentMessagesForContext(params.conversationId, params.maxMessages ?? 6);
   const lines = history
     .filter((m) => m.content && m.content.trim())
-    .slice(-5)
+    .slice(-4)
     .map((m) => {
       const role =
-        m.senderType === 'trainee' ? 'לקוח' : m.senderType === 'trainer' ? 'נציג' : 'בוט';
-      return `• ${role}: ${truncateText(sanitizeAlertDetail(m.content), 160)}`;
+        m.senderType === 'trainee' ? 'לקוח' : m.senderType === 'trainer' ? 'נציג' : 'מענה';
+      return `• ${role}: ${truncateText(sanitizeAlertDetail(m.content), 140)}`;
     });
 
-  const reasonKind = params.explicitRequest
-    ? 'בקשה מפורשת של הלקוח לנציג אנושי'
-    : 'זיהוי אוטומטי מהקשר השיחה';
+  const cleanReason = params.reason
+    .replace(/\(personal_training_handoff\)/gi, '')
+    .replace(/personal_training_handoff/gi, '')
+    .replace(/—/g, '-')
+    .trim();
 
   return [
-    `סוג אירוע: בקשת נציג אנושי`,
-    `סיבה: ${reasonKind}`,
-    params.reason.trim() ? `פירוט: ${truncateText(sanitizeAlertDetail(params.reason), 180)}` : '',
-    'מה הבוט כבר עשה: שמר את הקשר השיחה והתריע לשני המנהלים.',
-    'מה עדיין דורש טיפול: מענה אנושי ללקוח.',
-    lines.length > 0 ? 'הקשר אחרון מהשיחה:' : '',
+    cleanReason ? `סיבה: ${truncateText(sanitizeAlertDetail(cleanReason), 180)}` : '',
+    lines.length > 0 ? 'הקשר אחרון:' : '',
     ...lines,
   ]
     .filter(Boolean)
@@ -636,18 +591,11 @@ export function formatSystemFaultAlertMessage(params: {
   atIso: string;
 }): string {
   return [
-    '⚠️ התראת תקלה במערכת — No Limits',
-    '• סוג אירוע: תקלת מערכת',
-    `• חשיבות: ${severityLabelHe(params.severity)}`,
-    '',
-    `🚨 תקלה: ${params.title}`,
-    `🔢 מופעים: ${params.occurrences}`,
-    `📋 פירוט: ${truncateText(sanitizeAlertDetail(params.detail), 400)}`,
-    '🤖 מה הבוט כבר עשה: תיעד את התקלה והפעיל מנגנון מניעת הצפות וניסיונות חוזרים.',
-    '📌 מה עדיין דורש טיפול: בדיקת הרכיב במרכז השליטה או פקודת "בריאות מערכת".',
-    '➡️ צעד מומלץ: לשלוח "מה נכשל לאחרונה" או לבדוק את סטטוס החיבור בממשק.',
-    `🕒 זמן האירוע: ${formatIsraelDateTime(params.atIso)}`,
-    `🆔 מפתח: ${params.alertKey}`,
+    '⚠️ תקלה במערכת - No Limits',
+    `רמה: ${severityLabelHe(params.severity)}`,
+    `🚨 ${params.title} (מופעים: ${params.occurrences})`,
+    `📋 פירוט: ${truncateText(sanitizeAlertDetail(params.detail), 320)}`,
+    `🕒 ${formatIsraelDateTime(params.atIso)}`,
   ].join('\n');
 }
 
@@ -658,16 +606,10 @@ export function formatSystemRecoveryAlertMessage(params: {
   atIso: string;
 }): string {
   return [
-    '✅ התקלה נפתרה — No Limits',
-    '• סוג אירוע: התאוששות מערכת',
-    `• חשיבות: ${severityLabelHe('info')}`,
-    '',
-    `🔧 רכיב: ${params.title}`,
-    `📋 סטטוס: ${truncateText(sanitizeAlertDetail(params.detail), 300)}`,
-    '🤖 מה הבוט כבר עשה: אימת חזרה לפעילות תקינה וסגר את מצב התקלה.',
-    '📌 מה עדיין דורש טיפול: אין פעולה דחופה נדרשת.',
-    `🕒 זמן האירוע: ${formatIsraelDateTime(params.atIso)}`,
-    `🆔 מפתח: ${params.alertKey}`,
+    '✅ התקלה נפתרה - No Limits',
+    `🔧 ${params.title}`,
+    `📋 ${truncateText(sanitizeAlertDetail(params.detail), 260)}`,
+    `🕒 ${formatIsraelDateTime(params.atIso)}`,
   ].join('\n');
 }
 
@@ -700,22 +642,13 @@ export function formatDailyReportMessage(stats: IsraelDailyStats): string {
   }
 
   return [
-    '📊 דוח פעילות יומי – No Limits Studio',
-    '• סוג אירוע: סיכום יומי',
-    `📅 תאריך: ${stats.dateStr}`,
+    `📊 דוח יומי - No Limits (${stats.dateStr})`,
+    `🆕 לקוחות חדשים: ${stats.newContactsCount} | שיחות פעילות: ${stats.activeConversationsCount}`,
+    `📥 נכנסות: ${stats.inboundMessagesCount} | מענה אוטומטי: ${stats.outboundBotMessagesCount} | ידני: ${stats.outboundManualMessagesCount}`,
+    `🙋 העברות לנציג: ${stats.handoffRequestsCount} | במצב נציג כרגע: ${stats.manualTakeoverConversationsCount}`,
+    `⚠️ שגיאות: ${stats.errorsCount} | ניתוקים: ${stats.disconnectsCount} | התראות בתור: ${stats.pendingManagerAlertsCount}`,
     '',
-    `🆕 לקוחות חדשים: ${stats.newContactsCount}`,
-    `💬 שיחות פעילות: ${stats.activeConversationsCount}`,
-    `📥 הודעות נכנסות: ${stats.inboundMessagesCount}`,
-    `🤖 מענה בוט: ${stats.outboundBotMessagesCount}`,
-    `👤 מענה ידני: ${stats.outboundManualMessagesCount}`,
-    `🙋 בקשות נציג אנושי: ${stats.handoffRequestsCount}`,
-    `⏸️ שיחות במצב נציג כרגע: ${stats.manualTakeoverConversationsCount}`,
-    `⚠️ שגיאות מערכת: ${stats.errorsCount}`,
-    `🔌 אירועי ניתוק/שחזור: ${stats.disconnectsCount}`,
-    `⏳ התראות ממתינות בתור: ${stats.pendingManagerAlertsCount}`,
-    '',
-    '👤 לקוחות חדשים היום (עד 5):',
+    '👤 לקוחות חדשים:',
     newContactsPreview,
     '',
     '🏷️ נושאים מובילים:',
@@ -723,7 +656,7 @@ export function formatDailyReportMessage(stats: IsraelDailyStats): string {
     '',
     attentionItems.length > 0
       ? `📌 דורש תשומת לב: ${attentionItems.join(' | ')}`
-      : '✅ אין פריטים חריגים הפתוחים כרגע.',
+      : '✅ הכול תקין.',
   ].join('\n');
 }
 
