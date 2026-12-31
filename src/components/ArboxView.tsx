@@ -58,6 +58,7 @@ const STATUS_META: Record<ArboxConnectionStatus, { label: string; color: string 
   disconnected: { label: 'מנותק', color: 'text-slate-400' },
   pending_setup: { label: 'ממתין להגדרה', color: 'text-amber-300' },
   auth_error: { label: 'שגיאת אימות', color: 'text-rose-300' },
+  rate_limited: { label: 'הגבלת קצב זמנית', color: 'text-amber-300' },
   server_error: { label: 'שגיאת שרת', color: 'text-rose-300' },
 };
 

@@ -105,6 +105,7 @@ function getArboxLabel(status?: string): string {
   if (status === 'connected') return 'מחובר';
   if (status === 'pending_setup') return 'ממתין להגדרה';
   if (status === 'auth_error') return 'שגיאת אימות';
+  if (status === 'rate_limited') return 'הגבלת קצב זמנית';
   if (status === 'server_error') return 'שגיאת שרת';
   return 'מנותק';
 }

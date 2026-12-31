@@ -751,7 +751,15 @@ export class WhatsAppManager {
   private conversationEpochs = new Map<string, number>();
   private activeAbortControllers = new Map<string, AbortController>();
   private inFlightMessageIds = new Set<string>();
-  private typingPresence = new TypingPresenceController();
+  private typingPresence = new TypingPresenceController({
+    onEvent: (event, meta) => {
+      if (event === 'composing_failed') {
+        this.logLine('warn', event, `jidType=${meta.jidType} reason=${meta.errorKind ?? 'send_failed'}`);
+      } else {
+        this.logLine('info', event, `jidType=${meta.jidType}`);
+      }
+    },
+  });
 
   private async waitPreTypingDelay(
     earliestReceivedMs: number,
@@ -1693,7 +1701,14 @@ export class WhatsAppManager {
         this.bumpEpoch(convId);
         controller.abort(); // No args so AbortError detection always works
         this.activeAbortControllers.delete(convId);
+        if (this.typingPresence.isActive(convId)) {
+          void this.typingPresence.stop(convId);
+        }
       }
+    }
+
+    if (this.typingPresence.isActive(conversationIdOrPhone)) {
+      void this.typingPresence.stop(conversationIdOrPhone);
     }
 
     this.bumpEpoch(conversationIdOrPhone);
@@ -3728,7 +3743,27 @@ export class WhatsAppManager {
       const fastAbortController = new AbortController();
       this.activeAbortControllers.set(batch.conversationId, fastAbortController);
       try {
-        // 3-second pre-typing delay from inbound receipt BEFORE sending WhatsApp `composing` presence
+        // Re-verify eligibility right before emitting `composing`
+        const epochBeforeComposing = this.conversationEpochs.get(batch.conversationId) ?? 0;
+        if (fastAbortController.signal.aborted || epochBeforeComposing !== epochAtStart) {
+          if (completingActionId) {
+            saveConversationState(markPendingActionStatus(workingState, completingActionId, 'failed', 'aborted_before_composing'));
+          }
+          return makeSkipped('superseded_before_fast_typing', 'processed');
+        }
+        if (isPhoneBlocked(batch.phone)) {
+          return makeSkipped('blocked_before_fast_typing', 'skipped_blocked');
+        }
+        if (isConversationManualTakeover(batch.conversationId)) {
+          return makeSkipped('manual_takeover_before_fast_typing', 'skipped_manual');
+        }
+        if (!getBotSettings().isActive) {
+          return makeSkipped('bot_disabled_before_fast_typing', 'skipped_inactive');
+        }
+
+        // Send `composing` IMMEDIATELY, then keep existing delay from inbound receipt (no extra +3s)
+        await this.typingPresence.start(batch.conversationId, transport.sendPresence);
+
         const preWait = await this.waitPreTypingDelay(
           earliestReceivedMs,
           fastAbortController.signal
@@ -3737,7 +3772,7 @@ export class WhatsAppManager {
           if (completingActionId) {
             saveConversationState(markPendingActionStatus(workingState, completingActionId, 'failed', 'aborted_before_send'));
           }
-          return makeSkipped('superseded_during_pre_typing_delay', 'processed');
+          return makeSkipped('superseded_during_typing_delay', 'processed');
         }
         if (isPhoneBlocked(batch.phone)) {
           return makeSkipped('blocked_after_fast_typing_delay', 'skipped_blocked');
@@ -3753,7 +3788,6 @@ export class WhatsAppManager {
           return makeSkipped('superseded_after_fast_typing_delay', 'processed');
         }
 
-        await this.typingPresence.start(batch.conversationId, transport.sendPresence);
         sent = await transport.sendText(batch.conversationId, reply);
       } catch (sendErr: unknown) {
         if (completingActionId) {
@@ -3853,14 +3887,6 @@ export class WhatsAppManager {
     this.activeAbortControllers.set(batch.conversationId, abortController);
 
     try {
-      // 3-second pre-typing delay from inbound receipt BEFORE emitting WhatsApp `composing` presence
-      const preWait = await this.waitPreTypingDelay(
-        earliestReceivedMs,
-        abortController.signal
-      );
-      if (preWait.aborted) {
-        return makeSkipped('superseded_during_pre_typing_delay', 'processed');
-      }
       if (isPhoneBlocked(batch.phone)) {
         return makeSkipped('blocked_before_gemini_typing', 'skipped_blocked');
       }
@@ -3875,6 +3901,7 @@ export class WhatsAppManager {
         return makeSkipped('superseded_before_gemini_typing', 'processed');
       }
 
+      // Send `composing` IMMEDIATELY so user sees typing while Gemini generates the reply
       await this.typingPresence.start(batch.conversationId, transport.sendPresence);
       const geminiStartMs = Date.now();
       const genResult = await generateTrainerBotReply({
@@ -3900,6 +3927,15 @@ export class WhatsAppManager {
       }
       if (!getBotSettings().isActive) {
         return makeSkipped('bot_disabled_during_generation', 'skipped_inactive');
+      }
+
+      // Wait only the remaining portion of the existing delay from inbound receipt (0ms if Gemini already took >= delay)
+      const remainingWait = await this.waitPreTypingDelay(
+        earliestReceivedMs,
+        abortController.signal
+      );
+      if (remainingWait.aborted) {
+        return makeSkipped('superseded_during_typing_delay', 'processed');
       }
 
       let safeAiReply = sanitizeCustomerFacingReply(genResult.reply);

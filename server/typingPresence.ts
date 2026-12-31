@@ -104,16 +104,43 @@ function withPresenceTimeout<T>(promise: Promise<T>, timeoutMs = 2500): Promise<
   });
 }
 
+export type TypingPresenceEvent =
+  | 'composing_sent'
+  | 'composing_failed'
+  | 'composing_stopped';
+
+export interface TypingPresenceEventMeta {
+  jidType: 'private' | 'lid' | 'ignored';
+  errorKind?: 'timeout' | 'send_failed';
+}
+
+export interface TypingPresenceControllerOptions {
+  onEvent?: (event: TypingPresenceEvent, meta: TypingPresenceEventMeta) => void;
+}
+
+function classifyJidType(jid: string | null | undefined): 'private' | 'lid' | 'ignored' {
+  if (!jid || typeof jid !== 'string') return 'ignored';
+  const trimmed = jid.trim();
+  if (!isPrivateCustomerJid(trimmed)) return 'ignored';
+  return trimmed.includes('@lid') ? 'lid' : 'private';
+}
+
 /**
  * Reference-counted, race-safe controller for WhatsApp native typing presence.
  * - Never sends duplicate `composing` events for the same JID while already active.
  * - Only operates on private customer chats (rejects groups/broadcasts/newsletters).
  * - Guarantees `paused` cleanup on completion, error, timeout, abort, or disconnect.
+ * - Emits privacy-safe diagnostic events without phone numbers, JIDs, or message text.
  */
 export class TypingPresenceController {
   private activeCounts = new Map<string, number>();
   private startedAtMs = new Map<string, number>();
   private lastSender = new Map<string, SendPresenceFn>();
+  private readonly onEvent?: (event: TypingPresenceEvent, meta: TypingPresenceEventMeta) => void;
+
+  constructor(options?: TypingPresenceControllerOptions) {
+    this.onEvent = options?.onEvent;
+  }
 
   isActive(jid: string): boolean {
     return (this.activeCounts.get(jid) ?? 0) > 0;
@@ -121,6 +148,17 @@ export class TypingPresenceController {
 
   getActiveCount(): number {
     return this.activeCounts.size;
+  }
+
+  private emit(event: TypingPresenceEvent, jid: string, errorKind?: 'timeout' | 'send_failed'): void {
+    try {
+      this.onEvent?.(event, {
+        jidType: classifyJidType(jid),
+        ...(errorKind ? { errorKind } : {}),
+      });
+    } catch {
+      // Diagnostic callback must never disrupt presence or message delivery
+    }
   }
 
   async start(jid: string, sendPresence: SendPresenceFn | undefined): Promise<boolean> {
@@ -135,8 +173,11 @@ export class TypingPresenceController {
     this.startedAtMs.set(jid, Date.now());
     try {
       await withPresenceTimeout(sendPresence(jid, 'composing'), 2500);
+      this.emit('composing_sent', jid);
       return true;
-    } catch {
+    } catch (err: unknown) {
+      const isTimeout = err instanceof Error && err.message === 'presence_timeout';
+      this.emit('composing_failed', jid, isTimeout ? 'timeout' : 'send_failed');
       // Presence is best-effort UX — never fail a customer reply if socket rejects it
       return false;
     }
@@ -158,6 +199,8 @@ export class TypingPresenceController {
       await withPresenceTimeout(fn(jid, 'paused'), 2000);
     } catch {
       // Ignore cleanup errors on closing/disconnected sockets
+    } finally {
+      this.emit('composing_stopped', jid);
     }
   }
 

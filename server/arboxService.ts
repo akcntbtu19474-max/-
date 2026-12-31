@@ -42,6 +42,68 @@ const MIN_REQUEST_SPACING_MS = 250;
 const DEFAULT_SYNC_WINDOW_DAYS = 14;
 const ISRAEL_TZ = 'Asia/Jerusalem';
 
+const RATE_LIMIT_BASE_BACKOFF_MS = 30_000;
+const RATE_LIMIT_MAX_BACKOFF_MS = 15 * 60_000;
+const RATE_LIMIT_MAX_RETRY_AFTER_MS = 60 * 60_000;
+const RATE_LIMIT_ALERT_COOLDOWN_MS = 30 * 60_000;
+
+/**
+ * Parses an HTTP Retry-After header (numeric seconds or HTTP-date).
+ * Never truncates valid values down to 5s; caps at RATE_LIMIT_MAX_RETRY_AFTER_MS
+ * to prevent infinite waits. Returns null when missing or invalid.
+ */
+export function parseRetryAfterMs(
+  headerValue: string | null | undefined,
+  nowMs = Date.now()
+): number | null {
+  if (!headerValue || typeof headerValue !== 'string') return null;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return null;
+
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds <= 0) return null;
+    return Math.min(Math.round(seconds * 1000), RATE_LIMIT_MAX_RETRY_AFTER_MS);
+  }
+
+  const parsedDateMs = Date.parse(trimmed);
+  if (!Number.isNaN(parsedDateMs)) {
+    const deltaMs = parsedDateMs - nowMs;
+    if (deltaMs <= 0) return null;
+    return Math.min(Math.round(deltaMs), RATE_LIMIT_MAX_RETRY_AFTER_MS);
+  }
+
+  return null;
+}
+
+/**
+ * Computes how long to wait after HTTP 429:
+ * - If a valid Retry-After value is provided, honor it directly (bounded at 60m).
+ * - Otherwise apply exponential backoff with jitter (30s -> 60s -> 120s -> ... capped at 15m).
+ */
+export function computeRateLimitBackoffMs(
+  consecutiveRateLimits: number,
+  retryAfterMs: number | null,
+  rng: () => number = Math.random
+): number {
+  if (retryAfterMs !== null && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.min(Math.round(retryAfterMs), RATE_LIMIT_MAX_RETRY_AFTER_MS);
+  }
+  const exponent = Math.max(0, Math.min(consecutiveRateLimits - 1, 5));
+  const raw = Math.min(RATE_LIMIT_BASE_BACKOFF_MS * Math.pow(2, exponent), RATE_LIMIT_MAX_BACKOFF_MS);
+  const jitter = 0.85 + Math.max(0, Math.min(1, rng())) * 0.3;
+  return Math.min(Math.round(raw * jitter), RATE_LIMIT_MAX_BACKOFF_MS);
+}
+
+function formatHebrewCooldownRemaining(remainingMs: number): string {
+  const totalSec = Math.max(1, Math.ceil(remainingMs / 1000));
+  if (totalSec < 60) {
+    return `${totalSec} שניות`;
+  }
+  const mins = Math.ceil(totalSec / 60);
+  return mins === 1 ? 'דקה אחת' : `${mins} דקות`;
+}
+
 export const ARBOX_WEBHOOK_NOTE =
   'בתיעוד הרשמי של Arbox API v3 לא מפורסם API עצמאי לרישום Webhooks ישירים (אירועי Webhooks מועברים לרוב דרך Zapier/Make). לכן המערכת משתמשת במנגנון Polling מבוקר מהשרת (ברירת מחדל: כל 5 דקות) + סנכרון ידני. הנתונים אינם מוצגים כ"זמן אמת" אם עברו את סף העדכניות.';
 
@@ -909,19 +971,122 @@ export class ArboxService {
   private inFlightGets = new Map<string, Promise<unknown>>();
   private lastRequestAtMs = 0;
   private fetchImpl: FetchLike = fetch;
+  private nowFn: () => number = () => Date.now();
   private serviceActive = false;
   private authStandbyKeyFingerprint: string | null = null;
   private authStandbyUntilManualReset = false;
+  private rateLimitUntilMs = 0;
+  private consecutiveRateLimitCount = 0;
+  private rateLimitAlertActive = false;
 
   /** Strictly for automated tests with mock fetch — never used in production */
   setFetchForTesting(customFetch: FetchLike | null): void {
     this.fetchImpl = customFetch ?? fetch;
   }
 
-  /** Reset in-memory circuit-breaker state strictly for automated tests */
+  /** Strictly for automated tests with fake clock — never used in production */
+  setNowForTesting(customNow: (() => number) | null): void {
+    this.nowFn = customNow ?? (() => Date.now());
+  }
+
+  /** Reset in-memory circuit-breaker and rate-limit state strictly for automated tests */
   resetCircuitBreakerForTesting(): void {
     this.authStandbyKeyFingerprint = null;
     this.authStandbyUntilManualReset = false;
+    this.rateLimitUntilMs = 0;
+    this.consecutiveRateLimitCount = 0;
+    this.rateLimitAlertActive = false;
+    this.lastRequestAtMs = 0;
+  }
+
+  getRateLimitState(nowMs = this.nowFn()): {
+    active: boolean;
+    untilMs: number | null;
+    untilIso: string | null;
+    remainingMs: number;
+    remainingSeconds: number;
+    consecutiveCount: number;
+  } {
+    const remainingMs = Math.max(0, this.rateLimitUntilMs - nowMs);
+    const active = remainingMs > 0;
+    return {
+      active,
+      untilMs: active ? this.rateLimitUntilMs : null,
+      untilIso: active ? new Date(this.rateLimitUntilMs).toISOString() : null,
+      remainingMs,
+      remainingSeconds: active ? Math.ceil(remainingMs / 1000) : 0,
+      consecutiveCount: this.consecutiveRateLimitCount,
+    };
+  }
+
+  isRateLimitCooldownActive(nowMs = this.nowFn()): boolean {
+    return this.rateLimitUntilMs > nowMs;
+  }
+
+  private buildRateLimitCooldownError(operation: string): ArboxApiError {
+    const rl = this.getRateLimitState();
+    const waitLabel = formatHebrewCooldownRemaining(rl.remainingMs);
+    return new ArboxApiError(
+      `Arbox הגבילה זמנית את קצב הבקשות (HTTP 429). הבקשה (${operation}) נדחתה למשך ${waitLabel}.`,
+      'rate_limit',
+      429
+    );
+  }
+
+  private activateRateLimitCooldown(
+    retryAfterHeader: string | null,
+    operation: string
+  ): ArboxApiError {
+    const nowMs = this.nowFn();
+    this.consecutiveRateLimitCount += 1;
+    const retryAfterMs = parseRetryAfterMs(retryAfterHeader, nowMs);
+    const cooldownMs = computeRateLimitBackoffMs(
+      this.consecutiveRateLimitCount,
+      retryAfterMs
+    );
+    const candidateUntil = nowMs + cooldownMs;
+    this.rateLimitUntilMs = Math.max(this.rateLimitUntilMs, candidateUntil);
+    const remainingMs = Math.max(0, this.rateLimitUntilMs - nowMs);
+    const waitLabel = formatHebrewCooldownRemaining(remainingMs);
+    const source = retryAfterMs !== null ? 'retry_after' : 'backoff';
+
+    this.logLine(
+      'error',
+      'rate_limit_cooldown_activated',
+      `operation=${operation} source=${source} consecutive=${this.consecutiveRateLimitCount} cooldownSec=${Math.ceil(remainingMs / 1000)} until=${new Date(this.rateLimitUntilMs).toISOString()}`
+    );
+
+    return new ArboxApiError(
+      `Arbox הגבילה זמנית את קצב הבקשות (HTTP 429). הסנכרון יושהה למשך ${waitLabel}.`,
+      'rate_limit',
+      429
+    );
+  }
+
+  private clearRateLimitState(reason: string): void {
+    const hadState =
+      this.rateLimitUntilMs > 0 ||
+      this.consecutiveRateLimitCount > 0 ||
+      this.rateLimitAlertActive;
+    if (!hadState) return;
+
+    const hadAlert = this.rateLimitAlertActive;
+    this.rateLimitUntilMs = 0;
+    this.consecutiveRateLimitCount = 0;
+    this.rateLimitAlertActive = false;
+
+    this.logLine('info', 'rate_limit_cleared', `reason=${reason}`);
+    if (hadAlert) {
+      try {
+        resolveSystemFault({
+          alertKey: 'arbox_rate_limit',
+          title: 'מגבלת הקצב מול Arbox הסתיימה',
+          detail: 'התקשורת התקינה מול Arbox חזרה לפעול כסדרה.',
+        });
+      } catch {
+        // Non-fatal alert cleanup
+      }
+    }
   }
 
   isAuthStandbyActive(): boolean {
@@ -1005,17 +1170,22 @@ export class ArboxService {
   getStatusSummary(): ArboxStatusSummary {
     const dbCfg = getStoredArboxConfig();
     const config = this.getPublicConfig();
+    const rl = this.getRateLimitState();
 
     let connectionStatus: ArboxConnectionStatus = dbCfg.connectionStatus;
     if (!config.hasApiKey) {
       connectionStatus = 'pending_setup';
+    } else if (rl.active) {
+      connectionStatus = 'rate_limited';
+    } else if (connectionStatus === 'rate_limited') {
+      connectionStatus = 'disconnected';
     } else if (connectionStatus === 'pending_setup') {
       connectionStatus = 'disconnected';
     }
 
     const lastSyncMs = dbCfg.lastSyncAt ? Date.parse(dbCfg.lastSyncAt) : NaN;
     const dataAgeSeconds = !Number.isNaN(lastSyncMs)
-      ? Math.max(0, Math.round((Date.now() - lastSyncMs) / 1000))
+      ? Math.max(0, Math.round((this.nowFn() - lastSyncMs) / 1000))
       : null;
     const isDataFresh =
       connectionStatus === 'connected' &&
@@ -1027,6 +1197,10 @@ export class ArboxService {
       serviceActive: this.serviceActive,
       syncInProgress: Boolean(this.syncInFlight),
       authStandbyActive: this.isAuthStandbyActive(),
+      rateLimited: rl.active,
+      rateLimitUntil: rl.untilIso,
+      rateLimitRemainingSeconds: rl.remainingSeconds,
+      rateLimitConsecutiveCount: rl.consecutiveCount,
       config,
       lastSyncAt: dbCfg.lastSyncAt,
       lastAttemptAt: dbCfg.lastAttemptAt,
@@ -1085,6 +1259,15 @@ export class ArboxService {
         401
       );
     }
+    if (this.isRateLimitCooldownActive()) {
+      const rl = this.getRateLimitState();
+      this.logLine(
+        'info',
+        'request_deferred_rate_limit',
+        `operation=${params.operation} remainingSec=${rl.remainingSeconds}`
+      );
+      throw this.buildRateLimitCooldownError(params.operation);
+    }
 
     const url = buildValidatedUrl(creds.baseUrl, params.path, params.query);
     const dedupKey = params.method === 'GET' ? `GET:${url}` : null;
@@ -1129,6 +1312,7 @@ export class ArboxService {
           }
 
           if (res.ok) {
+            this.clearRateLimitState(params.operation);
             return parsed;
           }
 
@@ -1149,21 +1333,11 @@ export class ArboxService {
           }
 
           if (res.status === 429) {
-            const retryAfterSec = Number(res.headers.get('retry-after'));
-            const waitMs =
-              Number.isFinite(retryAfterSec) && retryAfterSec > 0
-                ? Math.min(retryAfterSec * 1000, 5000)
-                : 800 * (attempt + 1);
-            lastError = new ArboxApiError(
-              'חריגה ממגבלת קצב הבקשות של Arbox (429).',
-              'rate_limit',
-              429
+            // Do NOT perform rapid retries inside the same request after HTTP 429.
+            throw this.activateRateLimitCooldown(
+              res.headers?.get?.('retry-after') ?? null,
+              params.operation
             );
-            if (attempt < MAX_RETRIES) {
-              await new Promise((r) => setTimeout(r, waitMs));
-              continue;
-            }
-            throw lastError;
           }
 
           if (res.status >= 500) {
@@ -1238,14 +1412,16 @@ export class ArboxService {
         ? 'pending_setup'
         : err.kind === 'auth_error'
           ? 'auth_error'
-          : 'server_error';
+          : err.kind === 'rate_limit'
+            ? 'rate_limited'
+            : 'server_error';
 
     updateStoredArboxConfig({
       connectionStatus: status,
-      lastAttemptAt: new Date().toISOString(),
+      lastAttemptAt: new Date(this.nowFn()).toISOString(),
       lastErrorMessage: err.message,
       lastErrorCode: err.statusCode,
-      incrementErrorCount: err.kind !== 'pending_setup',
+      incrementErrorCount: err.kind !== 'pending_setup' && err.kind !== 'rate_limit',
     });
 
     if (err.kind !== 'pending_setup') {
@@ -1254,11 +1430,14 @@ export class ArboxService {
         statusCode: err.statusCode,
         message: err.message,
       });
-      this.logLine('error', operation, `code=${err.statusCode ?? 'none'} ${err.message}`);
+      this.logLine('error', operation, `code=${err.statusCode ?? 'none'} kind=${err.kind} ${err.message}`);
       logActivity({
         category: 'error',
-        level: 'error',
-        title: `שגיאה בחיבור ל-Arbox (${operation})`,
+        level: err.kind === 'rate_limit' ? 'warning' : 'error',
+        title:
+          err.kind === 'rate_limit'
+            ? `הגבלת קצב זמנית מול Arbox (${operation})`
+            : `שגיאה בחיבור ל-Arbox (${operation})`,
         details: err.message,
       });
 
@@ -1288,6 +1467,23 @@ export class ArboxService {
             detail: `הבקשה ל-Arbox (${operation}) נכשלה בקוד ${err.statusCode ?? '401/403'}. כדי למנוע הצפת בקשות, הסנכרון האוטומטי הושהה באופן קבוע (גם לאחר הפעלה מחדש) עד לעדכון ARBOX_API_KEY ובדיקת חיבור ידנית. ${err.message}`,
             severity: 'critical',
             cooldownMs: 30 * 60_000,
+            suppressUnchangedRepeats: true,
+          });
+        } catch {
+          // Non-fatal alert error
+        }
+      } else if (err.kind === 'rate_limit') {
+        // Dedicated rate-limit handling: NEVER trigger auth standby or pollute repeated_failures.
+        const rl = this.getRateLimitState();
+        const waitLabel = formatHebrewCooldownRemaining(rl.remainingMs);
+        this.rateLimitAlertActive = true;
+        try {
+          reportSystemFault({
+            alertKey: 'arbox_rate_limit',
+            title: 'הגבלת קצב זמנית מול Arbox',
+            detail: `Arbox הגבילה זמנית את קצב הבקשות והסנכרון יושהה עד שניתן יהיה לנסות שוב (בעוד כ-${waitLabel}).`,
+            severity: 'warning',
+            cooldownMs: RATE_LIMIT_ALERT_COOLDOWN_MS,
             suppressUnchangedRepeats: true,
           });
         } catch {
@@ -1580,6 +1776,7 @@ export class ArboxService {
     if (scheduleProbe.check.status === 'ok') {
       this.authStandbyKeyFingerprint = null;
       this.authStandbyUntilManualReset = false;
+      this.clearRateLimitState('test_connection_ok');
       updateStoredArboxConfig({
         connectionStatus: 'connected',
         lastErrorMessage: null,
@@ -1746,6 +1943,23 @@ export class ArboxService {
       };
     }
 
+    // Shared rate-limit cooldown: blocks polling, on_demand, AND manual sync until cooldown expires
+    if (this.isRateLimitCooldownActive()) {
+      const rl = this.getRateLimitState();
+      const waitLabel = formatHebrewCooldownRemaining(rl.remainingMs);
+      this.logLine(
+        'info',
+        'sync_deferred_rate_limit',
+        `reason=${reason} remainingSec=${rl.remainingSeconds} consecutive=${rl.consecutiveCount}`
+      );
+      return {
+        ok: false,
+        syncedCount: 0,
+        error: `Arbox הגבילה זמנית את קצב הבקשות (HTTP 429). הסנכרון נדחה למשך ${waitLabel}.`,
+        status: this.getStatusSummary(),
+      };
+    }
+
     const todayYmd = formatIsraelDateYmd(new Date());
     const fromDate = options?.fromDate ?? todayYmd;
     const toDate = options?.toDate ?? addDaysToYmd(todayYmd, DEFAULT_SYNC_WINDOW_DAYS);
@@ -1879,6 +2093,7 @@ export class ArboxService {
 
         this.authStandbyKeyFingerprint = null;
         this.authStandbyUntilManualReset = false;
+        this.clearRateLimitState('sync_schedule_ok');
         updateStoredArboxConfig({
           connectionStatus: 'connected',
           lastSyncAt: attemptAt,
@@ -2302,6 +2517,19 @@ export class ArboxService {
         }
         return;
       }
+      if (this.syncInFlight) {
+        this.logLine('info', 'polling_skipped_in_flight', 'Previous sync still running');
+        return;
+      }
+      if (this.isRateLimitCooldownActive()) {
+        const rl = this.getRateLimitState();
+        this.logLine(
+          'info',
+          'polling_deferred_rate_limit',
+          `remainingSec=${rl.remainingSeconds} consecutive=${rl.consecutiveCount}`
+        );
+        return;
+      }
       void this.syncSchedule({ reason: 'polling' });
     }, intervalMs);
     this.pollTimer.unref?.();
@@ -2352,6 +2580,22 @@ export class ArboxService {
         payload: null,
         errorKind: 'auth_error',
         errorMessage: 'הפניות ל-Arbox מושהות (auth_standby) עקב שגיאת הרשאה קודמת (401/403).',
+        sanitizedResponse: null,
+      };
+    }
+    if (this.isRateLimitCooldownActive()) {
+      const rl = this.getRateLimitState();
+      this.logLine(
+        'info',
+        'request_deferred_rate_limit',
+        `operation=${params.operation} remainingSec=${rl.remainingSeconds}`
+      );
+      return {
+        ok: false,
+        httpStatus: 429,
+        payload: null,
+        errorKind: 'rate_limit',
+        errorMessage: this.buildRateLimitCooldownError(params.operation).message,
         sanitizedResponse: null,
       };
     }
@@ -2411,6 +2655,7 @@ export class ArboxService {
         const sanitizedResponse = sanitizeArboxResponseForStorage(parsed ?? rawText, creds.apiKey);
 
         if (res.ok) {
+          this.clearRateLimitState(params.operation);
           if (parseFailed) {
             return {
               ok: false,
@@ -2474,17 +2719,18 @@ export class ArboxService {
           };
         }
         if (res.status === 429) {
-          if (!isWrite && attempt < maxAttempts - 1) {
-            await new Promise((r) => setTimeout(r, 600));
-            continue;
-          }
-          this.logLine('error', params.operation, `HTTP 429 path=${loggedPath}`);
+          // Activate shared cooldown immediately; NO rapid retry inside the same request
+          const rlErr = this.activateRateLimitCooldown(
+            res.headers?.get?.('retry-after') ?? null,
+            params.operation
+          );
+          this.recordFailure(params.operation, rlErr);
           return {
             ok: false,
             httpStatus: 429,
             payload: parsed,
             errorKind: 'rate_limit',
-            errorMessage: 'חריגה ממגבלת קצב הבקשות של Arbox (HTTP 429).',
+            errorMessage: rlErr.message,
             sanitizedResponse,
           };
         }

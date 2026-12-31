@@ -441,6 +441,7 @@ export type ArboxConnectionStatus =
   | 'disconnected'
   | 'pending_setup'
   | 'auth_error'
+  | 'rate_limited'
   | 'server_error';
 
 export type ArboxKeySource = 'env' | 'db' | 'none';
@@ -551,6 +552,10 @@ export interface ArboxStatusSummary {
   serviceActive: boolean;
   syncInProgress: boolean;
   authStandbyActive?: boolean;
+  rateLimited?: boolean;
+  rateLimitUntil?: string | null;
+  rateLimitRemainingSeconds?: number;
+  rateLimitConsecutiveCount?: number;
   config: ArboxConfigPublic;
   lastSyncAt: string | null;
   lastAttemptAt: string | null;

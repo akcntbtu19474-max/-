@@ -501,7 +501,7 @@ async function main() {
     assert.equal(events.length, 0);
   });
 
-  await check('TypingDelay', 'Waits >= 3000ms from receipt BEFORE emitting composing, then stops immediately after send', async () => {
+  await check('TypingDelay', 'Emits composing immediately BEFORE ~3s wait, keeps ~3s total, then stops immediately after send', async () => {
     delete process.env.PRE_TYPING_DELAY_MS;
     const id = makeConv('td_real_1@s.whatsapp.net', '972507770001', 'עידן');
     const saved = db.insertMessage({
@@ -543,11 +543,10 @@ async function main() {
     const paused = events.find((e) => e.p === 'paused');
     assert.ok(composing, 'Expected composing event');
     assert.ok(paused, 'Expected paused event');
-    assert.ok(composing!.at - receivedAtMs >= 2900, `Expected composing >= ~3000ms after receipt, got ${composing!.at - receivedAtMs}ms`);
-    assert.ok(sendAt >= composing!.at, 'sendText must happen after composing starts');
+    assert.ok(composing!.at - receivedAtMs < 1000, `Expected composing immediately, got ${composing!.at - receivedAtMs}ms`);
+    assert.ok(sendAt - composing!.at >= 2700, `Expected existing ~3s wait while composing is visible, got ${sendAt - composing!.at}ms`);
+    assert.ok(sendAt - receivedAtMs < 4800, `Must NOT add extra +3s delay, got ${sendAt - receivedAtMs}ms`);
     assert.ok(paused!.at >= sendAt, 'paused must happen after sendText finishes');
-    // Verify no extra 3s post-thinking delay after composing!
-    assert.ok(sendAt - composing!.at < 1000, `Fast reply should send immediately after composing starts, got ${sendAt - composing!.at}ms`);
   });
 
   await check('TypingDelay', 'Abort during 3s pre-typing wait emits ZERO composing and ZERO outbound sends', async () => {
