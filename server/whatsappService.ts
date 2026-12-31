@@ -105,6 +105,8 @@ import { applyUnifiedQualityGate } from './responseQualityEngine.ts';
 import {
   extractPhoneFromJid,
   formatInternationalPhoneE164,
+  maskPhoneForLog,
+  maskPhonesInText,
   normalizePhoneNumber,
   phoneToWhatsAppJid,
 } from './phone.ts';
@@ -3412,7 +3414,7 @@ export class WhatsAppManager {
           : hasPartialFailure
             ? `partial_sent:${alertResult.sentCount ?? 0}/${totalTargets} failed:${alertResult.failedCount ?? 0}`
             : `alert_sent:${alertResult.sentCount ?? 1}/${totalTargets || 1} (${alertResult.alert?.waMessageId ?? 'ok'})`
-        : `alert_failed:${alertResult.error ?? 'unknown'}`;
+        : `alert_failed:${maskPhonesInText(alertResult.error ?? 'unknown')}`;
       this.logLine(
         'info',
         isPersonalTrainingHandoff ? 'personal_training_handoff' : isExplicitMayaHandoff ? 'explicit_maya_handoff' : 'handoff_sent',
@@ -4357,6 +4359,7 @@ export class WhatsAppManager {
       const shouldScheduleRetry =
         started.kind === 'handoff' && started.attempts < maxAttempts;
 
+      const maskedTarget = maskPhoneForLog(targetE164);
       if (shouldScheduleRetry) {
         const delayMs =
           HANDOFF_RETRY_DELAYS_MS[
@@ -4367,13 +4370,13 @@ export class WhatsAppManager {
         this.logLine(
           'warn',
           reasonTag,
-          `id=${queued.id} target=${targetE164} attempt=${queued.attempts}/${maxAttempts} nextRetry=${nextRetryIso} err=${errorMsg}`
+          `id=${queued.id} target=${maskedTarget} attempt=${queued.attempts}/${maxAttempts} nextRetry=${nextRetryIso} err=${maskPhonesInText(errorMsg)}`
         );
         logActivity({
           category: 'error',
           level: 'warning',
           title: `התראת נציג אנושי נכשלה (ניסיון ${queued.attempts}/${maxAttempts}) — נשמרה לניסיון חוזר`,
-          details: `יעד: ${targetE164} | שגיאה: ${errorMsg} | ניסיון הבא בעוד ${Math.round(delayMs / 1000)} שנ'`,
+          details: `יעד: ${maskedTarget} | שגיאה: ${maskPhonesInText(errorMsg)} | ניסיון הבא בעוד ${Math.round(delayMs / 1000)} שנ'`,
           conversationId: alert.conversationId,
         });
         return { ok: false as const, alert: queued, error: errorMsg };
@@ -4383,16 +4386,16 @@ export class WhatsAppManager {
       this.logLine(
         'error',
         reasonTag,
-        `id=${failed.id} target=${targetE164} attempt=${failed.attempts}/${maxAttempts} exhausted=true err=${errorMsg}`
+        `id=${failed.id} target=${maskedTarget} attempt=${failed.attempts}/${maxAttempts} exhausted=true err=${maskPhonesInText(errorMsg)}`
       );
       logActivity({
         category: 'error',
         level: 'error',
         title:
           alert.kind === 'test'
-            ? `כשל בשליחת הודעת בדיקת התראה ל-${targetE164}`
-            : `כשל סופי בשליחת התראת נציג אנושי ל-${targetE164} (${failed.attempts}/${maxAttempts})`,
-        details: errorMsg,
+            ? `כשל בשליחת הודעת בדיקת התראה ל-${maskedTarget}`
+            : `כשל סופי בשליחת התראת נציג אנושי ל-${maskedTarget} (${failed.attempts}/${maxAttempts})`,
+        details: maskPhonesInText(errorMsg),
         conversationId: alert.conversationId,
       });
       return { ok: false as const, alert: failed, error: errorMsg };
@@ -4412,17 +4415,18 @@ export class WhatsAppManager {
 
       markWaMessageProcessed(waMessageId);
       const confirmed = markHandoffAlertSent(started.id, waMessageId) ?? started;
+      const maskedTarget = maskPhoneForLog(targetE164);
       this.logLine(
         'info',
         alert.kind === 'test' ? 'handoff_test_alert_sent' : 'handoff_alert_sent',
-        `id=${confirmed.id} target=${targetE164} attempt=${confirmed.attempts} waId=${waMessageId}`
+        `id=${confirmed.id} target=${maskedTarget} attempt=${confirmed.attempts} waId=${waMessageId}`
       );
       logActivity({
         category: 'whatsapp',
         level: 'info',
         title: alert.kind === 'test'
-          ? `הודעת בדיקת התראה נשלחה ל-${targetE164}`
-          : `התראת העברה לנציג אנושי נשלחה ל-${targetE164}`,
+          ? `הודעת בדיקת התראה נשלחה ל-${maskedTarget}`
+          : `התראת העברה לנציג אנושי נשלחה ל-${maskedTarget}`,
         details: `ניסיון ${confirmed.attempts} | אישור שליחה WhatsApp: ${waMessageId}`,
         conversationId: alert.conversationId,
       });
@@ -4654,7 +4658,7 @@ export class WhatsAppManager {
             return { ok: true, waMessageId: sendResult.alert.waMessageId ?? undefined };
           }
           failedCount += 1;
-          errors.push(`${targetE164}: ${sendResult.error}`);
+          errors.push(`${maskPhoneForLog(targetE164)}: ${maskPhonesInText(sendResult.error)}`);
           if (sendResult.alert.status === 'failed' && !firstFailed) {
             firstFailed = sendResult.alert;
           } else if (!firstPending) {
@@ -4666,8 +4670,8 @@ export class WhatsAppManager {
           const msg = sanitizeLogText(
             err instanceof Error ? err.message : 'שגיאה לא צפויה בשליחת התראה לנמען'
           );
-          errors.push(`${targetE164}: ${msg}`);
-          this.logLine('error', 'handoff_alert_recipient_error', `target=${targetE164} err=${msg}`);
+          errors.push(`${maskPhoneForLog(targetE164)}: ${maskPhonesInText(msg)}`);
+          this.logLine('error', 'handoff_alert_recipient_error', `target=${maskPhoneForLog(targetE164)} err=${maskPhonesInText(msg)}`);
           return { ok: false, error: msg };
         }
       },
@@ -4764,7 +4768,7 @@ export class WhatsAppManager {
     return {
       ok: false,
       alert: firstFail.alert,
-      error: failedRecords.map((f) => `${f.alert.targetPhone}: ${f.error}`).join(' | '),
+      error: failedRecords.map((f) => `${maskPhoneForLog(f.alert.targetPhone)}: ${maskPhonesInText(f.error)}`).join(' | '),
     };
   }
 
@@ -4891,23 +4895,23 @@ export class WhatsAppManager {
           markWaMessageProcessed(waMessageId);
           sentIds.push(waMessageId);
           sentTargets.push(targetE164);
-          this.logLine('info', 'operational_alert_sent', `key=${key} target=${targetE164} waId=${waMessageId}`);
+          this.logLine('info', 'operational_alert_sent', `key=${key} target=${maskPhoneForLog(targetE164)} waId=${waMessageId}`);
           logActivity({
             category: 'whatsapp',
             level: 'info',
             title: `נשלחה התראת תקינות מערכת למנהל (${title})`,
-            details: `יעד: ${targetE164} | אישור: ${waMessageId}`,
+            details: `יעד: ${maskPhoneForLog(targetE164)} | אישור: ${waMessageId}`,
           });
           return { ok: true, waMessageId };
         } catch (err: unknown) {
           const msg = sanitizeLogText(err instanceof Error ? err.message : 'שגיאה בשליחת התראת מערכת');
-          failedErrors.push(`${targetE164}: ${msg}`);
-          this.logLine('error', 'operational_alert_failed', `key=${key} target=${targetE164} err=${msg}`);
+          failedErrors.push(`${maskPhoneForLog(targetE164)}: ${maskPhonesInText(msg)}`);
+          this.logLine('error', 'operational_alert_failed', `key=${key} target=${maskPhoneForLog(targetE164)} err=${maskPhonesInText(msg)}`);
           logActivity({
             category: 'error',
             level: 'error',
-            title: `כשל בשליחת התראת מערכת ל-${targetE164} (${title})`,
-            details: msg,
+            title: `כשל בשליחת התראת מערכת ל-${maskPhoneForLog(targetE164)} (${title})`,
+            details: maskPhonesInText(msg),
           });
           return { ok: false, error: msg };
         }

@@ -95,3 +95,34 @@ export function parsePhoneListE164(
   return result;
 }
 
+/**
+ * Masks a phone number for logs and admin-facing error strings (e.g. +972502792572 -> +972******572).
+ * NEVER use this value for sending, DB storage, lookups, or deduplication keys.
+ */
+export function maskPhoneForLog(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '***';
+  const trimmed = raw.trim();
+  if (!trimmed) return '***';
+  const clean = trimmed.split('@')[0]?.split(':')[0]?.replace(/[\s\-().]/g, '') ?? '';
+  const hasPlus = clean.startsWith('+');
+  const digits = clean.replace(/\D/g, '');
+  if (digits.length <= 4) return '***';
+  if (digits.length <= 6) {
+    return `${hasPlus ? '+' : ''}${digits.slice(0, 1)}***${digits.slice(-2)}`;
+  }
+  const prefixLen = digits.startsWith('972') ? 3 : 3;
+  const suffixLen = 3;
+  const maskedCount = Math.max(3, digits.length - prefixLen - suffixLen);
+  return `${hasPlus ? '+' : ''}${digits.slice(0, prefixLen)}${'*'.repeat(maskedCount)}${digits.slice(-suffixLen)}`;
+}
+
+/**
+ * Redacts E.164 and Israeli mobile/landline phone numbers inside free-form log/error text.
+ */
+export function maskPhonesInText(text: string): string {
+  if (!text) return '';
+  return text.replace(
+    /(?:\+972|00972|972|05\d)[-\s]?\d{2,3}[-\s]?\d{3}[-\s]?\d{3,4}|\+\d{9,15}/g,
+    (match) => maskPhoneForLog(match)
+  );
+}

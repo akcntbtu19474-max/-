@@ -38,6 +38,8 @@ import {
 import { generateConversationSummaryWithGemini } from './geminiService.ts';
 import {
   formatInternationalPhoneE164,
+  maskPhoneForLog,
+  maskPhonesInText,
   normalizePhoneNumber,
   phoneToWhatsAppJid,
 } from './phone.ts';
@@ -246,7 +248,7 @@ export async function dispatchToAllManagers(params: {
   const failedCount = results.length - sentCount;
   const errors = results
     .filter((r) => !r.ok)
-    .map((r) => `${r.targetPhone}: ${r.error || 'כשל בשליחה'}`);
+    .map((r) => `${maskPhoneForLog(r.targetPhone)}: ${maskPhonesInText(r.error || 'כשל בשליחה')}`);
 
   return {
     recipients,
@@ -1231,8 +1233,8 @@ export async function flushPendingManagerAlerts(
                 logActivity({
                   category: 'error',
                   level: 'error',
-                  title: `התראת מנהל נכשלה סופית ל-${item.targetPhone}`,
-                  details: `${item.title} | ${errMsg}`,
+                  title: `התראת מנהל נכשלה סופית ל-${maskPhoneForLog(item.targetPhone)}`,
+                  details: `${item.title} | ${maskPhonesInText(errMsg)}`,
                   conversationId: item.conversationId ?? undefined,
                 });
                 return 'failed' as const;
@@ -1243,8 +1245,8 @@ export async function flushPendingManagerAlerts(
               logActivity({
                 category: 'error',
                 level: 'warning',
-                title: `כשל זמני בשליחת התראה ל-${item.targetPhone} (ניסיון ${attemptNum}/${item.maxAttempts})`,
-                details: `${item.title} | ${errMsg}`,
+                title: `כשל זמני בשליחת התראה ל-${maskPhoneForLog(item.targetPhone)} (ניסיון ${attemptNum}/${item.maxAttempts})`,
+                details: `${item.title} | ${maskPhonesInText(errMsg)}`,
                 conversationId: item.conversationId ?? undefined,
               });
               return 'retried' as const;
@@ -1255,8 +1257,8 @@ export async function flushPendingManagerAlerts(
                 logActivity({
                   category: 'error',
                   level: 'error',
-                  title: `התראת מנהל נכשלה סופית ל-${item.targetPhone}`,
-                  details: `${item.title} | ${errMsg}`,
+                  title: `התראת מנהל נכשלה סופית ל-${maskPhoneForLog(item.targetPhone)}`,
+                  details: `${item.title} | ${maskPhonesInText(errMsg)}`,
                   conversationId: item.conversationId ?? undefined,
                 });
                 return 'failed' as const;

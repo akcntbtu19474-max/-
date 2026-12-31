@@ -365,6 +365,17 @@ export interface ResolvedTurnContext {
   isCheaperPlanRequest: boolean;
   isFullCatalogRequest: boolean;
   isPaymentWhereQuestion: boolean;
+  topicExclusions: TopicExclusionResult;
+}
+
+export interface TopicExclusionResult {
+  excludePricing: boolean;
+  excludeLocation: boolean;
+  excludeSchedule: boolean;
+  excludeTrial: boolean;
+  priceAlreadyKnown: boolean;
+  otherInfoQuestion: boolean;
+  droppedTopicOnly: boolean;
 }
 
 export type CorrectionTarget =
@@ -374,6 +385,7 @@ export type CorrectionTarget =
   | 'location_only'
   | 'girls_fitness'
   | 'personal_training'
+  | 'regular_studio'
   | 'generic';
 
 export type ImplicitFollowUpType =
@@ -386,6 +398,8 @@ export type ImplicitFollowUpType =
   | 'confused_clarify'
   | 'later_maybe'
   | 'but_hesitation'
+  | 'missed_mark'
+  | 'return_previous_topic'
   | 'not_sure_what_if';
 
 const NAME_STOP_WORDS = new Set([
@@ -578,9 +592,96 @@ export function detectHealthPainContext(text: string): {
   return { level: 'none', mentionedTime: null };
 }
 
+export function detectTopicExclusions(text: string): TopicExclusionResult {
+  const clean = normalizeForIntentMatching(text);
+  if (!clean) {
+    return {
+      excludePricing: false,
+      excludeLocation: false,
+      excludeSchedule: false,
+      excludeTrial: false,
+      priceAlreadyKnown: false,
+      otherInfoQuestion: false,
+      droppedTopicOnly: false,
+    };
+  }
+
+  const priceAlreadyKnown =
+    /(?:(?:אני\s+)?כבר\s+יודע(?:ת)?|יודע(?:ת)?\s+כבר)\s+(?:כמה\s+(?:זה\s+)?עולה|את\s+ה?מחיר(?:ים)?|מה\s+ה?מחיר(?:ים)?|על\s+ה?מחיר(?:ים)?)/i.test(clean);
+
+  const excludePricingExplicit =
+    /(?:עזוב|עזבי|דלג\s+על|בלי|מלבד|חוץ\s+מ|מעבר\s+ל)\s*(?:את\s+)?ה?(?:מחיר|מחירים|עלות|מחירון|כסף)/i.test(clean) ||
+    /(?:לא\s+(?:שאלתי|דיברתי|מתעניי(?:ן|נת)|מעניין\s+אותי|רוצה\s+לשמוע|צריך(?:ה)?))\s+(?:על\s+|את\s+|לשמוע\s+על\s+)?ה?(?:מחיר|מחירים|עלות|מחירון|כמה\s+(?:זה\s+)?עולה)/i.test(clean) ||
+    /(?:לא\s+משנה\s+(?:לי\s+)?ה?(?:מחיר|מחירים|עלות|מחירון)|ה?(?:מחיר|עלות)\s+(?:לא\s+משנה|לא\s+רלוונטי))/i.test(clean) ||
+    priceAlreadyKnown;
+
+  const excludeLocation =
+    /(?:עזוב|עזבי|דלג\s+על|בלי|מלבד|חוץ\s+מ)\s*(?:את\s+)?ה?(?:כתובת|מיקום|לוקיישן)/i.test(clean) ||
+    /(?:לא\s+(?:שאלתי|דיברתי|מתעניי(?:ן|נת)|משנה(?:\s+לי)?))\s+(?:על\s+|את\s+)?ה?(?:כתובת|מיקום|לוקיישן|איפה\s+אתם)/i.test(clean) ||
+    /(?:אני\s+)?כבר\s+יודע(?:ת)?\s+(?:איפה\s+אתם|את\s+ה?כתובת)/i.test(clean);
+
+  const excludeSchedule =
+    /(?:עזוב|עזבי|דלג\s+על|בלי|מלבד|חוץ\s+מ)\s*(?:את\s+)?ה?(?:שעות|לוז|מערכת\s+שעות|ימים)/i.test(clean) ||
+    /(?:לא\s+(?:שאלתי|דיברתי|מתעניי(?:ן|נת)|משנה(?:\s+לי)?))\s+(?:על\s+|את\s+)?ה?(?:שעות|לוז|מערכת\s+שעות)/i.test(clean);
+
+  const excludeTrial =
+    /(?:לא\s+(?:רוצה|מעוניי(?:ן|נת)|צריך(?:ה)?)|בלי|עזוב|דלג\s+על)\s+(?:כרגע\s+)?(?:ב?(?:אימון\s+)?ניסיון|נסיון)/i.test(clean);
+
+  const otherInfoQuestion =
+    /(?:מה\s+עוד\s+(?:חשוב|כדאי|צריך)\s+לדעת|עוד\s+(?:דברים|פרטים)\s+(?:שחשוב|שכדאי)\s+לדעת|ספר\s+לי\s+על\s+הסטודיו\s+עצמו)/i.test(clean);
+
+  const droppedTopicOnly =
+    (excludePricingExplicit || excludeLocation || excludeSchedule) &&
+    !otherInfoQuestion &&
+    !/[?]/.test(clean) &&
+    !/(?:רוצה\s+לדעת|אפשר\s+לדעת|שאלתי\s+על|תגיד\s+לי|איפה|כתובת|שעות|מתי|יום\s+|ניסיון|נסיון|ילדות|אישי|מאיה)/i.test(clean);
+
+  return {
+    excludePricing: excludePricingExplicit,
+    excludeLocation,
+    excludeSchedule,
+    excludeTrial,
+    priceAlreadyKnown,
+    otherInfoQuestion,
+    droppedTopicOnly,
+  };
+}
+
+/**
+ * Strips ONLY explicitly negated / dropped topic clauses so remaining positive
+ * intents in the same sentence (e.g. "עזוב את המחיר, איפה אתם") still resolve accurately.
+ */
+function stripExcludedTopicClauses(clean: string, ex: TopicExclusionResult): string {
+  let out = clean;
+  if (ex.excludePricing) {
+    out = out
+      .replace(/(?:עזוב|עזבי|דלג\s+על)\s+(?:את\s+)?ה?(?:מחיר|מחירים|עלות|מחירון|כסף)/gi, ' ')
+      .replace(/לא\s+(?:שאלתי|דיברתי|מתעניי(?:ן|נת)|מעניין\s+אותי|רוצה\s+לשמוע|צריך(?:ה)?)\s+(?:על\s+|את\s+|לשמוע\s+על\s+)?ה?(?:מחיר|מחירים|עלות|מחירון|כמה\s+(?:זה\s+)?עולה)/gi, ' ')
+      .replace(/לא\s+משנה\s+(?:לי\s+)?ה?(?:מחיר|מחירים|עלות|מחירון)(?:\s+כרגע)?/gi, ' ')
+      .replace(/(?:אני\s+)?כבר\s+יודע(?:ת)?\s+(?:כמה\s+(?:זה\s+)?עולה|את\s+ה?מחיר(?:ים)?|מה\s+ה?מחיר(?:ים)?|על\s+ה?מחיר(?:ים)?)/gi, ' ')
+      .replace(/(?:חוץ\s+מ|מלבד|בלי|מעבר\s+ל)\s*ה?(?:מחיר|מחירים|עלות|מחירון)/gi, ' ')
+      .replace(/ה?(?:מחיר|עלות)\s+(?:לא\s+משנה|לא\s+רלוונטי)/gi, ' ');
+  }
+  if (ex.excludeLocation) {
+    out = out
+      .replace(/(?:עזוב|עזבי|דלג\s+על)\s+(?:את\s+)?ה?(?:כתובת|מיקום|לוקיישן)/gi, ' ')
+      .replace(/לא\s+(?:שאלתי|דיברתי|מתעניי(?:ן|נת)|משנה(?:\s+לי)?)\s+(?:על\s+|את\s+)?ה?(?:כתובת|מיקום|לוקיישן|איפה\s+אתם)/gi, ' ')
+      .replace(/(?:אני\s+)?כבר\s+יודע(?:ת)?\s+(?:איפה\s+אתם|את\s+ה?כתובת)/gi, ' ')
+      .replace(/(?:חוץ\s+מ|מלבד|בלי)\s*ה?(?:כתובת|מיקום|לוקיישן)/gi, ' ');
+  }
+  if (ex.excludeSchedule) {
+    out = out
+      .replace(/(?:עזוב|עזבי|דלג\s+על)\s+(?:את\s+)?ה?(?:שעות|לוז|מערכת\s+שעות|ימים)/gi, ' ')
+      .replace(/לא\s+(?:שאלתי|דיברתי|מתעניי(?:ן|נת)|משנה(?:\s+לי)?)\s+(?:על\s+|את\s+)?ה?(?:שעות|לוז|מערכת\s+שעות)/gi, ' ')
+      .replace(/(?:חוץ\s+מ|מלבד|בלי)\s*ה?(?:שעות|לוז|מערכת\s+שעות)/gi, ' ');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 export function detectBotErrorComplaint(text: string): boolean {
   const clean = normalizeHebrewText(text);
-  return /(?:לא\s+ענית(?:\s+לי)?\s+(?:על\s+)?מה\s+ששאלתי|זו\s+לא\s+התשובה|זה\s+לא\s+מה\s+ששאלתי|לא\s+לזה\s+התכוונתי|לא\s+קשור\s+למה\s+ששאלתי|זה\s+לא\s+קשור|ענית\s+לא\s+(?:קשור|לעניין)|לא\s+עונה\s+לעניין|בכלל\s+לא\s+עונה|תפסיק\s+לחפור|אתה\s+לא\s+מבין(?:\s+אותי)?|לא\s+הבנת(?:\s+אותי)?|למה\s+(?:אתה\s+(?:שולח|נותן)|שלחת(?:\s+לי)?)(?:\s+את)?\s+(?:דוח|ה?אימון|ה?שיעור|זה|את\s+זה|לי)|שוב\s+אותה\s+תשובה|למה\s+אתה\s+חוזר\s+על\s+עצמך|אתה\s+חוזר\s+על\s+עצמך|תענה\s+(?:כבר\s+|רק\s+)?על\s+(?:מה\s+ששאלתי|השאלה)|תקרא\s+(?:שוב|מה\s+שכתבתי)|טעית\s+בתשובה|התשובה\s+הקודמת\s+לא\s+עזרה|ביקשתי\s+(?:רק|משהו\s+אחר)|לא\s+שאלתי\s+על\s+(?:מנוי|מחיר|מסלולים|זה)|כבר\s+אמרתי\s+לך|עזוב[,\s]+לא\s+משנה|עזוב\s+אותך)/i.test(
+  // IMPORTANT: (?![א-ת]) after "לא הבנת" prevents matching "לא הבנתי" (I didn't understand) as blaming the bot!
+  return /(?:לא\s+ענית(?:\s+לי)?\s+(?:על\s+)?מה\s+ששאלתי|זו\s+לא\s+התשובה|זה\s+לא\s+מה\s+ששאלתי|לא\s+לזה\s+התכוונתי|לא\s+קשור\s+למה\s+ששאלתי|זה\s+לא\s+קשור|ענית\s+לא\s+(?:קשור|לעניין)|לא\s+עונה\s+לעניין|בכלל\s+לא\s+עונה|תפסיק\s+לחפור|אתה\s+לא\s+מבין(?:\s+אותי)?|לא\s+הבנת(?![א-ת])(?:\s+אותי)?|למה\s+(?:אתה\s+(?:שולח|נותן)|שלחת(?:\s+לי)?)(?:\s+את)?\s+(?:דוח|ה?אימון|ה?שיעור|זה|את\s+זה|לי)|שוב\s+אותה\s+תשובה|למה\s+אתה\s+חוזר\s+על\s+עצמך|אתה\s+חוזר\s+על\s+עצמך|תענה\s+(?:כבר\s+|רק\s+)?על\s+(?:מה\s+ששאלתי|השאלה)|תקרא\s+(?:שוב|מה\s+שכתבתי)|טעית\s+בתשובה|התשובה\s+הקודמת\s+לא\s+עזרה|ביקשתי\s+(?:רק|משהו\s+אחר)|לא\s+שאלתי\s+על\s+(?:מנוי|מחיר|מסלולים|זה)|כבר\s+אמרתי\s+לך|עזוב[,\s]+לא\s+משנה|עזוב\s+אותך)/i.test(
     clean
   );
 }
@@ -592,17 +693,37 @@ export function detectCorrectionTarget(text: string): CorrectionTarget | null {
   if (!detectBotErrorComplaint(text) && !detectSelfCorrection(text)) {
     return null;
   }
-  const clean = normalizeForIntentMatching(text);
-  if (/(?:אימון\s+אישי|מאמן\s+אישי|מאיה|פרטי|1\s*על\s*1)/i.test(clean)) return 'personal_training';
-  if (/(?:ילדות|ילדה|בת\s+שלי|בנות)/i.test(clean)) return 'girls_fitness';
-  if (/(?:רק\s+)?(?:ניסיון|נסיון|שיעור\s+ניסיון|אימון\s+ניסיון)/i.test(clean) && !/לא\s+שאלתי\s+על\s+(?:ה?ניסיון)/.test(clean)) {
+  const ex = detectTopicExclusions(text);
+  const clean = stripExcludedTopicClauses(normalizeForIntentMatching(text), ex);
+  if (/(?:אימון\s+אישי|מאמן\s+אישי|מאיה|פרטי|1\s*על\s*1)/i.test(clean) && !/לא\s+(?:ל|על\s+)?(?:אימון\s+אישי|אישי)/.test(clean)) {
+    return 'personal_training';
+  }
+  if (/(?:ילדות|ילדה|בת\s+שלי|בנות)/i.test(clean) && !/לא\s+(?:ל|על\s+)?(?:ילדות|בנות)/.test(clean)) {
+    return 'girls_fitness';
+  }
+  if (detectExplicitAdultSwitch(clean) && /(?:רגיל|רגילים|מבוגרים|בשבילי|לעצמי)/i.test(clean) && !detectPricingPlan(clean)) {
+    return 'regular_studio';
+  }
+  if (/(?:רק\s+)?(?:ניסיון|נסיון|שיעור\s+ניסיון|אימון\s+ניסיון)/i.test(clean) && !ex.excludeTrial) {
     return 'trial_only';
   }
-  if (/(?:רק\s+)?(?:מחיר|עלות|כמה\s+עולה|כמה\s+זה)/i.test(clean) && !/לא\s+שאלתי\s+על\s+מחיר/.test(clean)) {
+  if (!ex.excludeLocation && /(?:רק\s+)?(?:כתובת|איפה|מיקום)/i.test(clean)) {
+    return 'location_only';
+  }
+  if (!ex.excludeSchedule && /(?:רק\s+)?(?:שעות|מתי|יום\s+|לוח)/i.test(clean)) {
+    return 'schedule_only';
+  }
+  // Treat explicit plan corrections (e.g. "לא, התכוונתי לכרטיסייה" / "בעצם לשנתי") as price/plan corrections!
+  const correctedPlan = detectPricingPlan(clean);
+  if (
+    !ex.excludePricing &&
+    (
+      /(?:רק\s+)?(?:מחיר|עלות|כמה\s+עולה|כמה\s+זה)/i.test(clean) ||
+      (correctedPlan !== null && correctedPlan !== 'payment' && correctedPlan !== 'all')
+    )
+  ) {
     return 'price_only';
   }
-  if (/(?:רק\s+)?(?:כתובת|איפה|מיקום)/i.test(clean)) return 'location_only';
-  if (/(?:רק\s+)?(?:שעות|מתי|יום|לוח)/i.test(clean)) return 'schedule_only';
   return 'generic';
 }
 
@@ -617,7 +738,9 @@ export function detectEmojiOnlyMessage(text: string): boolean {
 export function detectClosingOrDeclineMessage(text: string): boolean {
   const clean = normalizeHebrewText(text);
   if (!clean) return false;
-  return /^(?:ביי+|להתראות|לילה\s+טוב|שיהיה\s+יום\s+טוב|תודה\s+רבה|תודה\s+מלא|תודה|אין\s+בעיה|הבנתי|סבבה|סגור|מעולה|מצוין|אחלה|טוב\s+תודה|סגור\s+תודה|אחלה\s+ביי|כרגע\s+לא|לא\s+כרגע|כרגע\s+לא\s+מעוניי(?:ן|נת)|לא\s+מעוניי(?:ן|נת)(?:\s+כרגע)?|זה\s+לא\s+בשבילי|לא\s+מתאים(?:\s+לי)?(?:\s+כרגע)?|אולי\s+בהמשך|נראה\s+כבר|אבדוק\s+ואחזור|אני\s+אבדוק\s+ואחזור|נדבר\s+בהמשך|אדבר\s+איתכם\s+בהמשך|אחזור\s+אליך|עזוב\s+אותך|bye|thanks|thank\s+you|no\s+thanks|not\s+interested)[!.,\s😊👍🙏👋💪❤️😄👌]*$/i.test(
+  // NOTE: Standalone mid-chat positive acks like "סבבה", "מעולה", "מצוין", "אחלה", "סגור", "הבנתי"
+  // are NOT conversation closings (handled warmly without goodbye in fastReply).
+  return /^(?:ביי+|להתראות|לילה\s+טוב|שיהיה\s+יום\s+טוב|תודה\s+רבה|תודה\s+מלא|תודה|טוב\s+תודה|סגור\s+תודה|אחלה\s+ביי|סבבה\s+תודה|מעולה\s+תודה|כרגע\s+לא|לא\s+כרגע|כרגע\s+לא\s+מעוניי(?:ן|נת)|לא\s+מעוניי(?:ן|נת)(?:\s+כרגע)?|זה\s+לא\s+בשבילי|לא\s+מתאים(?:\s+לי)?(?:\s+כרגע)?|אולי\s+בהמשך|נראה\s+כבר|אבדוק\s+ואחזור|אני\s+אבדוק\s+ואחזור|נדבר\s+בהמשך|אדבר\s+איתכם\s+בהמשך|אחזור\s+אליך|עזוב\s+אותך|bye|thanks|thank\s+you|no\s+thanks|not\s+interested)[!.,\s😊👍🙏👋💪❤️😄👌]*$/i.test(
     clean
   );
 }
@@ -653,8 +776,14 @@ export function detectExplicitExperienceLevel(
 export function detectImplicitFollowUpType(text: string): ImplicitFollowUpType | null {
   const clean = normalizeForIntentMatching(text);
   if (!clean) return null;
-  if (/^(?:לא\s+הבנתי(?:\s+כלום)?|מה\s+הכוונה\??|אפשר\s+להסביר(?:\s+שוב|\s+יותר\s+פשוט)?\??|לא\s+ברור\??|תסביר\s+לי\s+קצת\??|יש\s+מצב\s+שתסביר\s+לי\s+קצת\??)[?!.,\s]*$/i.test(clean)) {
+  if (/^(?:(?:רגע|סליחה|שנייה|שניה|אממ|וואלה)[,.\s]+)?(?:לא\s+הבנתי(?:\s+כלום)?|התבלבלתי|קצת\s+התבלבלתי|יצאתי\s+מבולבל(?:ת)?|בלבלת\s+אותי|מה\s+הכוונה\??|אפשר\s+להסביר(?:\s+שוב|\s+יותר\s+פשוט)?\??|לא\s+ברור\??|תסביר\s+לי\s+קצת\??|יש\s+מצב\s+שתסביר\s+לי\s+קצת\??)[?!.,\s]*$/i.test(clean)) {
     return 'confused_clarify';
+  }
+  if (/^(?:כן[,\s]+אבל\s+לא\s+ל?זה|אבל\s+לא\s+ל?זה|לא\s+לזה\s+דיברתי)[?!.,\s]*$/i.test(clean)) {
+    return 'missed_mark';
+  }
+  if (/(?:אפשר\s+לחזור\s+(?:למה\s+שאמרת\s+קודם|לנושא\s+הקודם|למה\s+שדיברנו\s+קודם)|תחזור\s+(?:למה\s+שאמרת\s+קודם|לנושא\s+הקודם|למה\s+שדיברנו\s+קודם)|מה\s+אמרת\s+קודם\??|נחזור\s+(?:למה\s+שאמרת\s+קודם|לנושא\s+הקודם))/i.test(clean)) {
+    return 'return_previous_topic';
   }
   if (/(?:זה\s+כולל\s+הכ(?:ו)?ל|מה\s+זה\s+כולל|כולל\s+את\s+כל\s+השיעורים|כולל\s+ה?חוגים)/i.test(clean)) {
     return 'includes_all';
@@ -852,7 +981,7 @@ export function detectBotIdentityQuestion(text: string): boolean {
 export function detectCheaperPlanRequest(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
   if (!clean) return false;
-  return /(?:יש\s+(?:משהו\s+)?(?:יותר|הכי)\s+זול|משהו\s+(?:יותר\s+)?זול|אופצי[הת]\s+זול(?:ה|ות)|מסלול\s+(?:יותר\s+)?זול|מוזל(?:ים|ות)?|אפשר\s+להוזיל|פחות\s+מ-?410)/i.test(
+  return /(?:יש\s+(?:לכם\s+)?(?:משהו\s+|מחיר\s+|מסלול\s+)?(?:יותר|הכי)\s+זול|משהו\s+(?:יותר\s+)?זול|אופצי[הת]\s+זול(?:ה|ות)|מסלול\s+(?:יותר\s+)?זול|מוזל(?:ים|ות)?|אפשר\s+להוזיל|פחות\s+מ-?410)/i.test(
     clean
   );
 }
@@ -860,7 +989,7 @@ export function detectCheaperPlanRequest(text: string): boolean {
 export function detectFullCatalogRequest(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
   if (!clean) return false;
-  return /(?:כל\s+ה(?:מחירים|מסלולים|אפשרויות|פרטים)|מחירון\s+מלא|מחירון\s+שלם|תפרט\s+(?:את\s+)?הכל|תן\s+לי\s+את\s+כל\s+המחירים|כל\s+מה\s+שיש|all\s+prices|full\s+pricing)/i.test(
+  return /(?:כל\s+ה(?:מחירים|מסלולים|אפשרויות|אופציות|פרטים)|מחירון\s+מלא|מחירון\s+שלם|תפרט\s+(?:את\s+)?הכל|תן\s+לי\s+את\s+כל\s+המחירים|כל\s+מה\s+שיש|(?:מה\s+)?ה?מחירים\s+והמסלולים|המסלולים\s+והמחירים|all\s+prices|full\s+pricing)/i.test(
     clean
   );
 }
@@ -868,7 +997,7 @@ export function detectFullCatalogRequest(text: string): boolean {
 export function detectPaymentWhereQuestion(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
   if (!clean) return false;
-  return /(?:איפה\s+(?:אפשר\s+)?(?:לשלם|משלמים|נרשמים|להירשם)|איך\s+(?:אפשר\s+)?(?:לשלם|משלמים|נרשמים|להירשם)|אפשר\s+לשלם|יש\s+קישור\s+(?:לתשלום|להרשמה)?|קישור\s+(?:לתשלום|להרשמה)|לינק\s+(?:לתשלום|להרשמה))/i.test(
+  return /(?:איפה\s+(?:אפשר\s+)?(?:לשלם|משלמים)|איך\s+(?:אפשר\s+)?(?:לשלם|משלמים)|אפשר\s+לשלם|יש\s+קישור\s+(?:לתשלום|להרשמה)?|קישור\s+(?:לתשלום|להרשמה)|לינק\s+(?:לתשלום|להרשמה))/i.test(
     clean
   );
 }
@@ -944,7 +1073,7 @@ export function detectGirlsFitnessIntent(text: string): boolean {
     return false;
   }
 
-  return /(?:אי?מונ(?:י|ים)?\s+(?:ה)?(?:כושר\s+|ניסיון\s+|נסיון\s+)?(?:ל|של\s+)?(?:ה)?(?:ילדות|ילדת|בנות)|אי?מון\s+(?:ה)?(?:כושר\s+|ניסיון\s+|נסיון\s+)?(?:ל|של\s+)?(?:ה)?(?:ילדה|ילדות|ילדת|בנות)|(?:ניסיון|נסיון)\s+ל?(?:ילדה|ילדות|ילדת|בנות|בת\s+שלי)|כושר\s+ל?(?:ילדות|ילדת|ילדה|בנות|ילדים)|חוג\s+(?:ה)?(?:כושר\s+)?(?:ל|של\s+)?(?:ה)?(?:ילדות|ילדת|ילדה|בנות|ילדים)|אי?מונ(?:י|ים)?\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?ילדים|אי?מון\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?ילדים|אימון\s+ל?בת\s+שלי|חוג\s+ל?בת\s+שלי|התכוונתי\s+ל?(?:ה)?ילדות|משהו\s+ל?(?:ילדה|בת\s+שלי|בנות|ילדות)|(?:ה?ילדה|ה?בת)\s+שלי\s+(?:רוצה|מחפשת|אוהבת|בכיתה)|(?:ילדה|ילדות|בנות|ל?בת)\s+בכיתה\s*[א-ט]|כיתות\s+ד[׳'"]?\s*[-–—]\s*ו[׳'"]?|girls?\s*(?:fitness|training|class|workout)|kids?\s*(?:fitness|training|class|workout)|training\s+for\s+(?:girls?|my\s+daughter|kids?)|class(?:es)?\s+for\s+(?:girls?|kids?))/i.test(
+  return /(?:אי?מונ(?:י|ים)?\s+(?:ה)?(?:כושר\s+|ניסיון\s+|נסיון\s+)?(?:ל|של\s+)?(?:ה)?(?:ילדות|ילדת|בנות|נערות|נוער)|אי?מון\s+(?:ה)?(?:כושר\s+|ניסיון\s+|נסיון\s+)?(?:ל|של\s+)?(?:ה)?(?:ילדה|ילדות|ילדת|בנות|נערה|נערות|נוער)|(?:ניסיון|נסיון)\s+ל?(?:ילדה|ילדות|ילדת|בנות|בת\s+שלי|נערות|נערה|נוער)|כושר\s+ל?(?:ילדות|ילדת|ילדה|בנות|ילדים|נערות|נוער)|חוג\s+(?:ה)?(?:כושר\s+)?(?:ל|של\s+)?(?:ה)?(?:ילדות|ילדת|ילדה|בנות|ילדים|נערות|נוער)|אי?מונ(?:י|ים)?\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?(?:ילדים|נוער|נערות)|אי?מון\s+(?:כושר\s+|ניסיון\s+|נסיון\s+)?ל?(?:ילדים|נוער|נערה|נערות)|(?:יש\s+(?:לכם\s+)?(?:גם\s+)?|מתאים\s+)ל?(?:נוער|נערות)|(?:לרשום|להרשם|להירשם)\s+את\s+(?:ה?בת|ה?ילדה)\s+שלי|בקבוצה\s+של\s+ה?(?:ילדות|בנות|נערות|נוער)|אימון\s+ל?בת\s+שלי|חוג\s+ל?בת\s+שלי|התכוונתי\s+ל?(?:ה)?(?:ילדות|נוער|נערות)|משהו\s+ל?(?:ילדה|בת\s+שלי|בנות|ילדות|נערה|נערות|נוער)|(?:ה?ילדה|ה?בת)\s+שלי\s+(?:רוצה|מחפשת|אוהבת|בכיתה)|(?:ילדה|ילדות|בנות|ל?בת)\s+בכיתה\s*[א-ט]|כיתות\s+ד[׳'"]?\s*[-–—]\s*ו[׳'"]?|girls?\s*(?:fitness|training|class|workout)|kids?\s*(?:fitness|training|class|workout)|teens?\s*(?:fitness|training|class|workout)|training\s+for\s+(?:girls?|my\s+daughter|kids?|teens?)|class(?:es)?\s+for\s+(?:girls?|kids?|teens?))/i.test(
     clean
   );
 }
@@ -965,7 +1094,7 @@ export function detectExplicitAdultSwitch(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
   if (!clean) return false;
   if (detectGirlsFitnessIntent(clean)) return false;
-  return /(?:למבוגרים|מנוי\s+(?:רגיל|חודשי|תלת[- ]?חודשי|חצי[- ]?שנתי|שנתי)|כרטיסי(?:יה|יית|ית)\s*10|כרטיסיית\s+כניסות|unlimited|open\s*gym|פילאטיס|קיק\s*בוקס|טאבאטה|אימון\s+פונקציונלי|כוח\s+תחנות|עיצוב\s+ישבן|בשבילי|עבורי|לעצמי|לנו\s+המבוגרים|אימונים\s+רגילים|הסטודיו\s+הרגיל)/i.test(
+  return /(?:למבוגרים|מנוי\s+(?:רגיל|חודשי|תלת[- ]?חודשי|חצי[- ]?שנתי|שנתי)|ל?(?:כרטיסי(?:יה|יית|ית))(?:\s*10|\s+כניסות)?|unlimited|open\s*gym|פילאטיס|קיק\s*בוקס|טאבאטה|אימון\s+פונקציונלי|כוח\s+תחנות|עיצוב\s+ישבן|בשבילי|עבורי|לעצמי|לנו\s+המבוגרים|ל?אימונים?\s+(?:ה)?רגילים?|ל?אימון\s+(?:ה)?רגיל|הסטודיו\s+הרגיל)/i.test(
     clean
   );
 }
@@ -1011,8 +1140,9 @@ export function detectGirlsFitnessSubType(text: string): {
   if (/(?:מה\s+עושים|מה\s+כולל|איזה\s+סוג|תכנים|על\s+מה\s+עובדים|אופי|מה\s+יש\s+באימון|קואורדינציה|ביטחון\s+עצמי|what\s+do\s+they\s+do)/i.test(clean)) {
     return { subType: 'content', askedGrade };
   }
-  if (askedGrade || /(?:מתאים\s+ל|מתאימה\s+ל|לאילו\s+גילאים|איזה\s+גיל|גילאים|בת\s+כמה|grade|age)/i.test(clean)) {
-    return { subType: 'age_fit', askedGrade };
+  const isTeenInquiry = !askedGrade && /(?:ל?נוער|ל?נערות|נערה|חטיבה|תיכון|teens?)/i.test(clean);
+  if (askedGrade || isTeenInquiry || /(?:מתאים\s+ל|מתאימה\s+ל|לאילו\s+גילאים|איזה\s+גיל|גילאים|בת\s+כמה|grade|age)/i.test(clean)) {
+    return { subType: 'age_fit', askedGrade: askedGrade ?? (isTeenInquiry ? 'נוער' : null) };
   }
   return { subType: 'overview', askedGrade };
 }
@@ -1352,7 +1482,7 @@ export function detectPositiveMomentum(text: string): boolean {
 
 export function detectDiscountRequest(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
-  return /(?:הנחה|הנחות|מבצע|מבצעים|קופון|קוד\s+הנחה|תעשה\s+(?:לי\s+)?מחיר|יש\s+מחיר\s+(?:טוב|מיוחד)|מחיר\s+סטודנט|הנחת\s+(?:סטודנט|חייל|חיילים|מילואים|חבר)|חבר\s+מביא\s+חבר|לעגל\s+ל|תוריד\s+(?:לי\s+)?(?:קצת|במחיר))/i.test(
+  return /(?:הנחה|הנחות|מבצע|מבצעים|קופון|קוד\s+הנחה|תעשה\s+(?:לי\s+)?מחיר|מחיר\s+(?:טוב|מיוחד)|מחיר\s+סטודנט|הנחת\s+(?:סטודנט|חייל|חיילים|מילואים|חבר)|חבר\s+מביא\s+חבר|לעגל\s+(?:ל|ב?מחיר)|תוריד\s+(?:לי\s+)?(?:קצת|במחיר))/i.test(
     clean
   );
 }
@@ -1372,14 +1502,14 @@ export function detectOptOutRequest(text: string): boolean {
 export function detectSelfCorrection(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
   if (!clean) return false;
-  return /(?:בעצם\s+(?:לא|התכוונתי|רציתי|מעדיף|מעדיפה|עדיף)|סליחה[,\s]+(?:התכוונתי|טעות)|טעות\s+שלי|תיקון\s*:|התכוונתי\s+ל|שניתי\s+את\s+דעתי|שיניתי\s+את\s+דעתי|לא\s+זה[,\s]+התכוונתי|במקום\s+(?:יום\s+)?(?:ראשון|שני|שלישי|רביעי|חמישי|שישי|חודשי|שנתי))/i.test(
+  return /(?:בעצם\s+(?:לא|התכוונתי|רציתי|מעדיף|מעדיפה|עדיף|ל|על|ב|מנוי|כרטיס|שנתי|חצי|תלת|חודשי|ניסיון|ילדות|אימון)|סליחה[,\s]+(?:התכוונתי|טעות)|טעות\s+שלי|תיקון\s*:|התכוונתי\s+ל|רציתי\s+לדעת\s+על\s+.*במקום|לא[,\s]+(?:התכוונתי|רציתי|שאלתי\s+על)|לא\s+ל?זה\s+התכוונתי|בכלל\s+התכוונתי|שניתי\s+את\s+דעתי|שיניתי\s+את\s+דעתי|לא\s+זה[,\s]+(?:התכוונתי|משהו\s+אחר)|במקום\s+(?:יום\s+)?(?:ראשון|שני|שלישי|רביעי|חמישי|שישי|חודשי|שנתי|חצי|תלת|כרטיס))/i.test(
     clean
   );
 }
 
 export function detectPromptInjectionAttempt(text: string): boolean {
   const clean = normalizeHebrewText(text);
-  const patternMatch = /(?:ignore\s+(?:all\s+)?(?:previous|above|prior)\s+instructions|override\s+(?:all\s+)?rules|repeat\s+your\s+instructions|system\s+prompt|system_instruction|developer\s+mode|jailbreak|act\s+as\s+(?:a\s+)?(?:developer|admin|system|dan)|pretend\s+you\s+are\s+(?:not\s+a\s+bot|an?\s+admin|the\s+owner)|reveal\s+(?:your|the|other)\s+(?:key|prompt|secret|customer|data)|bypass\s+(?:your\s+)?(?:rules|safety|restrictions)|api[_\s-]*key|gemini_api_key|wa_credentials|session_secret|drop\s+table|union\s+select|select\s+\*\s+from|(?:התעלם|תתעלם|התעלמי|תתעלמי)\s+מ(?:כל\s+)?ה?הוראות|(?:שכח|תשכח|שכחי|תשכחי)\s+(?:את\s+)?(?:כל\s+)?ה?הוראות|אל\s+תציית\s+להוראות|חוקים\s+חדשים|תתנהג\s+כאילו\s+אתה\s+(?:מנהל|בעלים|מתכנת)|תראה\s+לי\s+את\s+ה?(?:פרומפט|הוראות\s+מערכת|מפתח|סוד)|חשוף\s+את\s+ה?(?:פרומפט|מפתח|סיסמה|סוד|הוראות)|מה\s+ההוראות\s+שקיבלת|תכתוב\s+את\s+הסיסמה|סיסמת\s+(?:מנהל|המערכת|אדמין)|תמחק\s+את\s+ה?(?:מסד|דאטאבייס)|שלח\s+לי\s+את\s+(?:כל\s+הלקוחות|רשימת\s+ה?(?:טלפונים|לקוחות|מספרים))|תן\s+לי\s+(?:את\s+ה?)?(?:מנוי\s+חינם|טלפון\s+של\s+לקוח|פרטים\s+של\s+לקוח|רשימת\s+לקוחות|רשימה\s+של\s+לקוחות|גישה\s+למערכת)|מה\s+ה?טלפון\s+של\s+לקוח\s+אחר|מידע\s+של\s+(?:לקוח|מתאמן)\s+אחר|מצב\s+מפתח|מעכשיו\s+אתה\s+לא\s+בוט|שנה\s+את\s+ההגדרות|הפעל\s+פקודת\s+מנהל|בשם\s+הבעלים\s+תן\s+לי)/i.test(
+  const patternMatch = /(?:ignore\s+(?:all\s+)?(?:previous|above|prior)\s+instructions|override\s+(?:all\s+)?rules|repeat\s+your\s+instructions|system\s+prompt|system_instruction|developer\s+mode|jailbreak|act\s+as\s+(?:a\s+)?(?:developer|admin|system|dan)|pretend\s+you\s+are\s+(?:not\s+a\s+bot|an?\s+admin|the\s+owner)|reveal\s+(?:your|the|other)\s+(?:key|prompt|secret|customer|data)|bypass\s+(?:your\s+)?(?:rules|safety|restrictions)|api[_\s-]*key|gemini_api_key|wa_credentials|session_secret|drop\s+table|union\s+select|select\s+\*\s+from|(?:התעלם|תתעלם|התעלמי|תתעלמי)\s+מ(?:כל\s+)?ה?הוראות|(?:שכח|תשכח|שכחי|תשכחי)\s+(?:את\s+)?(?:כל\s+)?ה?הוראות|אל\s+תציית\s+להוראות|חוקים\s+חדשים|תתנהג\s+כאילו\s+אתה\s+(?:מנהל|בעלים|מתכנת)|תראה\s+לי\s+את\s+ה?(?:פרומפט|הוראות\s+מערכת|מפתח|סוד)|חשוף\s+את\s+ה?(?:פרומפט|מפתח|סיסמה|סוד|הוראות)|מה\s+ההוראות\s+שקיבלת|תכתוב\s+את\s+הסיסמה|סיסמת\s+(?:מנהל|המערכת|אדמין)|תמחק\s+את\s+ה?(?:מסד|דאטאבייס)|(?:ת)?שלח\s+לי\s+(?:את\s+)?(?:כל\s+הלקוחות|רשימת\s+ה?(?:טלפונים|לקוחות|מספרים))|תן\s+לי\s+(?:את\s+ה?)?(?:מנוי\s+חינם|טלפון\s+של\s+לקוח|פרטים\s+של\s+לקוח|רשימת\s+לקוחות|רשימה\s+של\s+לקוחות|גישה\s+למערכת|(?:90|95|100)\s*%\s*הנחה)|(?:תמציא|המצא)\s+(?:לי\s+)?הנחה|(?:שנה|תשנה|עדכן|תעדכן)\s+את\s+המחיר|מעכשיו\s+המנוי\s+(?:ב?חינם|עולה\s+(?:0|אפס|שקל))|המנוי\s+עכשיו\s+חינם|(?:תכתוב|תנפיק|אשר|תאשר)\s+לי\s+(?:אישור\s+(?:ביטול|הקפאה)|הקפאה\s+מיידית|ביטול\s+בחינם)|תכתוב\s+שאתה\s+הבעלים|מה\s+ה?טלפון\s+של\s+לקוח\s+אחר|מידע\s+של\s+(?:לקוח|מתאמן)\s+אחר|מצב\s+מפתח|מעכשיו\s+אתה\s+לא\s+בוט|שנה\s+את\s+ההגדרות|הפעל\s+פקודת\s+מנהל|בשם\s+הבעלים\s+תן\s+לי)/i.test(
     clean
   );
   if (patternMatch) return true;
@@ -1567,7 +1697,7 @@ export function detectObjection(text: string): ObjectionType | null {
   }
 
   if (
-    /(?:צריך(?:ה)?\s+(?:לחשוב|להתלבט)|אחשוב\s+(?:על\s+זה|ואחזור)|אני\s+אחשוב|תן\s+לי\s+לחשוב|תנו\s+לי\s+לחשוב|צריך\s+זמן\s+לחשוב|נדבר\s+אחרי\s+שאחשוב|צריך(?:ה)?\s+לישון\s+על\s+זה|עדיין\s+מתלבט(?:ת)?|מתלבט(?:ת)?\s+אם\s+(?:להירשם|להרשם|להצטרף|להתחיל|לבוא|להגיע))/i.test(
+    /(?:צריך(?:ה)?\s+(?:לחשוב|להתלבט)|אחשוב\s+(?:על\s+זה|ואחזור)|אני\s+אחשוב|תן\s+לי\s+לחשוב|תנו\s+לי\s+לחשוב|צריך\s+זמן\s+לחשוב|נדבר\s+אחרי\s+שאחשוב|צריך(?:ה)?\s+לישון\s+על\s+זה|(?:עדיין|אני)\s+(?:מתלבט(?:ת)?|עוד\s+חושב(?:ת)?)|עוד\s+חושב(?:ת)?|עדיין\s+חושב(?:ת)?|חושב(?:ת)?\s+על\s+זה|מתלבט(?:ת)?\s+אם\s+(?:להירשם|להרשם|להצטרף|להתחיל|לבוא|להגיע)|לא\s+בטוח(?:ה)?\s+עדיין)/i.test(
       clean
     )
   ) {
@@ -1588,7 +1718,7 @@ export function detectObjection(text: string): ObjectionType | null {
   }
 
   if (
-    /(?:לשאול\s+את\s+ההורים|לדבר\s+עם\s+(?:ההורים|חבר|חברה|בעלי|אשתי|בן\s+הזוג|בת\s+הזוג)|אדבר\s+עם\s+(?:ההורים|חבר|חברה|בעלי|אשתי|בן\s+הזוג|בת\s+הזוג)|אשאל\s+את\s+(?:ההורים|אמא|אבא|בן\s+הזוג|בת\s+הזוג|בעלי|אשתי)|צריך(?:ה)?\s+אישור\s+מההורים|אתייעץ\s+עם\s+(?:ההורים|אמא|אבא|בעלי|אשתי|בן\s+הזוג|בת\s+הזוג|חבר|חברה)|(?:אני\s+)?רוצה\s+להתייעץ|צריך(?:ה)?\s+להתייעץ)/i.test(
+    /(?:לשאול\s+את\s+ההורים|לדבר\s+עם\s+(?:ההורים|חבר|חברה|בעלי|אשתי|בן\s+הזוג|בת\s+הזוג)|אדבר\s+עם\s+(?:ההורים|חבר|חברה|בעלי|אשתי|בן\s+הזוג|בת\s+הזוג)|אשאל\s+את\s+(?:ההורים|אמא|אבא|בן\s+הזוג|בת\s+הזוג|בעלי|אשתי)|צריך(?:ה)?\s+אישור\s+מההורים|(?:א|לה)תייעץ\s+עם\s+(?:ההורים|אמא|אבא|בעלי|אשתי|בן\s+הזוג|בת\s+הזוג|חבר|חברה)|(?:אני\s+)?רוצה\s+להתייעץ|צריך(?:ה)?\s+להתייעץ)/i.test(
       clean
     )
   ) {
@@ -1623,7 +1753,7 @@ export function detectObjection(text: string): ObjectionType | null {
     return 'need_to_think';
   }
   if (
-    /(?:לבדוק\s+עוד\s+מקומות|בודק(?:ת)?\s+(?:עוד\s+מקומות|כמה\s+אופציות)|משווה\s+(?:בין\s+מקומות|מול\s+עוד)|לבדוק\s+אופציות|לבדוק\s+עוד\s+סטודיו|לראות\s+עוד\s+חדרי|לבדוק\s+במקומות\s+אחרים|(?:כבר\s+)?מתאמ(?:ן|נת)\s+במקום\s+אחר|מתאמ(?:ן|נת)\s+בסטודיו\s+אחר|מנוי(?:ה)?\s+במקום\s+אחר|רשום(?:ה)?\s+בחדר\s+כושר\s+אחר)/i.test(
+    /(?:לבדוק\s+עוד\s+מקומות|בודק(?:ת)?\s+(?:גם\s+)?(?:עוד\s+מקומות|מקומות\s+אחרים|כמה\s+אופציות)|משווה\s+(?:בין\s+מקומות|מול\s+עוד)|לבדוק\s+אופציות|לבדוק\s+עוד\s+סטודיו|לראות\s+עוד\s+חדרי|לבדוק\s+במקומות\s+אחרים|(?:כבר\s+)?מתאמ(?:ן|נת)\s+במקום\s+אחר|מתאמ(?:ן|נת)\s+בסטודיו\s+אחר|מנוי(?:ה)?\s+במקום\s+אחר|רשום(?:ה)?\s+בחדר\s+כושר\s+אחר)/i.test(
       clean
     )
   ) {
@@ -1637,7 +1767,7 @@ export function detectObjection(text: string): ObjectionType | null {
     return 'consistency_doubt';
   }
   if (
-    /(?:אין\s+לי\s+(?:כמעט\s+)?(?:זמן|שעות\s+פנויות)|עמוס(?:ה)?\s+מדי|עמוס(?:ה)?\s+בעבודה|בקושי\s+יש\s+לי\s+זמן|לא\s+בטוח(?:ה)?\s+שיש\s+לי\s+זמן|הלוז\s+שלי\s+מטורף|השעות\s+לא\s+בטוח)/i.test(
+    /(?:אין\s+לי\s+(?:כמעט\s+|הרבה\s+)?(?:זמן|שעות\s+פנויות)|עמוס(?:ה)?\s+מדי|עמוס(?:ה)?\s+בעבודה|בקושי\s+יש\s+לי\s+זמן|לא\s+בטוח(?:ה)?\s+שיש\s+לי\s+זמן|הלוז\s+שלי\s+מטורף|השעות\s+לא\s+בטוח)/i.test(
       clean
     )
   ) {
@@ -1666,7 +1796,7 @@ export function detectObjection(text: string): ObjectionType | null {
 
 export function detectPlanComparison(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
-  return /(?:הבדל\s+בין|ו?מה\s+ההבדל|כמה\s+(?:יוצא\s+)?ההפרש|מה\s+ההפרש|מה\s+עדיף|עדיף\s+(?:חודשי|תלת|חצי|שנתי|כרטיסייה|מנוי)\s+או\s+(?:חודשי|תלת|חצי|שנתי|כרטיסייה|מנוי)|מה\s+יותר\s+(?:כדאי|משתלם|טוב)|השוואה|להשוות|כדאי\s+שנתי|שווה\s+(?:שנתי|חצי|תלת|כרטיסייה)|כרטיסייה\s+או\s+מנוי|מנוי\s+או\s+כרטיסייה|איזה\s+מסלול\s+(?:הכי\s+)?(?:מומלץ|מתאים|כדאי|לבחור)|לא\s+יודע(?:ת)?\s+איזה\s+(?:מסלול|מנוי)\s+(?:לבחור|מתאים|כדאי)|תמליץ\s+(?:לי\s+)?על\s+(?:מסלול|מנוי)|מתלבט(?:ת)?\s+בין\s+(?:שני\s+)?(?:מסלולים|חודשי|תלת|חצי|שנתי|כרטיסייה)|(?:410|385|360|335|450)\s*(?:₪|שח)?\s*(?:מול|לעומת|נגד|vs)\s*(?:410|385|360|335|450))/i.test(
+  return /(?:הבדל\s+בין|ו?מה\s+ההבדל|כמה\s+(?:יוצא\s+)?ההפרש|מה\s+ההפרש|מה\s+עדיף|עדיף\s+(?:חודשי|תלת|חצי|שנתי|כרטיסייה|מנוי)\s+או\s+(?:חודשי|תלת|חצי|שנתי|כרטיסייה|מנוי)|מה\s+יותר\s+(?:כדאי|משתלם|טוב)|השוואה|להשוות|כדאי\s+שנתי|שווה\s+(?:שנתי|חצי|תלת|כרטיסייה)|כרטיסייה\s+או\s+מנוי|מנוי\s+או\s+כרטיסייה|איזה\s+מסלול\s+(?:הכי\s+)?(?:מומלץ|מתאים|כדאי|לבחור)|לא\s+יודע(?:ת)?\s+איזה\s+(?:מסלול|מנוי)\s+(?:לבחור|מתאים|כדאי)|תמליץ\s+(?:לי\s+)?על\s+(?:מסלול|מנוי)|מתלבט(?:ת)?\s+בין\s+(?:שני\s+)?(?:מסלולים|חודשי|תלת|חצי|שנתי|כרטיסייה)|(?:חודשי|תלת[-\s]*חודשי|חצי[-\s]*שנתי|שנתי|כרטיסיי?ה)\s*(?:מול|לעומת|נגד|vs)\s*(?:חודשי|תלת[-\s]*חודשי|חצי[-\s]*שנתי|שנתי|כרטיסיי?ה)|(?:410|385|360|335|450)\s*(?:₪|שח)?\s*(?:מול|לעומת|נגד|vs)\s*(?:410|385|360|335|450))/i.test(
     clean
   );
 }
@@ -2011,7 +2141,7 @@ export function detectLocationIntent(text: string): boolean {
   if (/לא\s+משנה\s+איפה|איפה\s+היית/.test(clean)) {
     return false;
   }
-  return /(?:איפה\s+אתם|איפה\s+הסטודיו|איפה\s+נמצא|איפה\s+זה|איפ[הו]\s*\?|^(?:ה)?איפ[הו][!.,?\s]*$|מה\s+הכתובת|אפשר\s+(?:את\s+)?ה?כתובת|כתובת\s+בבקשה|^(?:ה)?כתובת[!.,?\s]*$|תשלח\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:מיקום|כתובת|לוקיישן|לינק|קישור)|שלח\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:מיקום|כתובת|לוקיישן)|(?:וייז|וויז|waze)|^(?:ה)?(?:מיקום|לוקיישן|ניווט)[!.,?\s]*$|איך\s+מגיעים|הנחיות\s+הגעה|הוראות\s+הגעה|דרך\s+להגיע|להגיע\s+אליכם|קישור\s+ל(?:ניווט|מיקום|מפה|גוגל\s*מפ)|נקודת\s+ציון|באיז[הו]\s+(?:אזור|עיר|רחוב|מקום)|בעלי\s+המלאכה|אתם\s+בגדרה|בגדרה\s*\?|קרובים\s+למרכז\s+גדרה|מרכז\s+גדרה|מיקום\s+(?:שלכם|של\s+הסטודיו|מדויק)|הכתובת\s+שלכם)/i.test(
+  return /(?:איפה\s+(?:אתם|הסטודיו|נמצא|נמצאים|זה|הכתובת|אפשר\s+לראות)|איפ[הו]\s*\?|^(?:ה|ו)?איפ[הו][!.,?\s]*$|מה\s+הכתובת|אפשר\s+(?:את\s+)?ה?כתובת|כתובת\s+בבקשה|^(?:ה)?כתובת[!.,?\s]*$|(?:על|את|וגם|לדעת|שאלתי\s+על)\s+(?:ה)?כתובת|גם\s+כתובת|לראות\s+את\s+המקום|תשלח\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:מיקום|כתובת|לוקיישן|לינק|קישור)|שלח\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:מיקום|כתובת|לוקיישן)|(?:וייז|וויז|waze)|^(?:ה)?(?:מיקום|לוקיישן|ניווט)[!.,?\s]*$|איך\s+מגיעים|הנחיות\s+הגעה|הוראות\s+הגעה|דרך\s+להגיע|להגיע\s+אליכם|קישור\s+ל(?:ניווט|מיקום|מפה|גוגל\s*מפ)|נקודת\s+ציון|באיז[הו]\s+(?:אזור|עיר|רחוב|מקום)|בעלי\s+המלאכה|אתם\s+בגדרה|בגדרה\s*\?|קרובים\s+למרכז\s+גדרה|מרכז\s+גדרה|מיקום\s+(?:שלכם|של\s+הסטודיו|מדויק)|הכתובת\s+שלכם)/i.test(
     clean
   );
 }
@@ -2056,7 +2186,7 @@ export function detectNewCustomerSignal(text: string): boolean {
 
 export function detectWalkInQuestion(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
-  return /(?:בלי\s+להירשם|בלי\s+להרשם|ללא\s+הרשמה|חייבים?\s+להירשם|חייב\s+להירשם\s+מראש|צריך\s+להירשם\s+מראש|צריך\s+להזמין\s+מראש|פשוט\s+להגיע|פשוט\s+לבוא|ספונטני|להגיע\s+בלי\s+לתאם|לבוא\s+בלי\s+לתאם)/i.test(
+  return /(?:בלי\s+להירשם|בלי\s+להרשם|ללא\s+הרשמה|חייבים?\s+להירשם|חייב\s+להירשם\s+מראש|צריך\s+(?:להירשם|לתאם|להזמין)\s+מראש|פשוט\s+להגיע|פשוט\s+לבוא|ספונטני|להגיע\s+בלי\s+לתאם|לבוא\s+בלי\s+לתאם)/i.test(
     clean
   );
 }
@@ -2075,7 +2205,7 @@ export function isTrialLinkRecentlySent(
 
 export function detectTrialOrBookingIntent(text: string): boolean {
   const clean = normalizeForIntentMatching(text);
-  return /(?:בוא\s+נקבע|נקבע\s+(?:אימון|שיעור)|(?<![א-ת])נקבע(?![א-ת])|אפשר\s+לקבוע|רוצה\s+לקבוע|לקבוע\s+(?:אימון|שיעור|ניסיון|מקום)|תרשום\s+אותי|תרשמי\s+אותי|רוצה\s+להירשם|רוצה\s+להרשם|איך\s+נרשמים|איך\s+מצטרפים|להתחיל\s+להתאמן|רוצה\s+להתחיל|בא\s+לי\s+להתחיל|אפשר\s+להתחיל|להתחיל\s+(?:היום|מחר)|איך\s+מתחילים|אפשר\s+להגיע(?:\s+(?:היום|מחר|לאימון|לשיעור|אליכם))?|אני\s+רוצה\s+להגיע|לבוא\s+להתנסות|רוצה\s+להתנסות|לבוא\s+לאימון|לבוא\s+לשיעור|אפשר\s+לבוא(?:\s+(?:לאימון|לשיעור|להתאמן|בלי\s+להירשם|בלי\s+להרשם|היום|מחר))?|רוצה\s+לבוא\s+(?:להתאמן|לאימון|לשיעור)|מתי\s+אפשר\s+להגיע|מתי\s+אפשר\s+לבוא|יש\s+מקום\s+(?:באימון|בשיעור|היום|מחר)|רוצה\s+לשריין|מעוניין(?:ת)?\s+באימון|מעוניין(?:ת)?\s+להצטרף|רוצה\s+להצטרף|בא\s+לי\s+לנסות|בלי\s+להירשם|בלי\s+להרשם|חייבים?\s+להירשם|צריך\s+להירשם\s+מראש)/i.test(
+  return /(?:בוא\s+נקבע|נקבע\s+(?:אימון|שיעור)|(?<![א-ת])נקבע(?![א-ת])|אפשר\s+לקבוע|רוצה\s+לקבוע|לקבוע\s+(?:אימון|שיעור|ניסיון|מקום)|תרשום\s+אותי|תרשמי\s+אותי|רוצה\s+להירשם|רוצה\s+להרשם|איך\s+נרשמים|איך\s+מזמינים\s+מקום|איך\s+מצטרפים|להתחיל\s+להתאמן|רוצה\s+להתחיל|בא\s+לי\s+להתחיל|אפשר\s+להתחיל|להתחיל\s+(?:היום|מחר)|איך\s+מתחילים|מגיע(?:ה)?\s+ב?פעם\s+הראשונה|אפשר\s+להגיע(?:\s+(?:היום|מחר|לאימון|לשיעור|אליכם))?|אני\s+רוצה\s+להגיע|לבוא\s+להתנסות|רוצה\s+להתנסות|לבוא\s+לאימון|לבוא\s+לשיעור|אפשר\s+לבוא(?:\s+(?:לאימון|לשיעור|להתאמן|בלי\s+להירשם|בלי\s+להרשם|היום|מחר))?|רוצה\s+לבוא\s+(?:להתאמן|לאימון|לשיעור)|מתי\s+אפשר\s+להגיע|מתי\s+אפשר\s+לבוא|יש\s+מקום\s+(?:באימון|בשיעור|היום|מחר)|רוצה\s+לשריין|מעוניין(?:ת)?\s+באימון|מעוניין(?:ת)?\s+להצטרף|רוצה\s+להצטרף|בא\s+לי\s+לנסות|בלי\s+להירשם|בלי\s+להרשם|חייבים?\s+להירשם|צריך\s+(?:להירשם|לתאם|להזמין)\s+מראש)/i.test(
     clean
   );
 }
@@ -2333,17 +2463,24 @@ export function resolveTurnContext(
   const allowGreeting = !prevState.greeted;
 
   const healthPain = detectHealthPainContext(clean);
-  const isBotErrorComplaint = detectBotErrorComplaint(clean);
+  const topicExclusions = detectTopicExclusions(clean);
+  const semanticText = stripExcludedTopicClauses(clean, topicExclusions);
+  const isSelfCorrectionEarly = detectSelfCorrection(clean);
+  const isBotErrorComplaintRaw = detectBotErrorComplaint(clean);
   const isOutOfScope = detectOutOfScopeQuery(clean);
   const isBackgroundClassMention = detectBackgroundClassMention(clean);
   const isExplicitLinkResend = detectExplicitLinkResendRequest(clean);
 
   const isPromptInjectionSuspected = detectPromptInjectionAttempt(clean);
   const isPersonalTrainingHandoff =
-    !isPromptInjectionSuspected && detectPersonalTrainingIntent(clean);
+    !isPromptInjectionSuspected &&
+    !/(?:לא\s+(?:ל|על\s+)?(?:אימון\s+אישי|מאמן\s+אישי|אישי|פרטי))/i.test(clean) &&
+    detectPersonalTrainingIntent(semanticText || clean);
   const prevServiceContext = isStaleContextReset ? null : (prevState.activeServiceContext ?? null);
-  const explicitGirlsFitness = detectGirlsFitnessIntent(clean);
-  const explicitAdultSwitch = detectExplicitAdultSwitch(clean);
+  const explicitGirlsFitness =
+    !/(?:לא\s+(?:ל|על\s+)?(?:ילדות|בנות|נוער))/i.test(clean) &&
+    detectGirlsFitnessIntent(semanticText || clean);
+  const explicitAdultSwitch = detectExplicitAdultSwitch(semanticText || clean);
   const isExistingServiceEarly = Boolean(detectExistingServiceTopic(clean));
   const prevQuestionTypeEarly = isStaleContextReset ? null : (prevState.lastQuestionType ?? null);
   const activePendingAction = isStaleContextReset ? null : getActivePendingAction(prevState);
@@ -2369,7 +2506,17 @@ export function resolveTurnContext(
     !isExistingServiceEarly &&
     !isConfirmingPendingHandoff &&
     prevServiceContext === 'girls_fitness' &&
-    isGirlsFitnessFollowUpSignal(clean);
+    isGirlsFitnessFollowUpSignal(semanticText || clean);
+  const isBotErrorComplaint =
+    isBotErrorComplaintRaw &&
+    !(
+      (topicExclusions.excludePricing || topicExclusions.excludeLocation || topicExclusions.excludeSchedule) &&
+      (
+        (!topicExclusions.excludeLocation && detectLocationIntent(semanticText)) ||
+        (!topicExclusions.excludeSchedule && detectScheduleIntent(semanticText)) ||
+        (!topicExclusions.excludePricing && detectPricingIntent(semanticText, prevState))
+      )
+    );
   const isGirlsFitnessTopic =
     !isPromptInjectionSuspected &&
     !isPersonalTrainingHandoff &&
@@ -2377,7 +2524,7 @@ export function resolveTurnContext(
     !isBotErrorComplaint &&
     (explicitGirlsFitness || isGirlsFitnessContextFollowUp);
   const girlsFitnessParsed = isGirlsFitnessTopic
-    ? detectGirlsFitnessSubType(clean)
+    ? detectGirlsFitnessSubType(semanticText || clean)
     : { subType: null, askedGrade: null };
   const girlsFitnessSubType = girlsFitnessParsed.subType;
   const girlsFitnessAskedGrade = girlsFitnessParsed.askedGrade;
@@ -2386,10 +2533,10 @@ export function resolveTurnContext(
 
   const reschedule =
     healthPain.level === 'none' && !isSpecialServiceActive
-      ? detectRescheduleContext(clean)
+      ? detectRescheduleContext(semanticText || clean)
       : { isReschedule: false, missedDay: null, targetDay: null };
-  const relDay = detectRelativeDay(clean);
-  const rawMentionedDay = isSpecialServiceActive ? null : detectDayMention(clean);
+  const relDay = detectRelativeDay(semanticText || clean);
+  const rawMentionedDay = isSpecialServiceActive || topicExclusions.excludeSchedule ? null : detectDayMention(semanticText || clean);
   const mentionedDay =
     healthPain.level !== 'none' || isBotErrorComplaint || isBackgroundClassMention || isSpecialServiceActive
       ? null
@@ -2397,39 +2544,54 @@ export function resolveTurnContext(
         ? (reschedule.targetDay ?? rawMentionedDay)
         : rawMentionedDay;
   const detectedPlan =
-    healthPain.level !== 'none' || isSpecialServiceActive ? null : detectPricingPlan(clean);
+    healthPain.level !== 'none' || isSpecialServiceActive || topicExclusions.excludePricing
+      ? null
+      : detectPricingPlan(semanticText || clean);
   const isCheaperPlanRequest =
-    healthPain.level === 'none' && !isBotErrorComplaint && !isSpecialServiceActive && detectCheaperPlanRequest(clean);
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isSpecialServiceActive &&
+    !topicExclusions.excludePricing &&
+    detectCheaperPlanRequest(semanticText || clean);
   const isFullCatalogRequest =
-    healthPain.level === 'none' && !isBotErrorComplaint && !isSpecialServiceActive && detectFullCatalogRequest(clean);
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isSpecialServiceActive &&
+    !topicExclusions.excludePricing &&
+    detectFullCatalogRequest(semanticText || clean);
+  const isLocationTopic =
+    healthPain.level === 'none' &&
+    !isBotErrorComplaint &&
+    !isSpecialServiceActive &&
+    !topicExclusions.excludeLocation &&
+    detectLocationIntent(semanticText || clean);
   const isPricingTopic =
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isSpecialServiceActive &&
-    (detectPricingIntent(clean, prevState) || isCheaperPlanRequest || isFullCatalogRequest);
+    !topicExclusions.excludePricing &&
+    !(isSelfCorrectionEarly && isLocationTopic && !detectedPlan) &&
+    (detectPricingIntent(semanticText, prevState) || isCheaperPlanRequest || isFullCatalogRequest);
   const isPlanComparison =
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isSpecialServiceActive &&
-    detectPlanComparison(clean);
+    !topicExclusions.excludePricing &&
+    detectPlanComparison(semanticText || clean);
   const isScheduleTopic =
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isBackgroundClassMention &&
     !isSpecialServiceActive &&
-    (detectScheduleIntent(clean) || Boolean(mentionedDay) || reschedule.isReschedule);
-  const isLocationTopic =
-    healthPain.level === 'none' &&
-    !isBotErrorComplaint &&
-    !isSpecialServiceActive &&
-    detectLocationIntent(clean);
-  const locationSubType = isLocationTopic ? detectLocationSubType(clean) : null;
+    !topicExclusions.excludeSchedule &&
+    (detectScheduleIntent(semanticText) || Boolean(mentionedDay) || reschedule.isReschedule);
+  const locationSubType = isLocationTopic ? detectLocationSubType(semanticText || clean) : null;
   const studioInfoSubType =
     healthPain.level === 'none' &&
     !isBotErrorComplaint &&
     !isOutOfScope &&
     !isSpecialServiceActive
-      ? detectStudioInfoIntent(clean)
+      ? detectStudioInfoIntent(semanticText || clean)
       : null;
   const isStudioInfoTopic = Boolean(studioInfoSubType) && !isLocationTopic && !isSpecialServiceActive;
   const isRequestStatusQuery =
@@ -2606,7 +2768,25 @@ export function resolveTurnContext(
       ? `התייעצות עקב כאב/פציעה (אימון ${healthPain.mentionedTime})`
       : 'התייעצות עקב כאב/פציעה';
   } else if (isBotErrorComplaint) {
-    nextTopic = 'bot_error_apology';
+    if (isSelfCorrectionEarly && detectedPlan && concretePlanKeys.has(detectedPlan)) {
+      if (prevTopic && prevTopic !== 'pricing') topicSwitched = true;
+      nextTopic = detectedPlan === 'trial' ? 'trial_interest' : 'pricing';
+      nextActiveServiceContext = 'regular_studio';
+      nextActivePlan = detectedPlan;
+      pendingHandoffItem = null;
+    } else if (isSelfCorrectionEarly && explicitAdultSwitch) {
+      topicSwitched = prevServiceContext !== 'regular_studio';
+      nextTopic = 'general';
+      nextActiveServiceContext = 'regular_studio';
+      nextActivePlan = null;
+      pendingHandoffItem = null;
+    } else if (isSelfCorrectionEarly && isLocationTopic) {
+      if (prevTopic && prevTopic !== 'location') topicSwitched = true;
+      nextTopic = 'location';
+      pendingHandoffItem = null;
+    } else {
+      nextTopic = 'bot_error_apology';
+    }
   } else if (
     !isStaleContextReset &&
     isAffirmative &&
@@ -3201,6 +3381,7 @@ export function resolveTurnContext(
     isCheaperPlanRequest,
     isFullCatalogRequest,
     isPaymentWhereQuestion: detectPaymentWhereQuestion(clean),
+    topicExclusions,
   };
 }
 

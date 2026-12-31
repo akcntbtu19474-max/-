@@ -1228,10 +1228,10 @@ export function decideMultiPartSplit(
 }
 
 const ROBOTIC_OPENERS_RE =
-  /^(?:(?:שלום\s+רב|בהחלט|כמובן|אני\s+שמח\s+לעזור|שמח\s+מאוד\s+לעזור|מעולה\s+שפנית\s+אלינו|תודה\s+רבה\s+שפנית\s+אלינו|תודה\s+שפנית\s+אלינו|איזה\s+כיף\s+שפנית\s+אלינו|ברוך\s+הבא\s+למערכת)[!.,—\-:\s😊👋💪😄]*)+/u;
+  /^(?:(?:שלום\s+רב|שלום\s+וברוכים\s+הבאים|ברוכים\s+הבאים|בהחלט|כמובן|אני\s+שמח\s+לעזור|שמח\s+מאוד\s+לעזור|מעולה\s+שפנית\s+אלינו|תודה\s+רבה\s+שפנית\s+אלינו|תודה\s+שפנית\s+אלינו|איזה\s+כיף\s+שפנית\s+אלינו|ברוך\s+הבא\s+למערכת)[!.,—\-:\s😊👋💪😄]*)+/u;
 
 const ROBOTIC_CLOSERS_SOFT_RE =
-  /(?:\s*(?:אני\s+כאן\s+לכל\s+שאלה|אשמח\s+לעמוד\s+לרשותך(?:\s+בכל\s+שאלה)?|תמיד\s+כאן\s+לשירותך|פנייתך\s+חשובה\s+לנו)[.!😊👍]*)\s*$/u;
+  /(?:\s*(?:אני\s+כאן\s+לכל\s+שאלה|אשמח\s+לעמוד\s+לרשותך(?:\s+בכל\s+שאלה)?|תמיד\s+כאן\s+לשירותך|פנייתך\s+חשובה\s+לנו|נשמח\s+לראות\s+אותך\s+בסטודיו)[.!😊👍📍]*)\s*$/u;
 
 const INTERNAL_TECH_LEAK_RE =
   /\b(?:Arbox|SQLite|API\s+Error|Fetch\s+Failed|Timeout|Stack\s*Trace|system_instruction|GEMINI_API_KEY)\b/i;
@@ -1267,7 +1267,12 @@ export function evaluateRelevanceGate(
   }
 
   const textWithoutUrls = trimmed.replace(/https?:\/\/\S+/gi, ' ');
-  if (INTERNAL_TECH_LEAK_RE.test(textWithoutUrls)) {
+  // Allow legitimate existing-member booking phrase ("אפליקציית Arbox") while still blocking internal errors/keys/APIs
+  const textForTechCheck = textWithoutUrls.replace(
+    /(?:דרך\s+|ב)?אפליקציית\s+Arbox(?!\s*(?:API|Error|Timeout|Fetch|Sync|429))/gi,
+    ' '
+  );
+  if (INTERNAL_TECH_LEAK_RE.test(textForTechCheck)) {
     issues.push('internal_tech_leak');
     score -= 60;
   }

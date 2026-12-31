@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { sanitizeLogText } from './decisionEngine.ts';
+import { sanitizeLogText } from './logSanitizer.ts';
 import {
   hashCustomerRef,
   isAutonomyPersistenceMigrated,
