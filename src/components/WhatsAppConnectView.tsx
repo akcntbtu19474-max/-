@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -18,9 +18,9 @@ import {
 import type { ActivityLogEntry, SystemHealthSummary, WhatsAppState } from '../../shared/types.ts';
 import {
   formatDateTime,
-  formatUptime,
   getWhatsAppStatusLabel,
 } from '../lib/formatters.ts';
+import { LiveUptimeDisplay } from './LiveUptimeTimer.tsx';
 import { ConfirmModal, InlineBanner, KpiCard } from './ui.tsx';
 
 interface WhatsAppConnectViewProps {
@@ -65,7 +65,6 @@ export function WhatsAppConnectView({
   onRefresh,
 }: WhatsAppConnectViewProps) {
   const [confirmAction, setConfirmAction] = useState<'disconnect' | 'unpair' | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const isCheckingStatus = loadingInitial || waState.status === 'unknown';
   const isConnected = waState.status === 'connected' && waState.isSocketOpen;
@@ -77,19 +76,6 @@ export function WhatsAppConnectView({
     Boolean(waState.qrCodeDataUrl);
   const isReconnecting = waState.status === 'reconnecting';
   const isError = waState.status === 'error';
-
-  useEffect(() => {
-    if (!isConnected || !waState.lastConnectedAt) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 10_000);
-    return () => window.clearInterval(timer);
-  }, [isConnected, waState.lastConnectedAt]);
-
-  const connectedDurationSec = (() => {
-    if (!isConnected || !waState.lastConnectedAt) return null;
-    const ts = Date.parse(waState.lastConnectedAt);
-    if (Number.isNaN(ts)) return null;
-    return Math.max(0, Math.floor((nowMs - ts) / 1000));
-  })();
 
   const recentErrors = recentLogs
     .filter((l) => l.level === 'error' || l.category === 'whatsapp')
@@ -205,9 +191,23 @@ export function WhatsAppConnectView({
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <KpiCard
-          label="משך חיבור רצוף נוכחי"
-          value={connectedDurationSec !== null ? formatUptime(connectedDurationSec) : 'לא מחובר'}
-          sublabel={waState.lastConnectedAt ? `מאז ${formatDateTime(waState.lastConnectedAt)}` : 'אין חיבור פעיל'}
+          label="משך חיבור רציף נוכחי"
+          value={
+            <LiveUptimeDisplay
+              startIso={waState.connectedSinceAt}
+              isActive={isConnected}
+              inactiveLabel="לא מחובר"
+              variant="card"
+              tone="emerald"
+            />
+          }
+          sublabel={
+            isConnected && waState.connectedSinceAt
+              ? `מאז ${formatDateTime(waState.connectedSinceAt)}`
+              : waState.lastDisconnectedAt
+                ? `נותק ב-${formatDateTime(waState.lastDisconnectedAt)}`
+                : 'ממתין לחיבור מאומת'
+          }
           icon={Clock}
           tone={isConnected ? 'emerald' : 'default'}
         />
@@ -228,7 +228,18 @@ export function WhatsAppConnectView({
         <KpiCard
           label="מצב בוט / שרת"
           value={botActive ? 'פעיל' : 'כבוי'}
-          sublabel={`שרת: ${formatUptime(health?.serverUptimeSeconds ?? waState.uptimeSeconds)}`}
+          sublabel={
+            <span className="inline-flex items-center gap-1.5 max-w-full overflow-hidden">
+              <span className="shrink-0">שרת:</span>
+              <LiveUptimeDisplay
+                startIso={waState.serverStartedAt}
+                isActive={Boolean(waState.serverStartedAt)}
+                inactiveLabel="לא ידוע"
+                variant="inline"
+                tone="sky"
+              />
+            </span>
+          }
           icon={Activity}
           tone={botActive ? 'emerald' : 'amber'}
         />
@@ -455,6 +466,11 @@ export function WhatsAppConnectView({
             {
               label: 'ניתוק אחרון',
               val: formatDateTime(waState.lastDisconnectedAt),
+              tone: 'font-mono text-slate-200 tabular-nums',
+            },
+            {
+              label: 'חיבור מחדש אחרון',
+              val: formatDateTime(waState.lastReconnectedAt),
               tone: 'font-mono text-slate-200 tabular-nums',
             },
             {

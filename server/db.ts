@@ -1058,6 +1058,9 @@ interface StoredConvContextJson {
   activePlan?: string | null;
   trialLinkSent?: boolean;
   trialLinkSentAt?: string | null;
+  lastScheduleImageSentAt?: string | null;
+  lastScheduleImageMessageId?: string | null;
+  lastScheduleImageCount?: number;
   lastBotReplies?: string[];
   answeredTopics?: string[];
   optOutRequested?: boolean;
@@ -1248,6 +1251,12 @@ export function getConversationState(
     recentActionKeys: Array.isArray(ctx.recentActionKeys)
       ? ctx.recentActionKeys.filter((k): k is string => typeof k === 'string').slice(-15)
       : [],
+    lastScheduleImageSentAt:
+      typeof ctx.lastScheduleImageSentAt === 'string' ? ctx.lastScheduleImageSentAt : null,
+    lastScheduleImageMessageId:
+      typeof ctx.lastScheduleImageMessageId === 'string' ? ctx.lastScheduleImageMessageId : null,
+    lastScheduleImageCount:
+      typeof ctx.lastScheduleImageCount === 'number' ? ctx.lastScheduleImageCount : 0,
   };
 }
 
@@ -1271,6 +1280,9 @@ export function saveConversationState(state: ConversationStateRecord): void {
     activePlan: state.activePlan ?? null,
     trialLinkSent: Boolean(state.trialLinkSent),
     trialLinkSentAt: state.trialLinkSentAt ?? null,
+    lastScheduleImageSentAt: state.lastScheduleImageSentAt ?? null,
+    lastScheduleImageMessageId: state.lastScheduleImageMessageId ?? null,
+    lastScheduleImageCount: state.lastScheduleImageCount ?? 0,
     lastBotReplies: (state.lastBotReplies ?? []).slice(-5),
     answeredTopics: (state.answeredTopics ?? []).slice(-20),
     optOutRequested: Boolean(state.optOutRequested),

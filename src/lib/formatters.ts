@@ -27,6 +27,12 @@ export function formatTimeOnly(iso: string | null | undefined): string {
   }).format(date);
 }
 
+export {
+  computeElapsedSeconds,
+  formatDurationHeDetailed,
+  getDurationParts,
+} from '../../shared/uptimeFormat.ts';
+
 export function formatUptime(seconds: number | null | undefined): string {
   if (seconds == null || seconds < 0) return '—';
   const total = Math.floor(seconds);

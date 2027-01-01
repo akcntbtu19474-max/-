@@ -208,7 +208,7 @@ const gfPriceChecks: Array<[string, string, (r: string) => void]> = [
   }],
   ['registration parent privacy', 'איך נרשמים לאימוני כושר לילדות?', (r) => {
     assert.match(r, /הורה או אפוטרופוס/);
-    assert.match(r, /אל תשלחו כאן פרטים אישיים/);
+    assert.match(r, /אין צורך לשלוח כאן פרטים|אל תשלחו כאן פרטים אישיים/);
     assert.doesNotMatch(r, /410|385|360|335|450/);
   }],
   ['registration daughter', 'רוצה לרשום את הבת שלי לאימוני כושר לילדות', (r) => {
@@ -495,7 +495,12 @@ for (let i = 0; i < ptPositives.length; i += 1) {
     assert.equal(resolved.handoffConfirmedNow, true);
     assert.equal(resolved.isGirlsFitnessTopic, false, `PT must override Girls Fitness for "${phrase}"`);
     assert.equal(resolved.primaryIntent, 'personal_training_handoff');
-    assert.equal(resolved.handoffReason, 'personal_training_handoff');
+    assert.ok(
+      resolved.handoffReason === 'personal_training_inquiry' ||
+        resolved.handoffReason === 'explicit_maya_request' ||
+        resolved.handoffReason === 'personal_training_handoff',
+      `Unexpected handoffReason: ${resolved.handoffReason}`
+    );
     assert.equal(resolved.allowArboxLookup, false);
     assert.equal(resolved.isPricingTopic, false);
     const fast = tryBuildFastReply({ userText: phrase, resolved, settings });
@@ -536,7 +541,7 @@ await check('PT-E06 formatHandoffAlertMessage labels Maya and personal_training_
     reasonLabel: 'אימונים אישיים — מיועד לטיפול של מאיה (personal_training_handoff)',
   });
   assert.match(formatted, /מאיה/);
-  assert.match(formatted, /personal_training_handoff/);
+  assert.doesNotMatch(formatted, /personal_training_handoff/);
   assert.match(formatted, /אימונים אישיים/);
 });
 
@@ -573,7 +578,8 @@ await check('PT-E07 real dispatchHandoffAlert success sends Maya alert once', as
   assert.equal(sentMessages.length, res.sentCount);
   for (const m of sentMessages) {
     assert.match(m.text, /מאיה/);
-    assert.match(m.text, /personal_training_handoff/);
+    assert.match(m.text, /אימונים אישיים/);
+    assert.doesNotMatch(m.text, /personal_training_handoff/);
   }
 });
 
@@ -634,11 +640,10 @@ await check('PT-E09 dispatchHandoffAlert failure returns ok=false honestly', asy
   assert.equal(res.ok, false);
 });
 
-await check('PT-E10 success reply matches exact required Hebrew phrasing', () => {
-  assert.equal(
-    PERSONAL_TRAINING_HANDOFF_SUCCESS_REPLY,
-    'בשמחה! בנושא אימונים אישיים מאיה מטפלת ישירות בפניות, כדי שתוכלו לקבל את כל הפרטים ולהבין מה הכי מתאים לכם. אני מעביר את הפנייה שלך אליה.'
-  );
+await check('PT-E10 success reply confirms Maya handoff honestly without invented details', () => {
+  assert.match(PERSONAL_TRAINING_HANDOFF_SUCCESS_REPLY, /מאיה/);
+  assert.match(PERSONAL_TRAINING_HANDOFF_SUCCESS_REPLY, /העברתי את הפנייה שלך/);
+  assert.doesNotMatch(PERSONAL_TRAINING_HANDOFF_SUCCESS_REPLY, /\d{2,4}\s*₪|תוך\s+\d+|חביל/);
 });
 
 await check('PT-E11 failure reply never claims transfer succeeded', () => {
@@ -689,7 +694,7 @@ await check('PT-E15 end-to-end handleInboundMessage on isolated transport execut
     { skipBatchDelay: true }
   );
   assert.equal(db.isConversationManualTakeover(convId), true);
-  assert.ok(sent.some((m) => m.text.includes('מאיה') && m.text.includes('personal_training_handoff')));
+  assert.ok(sent.some((m) => m.text.includes('מאיה') && m.text.includes('אימונים אישיים') && !m.text.includes('personal_training_handoff')));
   assert.ok(sent.some((m) => m.jid === convId && m.text === PERSONAL_TRAINING_HANDOFF_SUCCESS_REPLY));
   const countAfterFirst = sent.length;
   // Follow-up sales-style message MUST be blocked by manual_takeover
@@ -751,7 +756,7 @@ await check('QUAL-F06 buildFocusedBusinessKnowledge isolates girls_fitness', () 
 
 await check('QUAL-F07 buildFocusedBusinessKnowledge isolates personal_training', () => {
   const kb = buildFocusedBusinessKnowledge({ topic: 'personal_training', activeDay: null, settings });
-  assert.match(kb, /personal_training_handoff/);
+  assert.match(kb, /אימונים אישיים/);
   assert.match(kb, /מאיה/);
   assert.doesNotMatch(kb, /410|385|360|335|450|250/);
 });

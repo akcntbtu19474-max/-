@@ -295,8 +295,8 @@ export function KpiCard({
   onClick,
 }: {
   label: string;
-  value: string | number;
-  sublabel?: string;
+  value: ReactNode;
+  sublabel?: ReactNode;
   icon?: LucideIcon;
   tone?: 'default' | 'teal' | 'emerald' | 'amber' | 'red' | 'blue' | 'violet';
   size?: 'sm' | 'md';
@@ -355,7 +355,7 @@ export function KpiCard({
           {value}
         </div>
         {sublabel && (
-          <p className="text-[11px] text-slate-400 mt-1.5 leading-snug truncate">{sublabel}</p>
+          <div className="text-[11px] text-slate-400 mt-1.5 leading-snug truncate">{sublabel}</div>
         )}
       </div>
     </div>

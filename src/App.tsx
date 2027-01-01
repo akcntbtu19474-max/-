@@ -108,6 +108,9 @@ const DEFAULT_WA_STATE: WhatsAppState = {
   lastInboundMessageAt: null,
   pendingQueueCount: 0,
   uptimeSeconds: 0,
+  connectedSinceAt: null,
+  connectedDurationSeconds: null,
+  serverStartedAt: null,
 };
 
 export default function App() {

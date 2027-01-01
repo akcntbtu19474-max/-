@@ -25,7 +25,6 @@ import type { AnalyticsSummary, DashboardSummary } from '../../shared/types.ts';
 import { api } from '../lib/api.ts';
 import {
   formatDateTime,
-  formatUptime,
   getCategoryLabel,
   getWhatsAppStatusLabel,
 } from '../lib/formatters.ts';
@@ -38,6 +37,7 @@ import {
   TopicsBreakdownChart,
   WeeklyActivityChart,
 } from './Charts.tsx';
+import { LiveUptimeDisplay } from './LiveUptimeTimer.tsx';
 import type { NavSection } from './Sidebar.tsx';
 import {
   EmptyState,
@@ -219,8 +219,18 @@ export function DashboardView({
                 בוט: {summary.botActive ? 'פעיל ועונה אוטומטית' : 'מושהה'}
               </span>
               <span className="text-slate-600" aria-hidden="true">·</span>
-              <span className={waConnected ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-medium'}>
-                WhatsApp: {getWhatsAppStatusLabel(summary.whatsapp.status)}
+              <span className="inline-flex items-center gap-1.5 text-slate-300">
+                <span className={waConnected && summary.whatsapp.isSocketOpen ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-medium'}>
+                  WhatsApp: {getWhatsAppStatusLabel(summary.whatsapp.status)}
+                </span>
+                {waConnected && summary.whatsapp.isSocketOpen && summary.whatsapp.connectedSinceAt && (
+                  <LiveUptimeDisplay
+                    startIso={summary.whatsapp.connectedSinceAt}
+                    isActive={true}
+                    variant="inline"
+                    tone="emerald"
+                  />
+                )}
               </span>
               <span className="text-slate-600" aria-hidden="true">·</span>
               <span className={summary.geminiConfigured ? 'text-sky-200' : 'text-amber-300'}>
@@ -237,8 +247,15 @@ export function DashboardView({
                 Arbox: {getArboxLabel(ext?.arboxStatus)}
               </span>
               <span className="text-slate-600" aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums text-slate-400">
-                שרת: {formatUptime(ext?.serverUptimeSeconds ?? summary.whatsapp.uptimeSeconds)}
+              <span className="inline-flex items-center gap-1.5 text-slate-400">
+                <span>שרת:</span>
+                <LiveUptimeDisplay
+                  startIso={summary.whatsapp.serverStartedAt}
+                  isActive={Boolean(summary.whatsapp.serverStartedAt)}
+                  inactiveLabel="לא ידוע"
+                  variant="inline"
+                  tone="sky"
+                />
               </span>
             </div>
           </div>

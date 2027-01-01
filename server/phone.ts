@@ -122,7 +122,7 @@ export function maskPhoneForLog(raw: string | null | undefined): string {
 export function maskPhonesInText(text: string): string {
   if (!text) return '';
   return text.replace(
-    /(?:\+972|00972|972|05\d)[-\s]?\d{2,3}[-\s]?\d{3}[-\s]?\d{3,4}|\+\d{9,15}/g,
+    /(?:\+972|00972|972)[-\s]?\d{1,2}[-\s]?\d{3}[-\s]?\d{4}|05\d[-\s]?\d{3}[-\s]?\d{4}|\+\d{9,15}/g,
     (match) => maskPhoneForLog(match)
   );
 }

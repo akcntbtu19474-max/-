@@ -131,6 +131,9 @@ export interface ConversationStateRecord {
   activePlan?: string | null;
   trialLinkSent?: boolean;
   trialLinkSentAt?: string | null;
+  lastScheduleImageSentAt?: string | null;
+  lastScheduleImageMessageId?: string | null;
+  lastScheduleImageCount?: number;
   lastBotReplies?: string[];
   answeredTopics?: string[];
   customerGoal?: string | null;
@@ -359,6 +362,9 @@ export interface WhatsAppState {
   lastInboundMessageAt: string | null;
   pendingQueueCount: number;
   uptimeSeconds: number;
+  connectedSinceAt?: string | null;
+  connectedDurationSeconds?: number | null;
+  serverStartedAt?: string | null;
   serverInstanceId?: string;
   serverCheckedAt?: string;
 }

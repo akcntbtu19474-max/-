@@ -20,6 +20,13 @@ import {
   waitUntilPreTypingDelay,
 } from './typingPresence.ts';
 import {
+  detectScheduleImageRequest,
+  loadScheduleImageAsset,
+  pickScheduleImageCaption,
+  SCHEDULE_IMAGE_SEND_FAILURE_NOTICE,
+  shouldSkipScheduleImageForDedup,
+} from './scheduleImage.ts';
+import {
   dispatchToAllManagers,
   flushPendingManagerAlerts,
   formatEnhancedHandoffContext,
@@ -51,6 +58,7 @@ import {
   markPendingActionStatus,
   recordFailedReplyFingerprint,
   resolveTurnContext,
+  type ResolvedTurnContext,
   updateStateFromBotReply,
 } from './conversationState.ts';
 import {
@@ -121,6 +129,7 @@ import {
   recordTemplateSendLog,
 } from './studioDb.ts';
 import type {
+  ConversationStateRecord,
   HandoffAlertRecord,
   HealthDimension,
   HealthDimensionStatus,
@@ -622,6 +631,11 @@ function removeAuthDatabaseFiles(authDbPath = WA_AUTH_DB_PATH): void {
 export interface WhatsAppTransport {
   ownJid?: string | null;
   sendText: (jid: string, text: string) => Promise<{ key?: { id?: string | null } } | undefined>;
+  sendImage?: (
+    jid: string,
+    image: Buffer,
+    options: { mimetype: 'image/jpeg' | 'image/png' | 'image/webp'; caption?: string; fileName?: string }
+  ) => Promise<{ key?: { id?: string | null } } | undefined>;
   sendPresence?: (jid: string, presence: 'composing' | 'paused') => Promise<void>;
   downloadAudio: (msg: WAMessage) => Promise<Buffer>;
 }
@@ -753,6 +767,7 @@ export class WhatsAppManager {
   private conversationEpochs = new Map<string, number>();
   private activeAbortControllers = new Map<string, AbortController>();
   private inFlightMessageIds = new Set<string>();
+  private inFlightScheduleImages = new Set<string>();
   private typingPresence = new TypingPresenceController({
     onEvent: (event, meta) => {
       if (event === 'composing_failed') {
@@ -867,6 +882,15 @@ export class WhatsAppManager {
       lastInboundMessageAt: meta.lastInboundMessageAt,
       pendingQueueCount: this.getPendingQueueCount(),
       uptimeSeconds: Math.floor((Date.now() - SERVER_STARTED_AT_MS) / 1000),
+      connectedSinceAt:
+        effectiveStatus === 'connected' && isSocketOpen && this.connectedSinceMs > 0
+          ? new Date(this.connectedSinceMs).toISOString()
+          : null,
+      connectedDurationSeconds:
+        effectiveStatus === 'connected' && isSocketOpen && this.connectedSinceMs > 0
+          ? Math.max(0, Math.floor((Date.now() - this.connectedSinceMs) / 1000))
+          : null,
+      serverStartedAt: new Date(SERVER_STARTED_AT_MS).toISOString(),
       serverInstanceId: SERVER_INSTANCE_ID,
       serverCheckedAt: new Date().toISOString(),
     };
@@ -2137,6 +2161,7 @@ export class WhatsAppManager {
             }
 
             if (this.manualDisconnect) {
+              this.connectedSinceMs = 0;
               recordWaDisconnectEvent('ניתוק ידני על ידי המנהל', classified.code, false);
               this.setState({
                 status: 'manual_disconnect',
@@ -2148,6 +2173,7 @@ export class WhatsAppManager {
               return;
             }
 
+            this.connectedSinceMs = 0;
             if (!this.disconnectedSinceMs) {
               this.disconnectedSinceMs = Date.now();
             }
@@ -2305,6 +2331,7 @@ export class WhatsAppManager {
       const classified = classifyDisconnectError(null, [errCode, rawErr].filter(Boolean).join(' '));
       const message = sanitizeLogText(rawErr);
       this.logLine('error', 'connect_failed', `category=${classified.category} msg=${message}`);
+      this.connectedSinceMs = 0;
       if (!this.manualDisconnect && !this.shuttingDown && !this.nonRecoverableStop && this.hasSavedAuthFile()) {
         if (!this.disconnectedSinceMs) {
           this.disconnectedSinceMs = Date.now();
@@ -2358,6 +2385,7 @@ export class WhatsAppManager {
     this.reconnectAttempts = 0;
     this.consecutiveRestartRequiredCount = 0;
     this.consecutiveProbeFailures = 0;
+    this.connectedSinceMs = 0;
     this.disconnectedSinceMs = 0;
 
     updateWaConnectionMeta({
@@ -2401,6 +2429,7 @@ export class WhatsAppManager {
     this.reconnectAttempts = 0;
     this.consecutiveRestartRequiredCount = 0;
     this.consecutiveProbeFailures = 0;
+    this.connectedSinceMs = 0;
     this.disconnectedSinceMs = 0;
 
     updateWaConnectionMeta({
@@ -2470,6 +2499,18 @@ export class WhatsAppManager {
           sock.sendMessage(jid, { text }),
           this.sendTimeoutMs,
           'WA_SEND_MESSAGE'
+        );
+      },
+      sendImage: async (jid, image, options) => {
+        return withTimeout(
+          sock.sendMessage(jid, {
+            image,
+            mimetype: options.mimetype,
+            ...(options.caption ? { caption: options.caption } : {}),
+            ...(options.fileName ? { fileName: options.fileName } : {}),
+          }),
+          Math.max(this.sendTimeoutMs, 15_000),
+          'WA_SEND_IMAGE'
         );
       },
       sendPresence: async (jid: string, presence: 'composing' | 'paused') => {
@@ -3824,7 +3865,7 @@ export class WhatsAppManager {
           pendingAction: fastMatch.pendingActionToSet,
         };
       }
-      const nextState = updateStateFromBotReply(
+      let nextState = updateStateFromBotReply(
         workingState,
         reply,
         fastMatch.questionType ?? null,
@@ -3841,6 +3882,24 @@ export class WhatsAppManager {
       });
       this.setBatchMessagesStatus(batch.items, 'sent');
       dbWriteMs += Date.now() - wT1;
+
+      // Send untouched original weekly schedule image when customer asks about schedule/classes/days
+      const schedImgRes = await this.trySendScheduleImage({
+        batch,
+        transport,
+        userText: combinedText,
+        resolved,
+        state: nextState,
+        fastReplyIntent: fastMatch.intent,
+        accompanyingTextReply: true,
+        epochAtStart,
+        signal: fastAbortController.signal,
+        inboundMessageId: lastSavedMsgId,
+      });
+      if (schedImgRes.updatedState) {
+        nextState = schedImgRes.updatedState;
+        saveConversationState(nextState);
+      }
 
       const endMs = Date.now();
       const totalProcessMs = endMs - processingStartMs;
@@ -3941,24 +4000,37 @@ export class WhatsAppManager {
       }
 
       let safeAiReply = sanitizeCustomerFacingReply(genResult.reply);
-      safeAiReply = replaceEmDashesPreservingUrls(
-        applyUnifiedQualityGate(safeAiReply, {
-          userMessage: combinedText,
-          engine: genResult.isFallback ? 'fallback' : 'gemini',
-          resolved,
-          previousBotReplies: resolved.nextState.lastBotReplies,
-          answeredTopics: resolved.nextState.answeredTopics,
-          shownFullPricing: resolved.nextState.shownFullPricing,
-        }).text
-      );
+      const geminiGateResult = applyUnifiedQualityGate(safeAiReply, {
+        userMessage: combinedText,
+        engine: genResult.isFallback ? 'fallback' : 'gemini',
+        resolved,
+        previousBotReplies: resolved.nextState.lastBotReplies,
+        answeredTopics: resolved.nextState.answeredTopics,
+        shownFullPricing: resolved.nextState.shownFullPricing,
+      });
+      safeAiReply = replaceEmDashesPreservingUrls(geminiGateResult.text);
       const aiQa = validateReplyQuality({
         reply: safeAiReply,
         previousBotReplies: resolved.nextState.lastBotReplies,
         optOutRequested: Boolean(resolved.nextState.optOutRequested || resolved.isOptOutRequested),
         userMessage: combinedText,
       });
-      if (!aiQa.ok) {
-        this.logLine('warn', 'gemini_reply_qa_blocked', aiQa.blockedReasons.join('; '));
+      if (!aiQa.ok || !geminiGateResult.relevanceGate.ok) {
+        const blockDetails = [
+          ...aiQa.blockedReasons,
+          ...geminiGateResult.relevanceGate.issues,
+        ]
+          .filter(Boolean)
+          .join('; ');
+        this.logLine('warn', 'gemini_reply_qa_blocked', blockDetails);
+        logActivity({
+          category: 'bot_action',
+          level: 'warning',
+          title: 'אירוע איכות: relevance_failed (gemini)',
+          details: blockDetails || 'quality_gate_blocked',
+          conversationId: batch.conversationId,
+        });
+        resolved.nextState = recordFailedReplyFingerprint(resolved.nextState, safeAiReply);
         safeAiReply = replaceEmDashesPreservingUrls(
           buildSafeContextualFallback(resolved, combinedText, {
             freezeStatusSummary,
@@ -3988,7 +4060,7 @@ export class WhatsAppManager {
       if (sentWaId) markWaMessageProcessed(sentWaId);
 
       const wT1 = Date.now();
-      const nextState = updateStateFromBotReply(
+      let nextState = updateStateFromBotReply(
         resolved.nextState,
         safeAiReply,
         genResult.questionType ?? null
@@ -4004,6 +4076,23 @@ export class WhatsAppManager {
       });
       this.setBatchMessagesStatus(batch.items, 'sent');
       dbWriteMs += Date.now() - wT1;
+
+      const schedImgRes = await this.trySendScheduleImage({
+        batch,
+        transport,
+        userText: combinedText,
+        resolved,
+        state: nextState,
+        fastReplyIntent: null,
+        accompanyingTextReply: true,
+        epochAtStart,
+        signal: abortController.signal,
+        inboundMessageId: lastSavedMsgId,
+      });
+      if (schedImgRes.updatedState) {
+        nextState = schedImgRes.updatedState;
+        saveConversationState(nextState);
+      }
 
       const endMs = Date.now();
       const totalProcessMs = endMs - processingStartMs;
@@ -4071,6 +4160,174 @@ export class WhatsAppManager {
       if (this.activeAbortControllers.get(batch.conversationId) === abortController) {
         this.activeAbortControllers.delete(batch.conversationId);
       }
+    }
+  }
+
+  /**
+   * Sends the untouched original weekly training schedule image when requested,
+   * with strict deduplication (in-flight lock + message ID + cooldown window),
+   * full takeover/block/botActive/abort guards, and honest failure reporting.
+   */
+  private async trySendScheduleImage(params: {
+    batch: PendingBatchState;
+    transport: WhatsAppTransport;
+    userText: string;
+    resolved: ResolvedTurnContext;
+    state: ConversationStateRecord;
+    fastReplyIntent: string | null;
+    accompanyingTextReply: boolean;
+    epochAtStart: number;
+    signal: AbortSignal;
+    inboundMessageId: string | null;
+  }): Promise<{
+    attempted: boolean;
+    sent: boolean;
+    skippedReason?: string;
+    error?: string;
+    updatedState?: ConversationStateRecord;
+  }> {
+    const decision = detectScheduleImageRequest({
+      userText: params.userText,
+      resolved: params.resolved,
+      fastReplyIntent: params.fastReplyIntent,
+    });
+    if (!decision.shouldSend) {
+      return { attempted: false, sent: false, skippedReason: decision.reason };
+    }
+
+    const convId = params.batch.conversationId;
+    if (isPhoneBlocked(params.batch.phone)) {
+      return { attempted: false, sent: false, skippedReason: 'blocked' };
+    }
+    if (isConversationManualTakeover(convId)) {
+      return { attempted: false, sent: false, skippedReason: 'manual_takeover' };
+    }
+    if (!getBotSettings().isActive) {
+      return { attempted: false, sent: false, skippedReason: 'bot_inactive' };
+    }
+    const epochNow = this.conversationEpochs.get(convId) ?? 0;
+    if (params.signal.aborted || epochNow !== params.epochAtStart) {
+      return { attempted: false, sent: false, skippedReason: 'aborted_or_superseded' };
+    }
+    if (this.inFlightScheduleImages.has(convId)) {
+      return { attempted: false, sent: false, skippedReason: 'in_flight_duplicate' };
+    }
+
+    // Re-read durable state so parallel fastReply/Gemini paths observe any prior send immediately
+    const latestState = getConversationState(convId, params.batch.phone);
+    const dedupState = {
+      lastScheduleImageSentAt:
+        latestState.lastScheduleImageSentAt ?? params.state.lastScheduleImageSentAt ?? null,
+      lastScheduleImageMessageId:
+        latestState.lastScheduleImageMessageId ?? params.state.lastScheduleImageMessageId ?? null,
+    };
+    const dedup = shouldSkipScheduleImageForDedup({
+      state: dedupState,
+      inboundMessageId: params.inboundMessageId,
+      isExplicitRepeatRequest: decision.isExplicitRepeatRequest,
+      isExplicitImageRequest: decision.isExplicitImageRequest,
+    });
+    if (dedup.skip) {
+      this.logLine('info', 'schedule_image_skipped_dedup', `reason=${dedup.reason} conv=${maskPhoneForLog(params.batch.phone)}`);
+      return { attempted: false, sent: false, skippedReason: dedup.reason ?? 'dedup' };
+    }
+
+    if (typeof params.transport.sendImage !== 'function') {
+      this.logLine('warn', 'schedule_image_transport_missing', `conv=${maskPhoneForLog(params.batch.phone)}`);
+      return { attempted: false, sent: false, skippedReason: 'transport_no_send_image' };
+    }
+
+    this.inFlightScheduleImages.add(convId);
+    try {
+      const asset = loadScheduleImageAsset();
+      const caption = pickScheduleImageCaption({
+        seed: (params.state.lastScheduleImageCount ?? 0) + (params.state.turnCount ?? 0),
+        accompanyingTextReply: params.accompanyingTextReply,
+        lastBotReplies: params.state.lastBotReplies,
+      });
+
+      // Final eligibility check right before sending image bytes
+      if (isPhoneBlocked(params.batch.phone) || isConversationManualTakeover(convId) || !getBotSettings().isActive || params.signal.aborted) {
+        return { attempted: false, sent: false, skippedReason: 'ineligible_before_image_send' };
+      }
+
+      const imgStartMs = Date.now();
+      const sentImg = await params.transport.sendImage(convId, asset.buffer, {
+        mimetype: asset.mimetype,
+        caption,
+        fileName: asset.fileName,
+      });
+      const imgSendMs = Date.now() - imgStartMs;
+      const sentImgId = sentImg?.key?.id || null;
+      if (sentImgId) markWaMessageProcessed(sentImgId);
+
+      const sentAtIso = new Date().toISOString();
+      const updatedState: ConversationStateRecord = {
+        ...params.state,
+        lastScheduleImageSentAt: sentAtIso,
+        lastScheduleImageMessageId: params.inboundMessageId ?? params.state.lastScheduleImageMessageId ?? null,
+        lastScheduleImageCount: (latestState.lastScheduleImageCount ?? params.state.lastScheduleImageCount ?? 0) + 1,
+      };
+      saveConversationState(updatedState);
+      insertMessage({
+        waMessageId: sentImgId,
+        conversationId: convId,
+        direction: 'outbound',
+        senderType: 'bot',
+        content: `[תמונת מערכת אימונים] ${caption}`,
+        processingStatus: 'sent',
+      });
+
+      this.logLine(
+        'info',
+        'schedule_image_sent',
+        `reason=${decision.reason} mime=${asset.mimetype} bytes=${asset.sizeBytes} sha256=${asset.sha256.slice(0, 12)} ms=${imgSendMs}`
+      );
+      logActivity({
+        category: 'bot_action',
+        level: 'info',
+        title: `נשלחה תמונת מערכת האימונים ל-${params.batch.contactName}`,
+        details: `${caption} | סיבה: ${decision.reason} · ${Math.round(asset.sizeBytes / 1024)}KB`,
+        conversationId: convId,
+      });
+
+      return { attempted: true, sent: true, updatedState };
+    } catch (err: unknown) {
+      const errMsg = sanitizeLogText(err instanceof Error ? err.message : String(err));
+      this.logLine('error', 'schedule_image_send_failed', `conv=${maskPhoneForLog(params.batch.phone)} err=${errMsg}`);
+      logActivity({
+        category: 'error',
+        level: 'error',
+        title: `כשל בשליחת תמונת מערכת האימונים ל-${params.batch.contactName}`,
+        details: errMsg,
+        conversationId: convId,
+      });
+
+      // Be 100% honest with the customer: NEVER claim the image was sent!
+      if (!isConversationManualTakeover(convId) && !isPhoneBlocked(params.batch.phone) && !params.signal.aborted) {
+        try {
+          const fallbackSent = await params.transport.sendText(convId, SCHEDULE_IMAGE_SEND_FAILURE_NOTICE);
+          const fbWaId = fallbackSent?.key?.id || null;
+          if (fbWaId) markWaMessageProcessed(fbWaId);
+          insertMessage({
+            waMessageId: fbWaId,
+            conversationId: convId,
+            direction: 'outbound',
+            senderType: 'bot',
+            content: SCHEDULE_IMAGE_SEND_FAILURE_NOTICE,
+            processingStatus: 'sent',
+          });
+        } catch (fbErr: unknown) {
+          this.logLine(
+            'error',
+            'schedule_image_failure_notice_failed',
+            sanitizeLogText(fbErr instanceof Error ? fbErr.message : String(fbErr))
+          );
+        }
+      }
+      return { attempted: true, sent: false, error: errMsg };
+    } finally {
+      this.inFlightScheduleImages.delete(convId);
     }
   }
 

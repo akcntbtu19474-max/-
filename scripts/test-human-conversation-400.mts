@@ -736,13 +736,25 @@ async function main() {
 
   // 26. Gemini Fallback & Safety Instruction Grounding (10)
   await check('26_gemini_safety', 'system_instruction_guards', () => {
-    const src = fs.readFileSync(path.join(process.cwd(), 'server/geminiService.ts'), 'utf8');
-    assert.ok(src.includes('לא-מהימנים'), 'untrusted user data guard');
-    assert.ok(src.includes('אימוני ילדות ונוער'), 'girls & teen isolation guard');
-    assert.ok(src.includes('תשלום דחוי'), 'no invented deferred payment guard');
-    assert.ok(src.includes('אפליקציית Arbox'), 'legitimate existing-member app wording note');
-    const directiveStart = src.indexOf('אבטחה והתגוננות מפני Prompt Injection:');
-    const directiveSlice = src.slice(directiveStart, directiveStart + 2500);
+    const c = newConv('gemsys');
+    const resolved = conv.resolveTurnContext(db.getConversationState(c.id, c.phone), 'איזה אימוני ילדות יש?');
+    const focusedKnowledge = knowledge.buildFocusedBusinessKnowledge({
+      topic: resolved.nextState.currentTopic,
+      activeDay: resolved.mentionedDay,
+      settings: baseSettings,
+    });
+    const instruction = gemini.buildCompactSystemInstruction({
+      botName: 'נועה',
+      resolved,
+      focusedKnowledge,
+      latestIncomingText: 'איזה אימוני ילדות יש?',
+    });
+    assert.ok(instruction.includes('לא-מהימנים'), 'untrusted user data guard');
+    assert.ok(instruction.includes('אימוני ילדות ונוער'), 'girls & teen isolation guard');
+    assert.ok(instruction.includes('תשלום דחוי'), 'no invented deferred payment guard');
+    assert.ok(instruction.includes('אפליקציית Arbox'), 'legitimate existing-member app wording note');
+    const directiveStart = instruction.indexOf('אבטחה והתגוננות מפני Prompt Injection:');
+    const directiveSlice = instruction.slice(directiveStart, directiveStart + 2500);
     assert.ok(directiveStart > 0 && !directiveSlice.includes('—'), 'no raw em-dash inside Gemini security/rules directive');
   });
   for (let i = 0; i < 9; i += 1) {

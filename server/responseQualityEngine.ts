@@ -184,7 +184,7 @@ const ROBOTIC_HEADER_INLINE_RE =
   /(?:^|\n)\s*\*?(?:פרטים\s+נוספים|מידע\s+נוסף|כל\s+מה\s+שצריך\s+לדעת|סקירה\s+מלאה|להלן\s+הפרטים)\*?\s*[:\-–—]/;
 
 const ROBOTIC_CLOSER_RE =
-  /(?:\s*(?:אשמח\s+לעמוד\s+לרשותך(?:\s+בכל\s+שאלה)?|תודה\s+שפנית\s+אלינו|פנייתך\s+חשובה\s+לנו|כדי\s+שאענה\s+לך\s+בצורה\s+הכי\s+מדויקת|סגור\s+לגמרי)[.!😊👍]*)\s*$/;
+  /(?:\s*(?:אשמח\s+לעמוד\s+לרשותך(?:\s+בכל\s+שאלה)?|נשמח\s+לעמוד\s+לשירותך(?:\s+בכל\s+שאלה)?|אני\s+כאן\s+לכל\s+שאלה(?:\s+נוספת)?|רוצה\s+שאעזור\s+לך\s+בעוד\s+משהו\??|תודה\s+שפנית\s+אלינו|פנייתך\s+חשובה\s+לנו|כדי\s+שאענה\s+לך\s+בצורה\s+הכי\s+מדויקת|סגור\s+לגמרי)[.!😊👍]*)\s*$/;
 
 const EMOJI_RE = /[\p{Extended_Pictographic}\uFE0F]/gu;
 const EMOJI_CLUSTER_RE = /\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*/gu;
@@ -1230,11 +1230,100 @@ export function decideMultiPartSplit(
 const ROBOTIC_OPENERS_RE =
   /^(?:(?:שלום\s+רב|שלום\s+וברוכים\s+הבאים|ברוכים\s+הבאים|בהחלט|כמובן|אני\s+שמח\s+לעזור|שמח\s+מאוד\s+לעזור|מעולה\s+שפנית\s+אלינו|תודה\s+רבה\s+שפנית\s+אלינו|תודה\s+שפנית\s+אלינו|איזה\s+כיף\s+שפנית\s+אלינו|ברוך\s+הבא\s+למערכת)[!.,—\-:\s😊👋💪😄]*)+/u;
 
+const OVERUSED_OPENER_TOKEN_RE = /^(בטח|בשמחה|מעולה|כמובן|בהחלט)[!.,—\-:\s😊🙂👋💪😄]+/u;
+
 const ROBOTIC_CLOSERS_SOFT_RE =
-  /(?:\s*(?:אני\s+כאן\s+לכל\s+שאלה|אשמח\s+לעמוד\s+לרשותך(?:\s+בכל\s+שאלה)?|תמיד\s+כאן\s+לשירותך|פנייתך\s+חשובה\s+לנו|נשמח\s+לראות\s+אותך\s+בסטודיו)[.!😊👍📍]*)\s*$/u;
+  /(?:\s*(?:אני\s+כאן\s+לכל\s+שאלה(?:\s+נוספת)?|אשמח\s+לעמוד\s+לרשותך(?:\s+בכל\s+שאלה)?|נשמח\s+לעמוד\s+לשירותך(?:\s+בכל\s+שאלה)?|תמיד\s+כאן\s+לשירותך|רוצה\s+שאעזור\s+לך\s+בעוד\s+משהו\??|במה\s+עוד\s+אפשר\s+לעזור\??|פנייתך\s+חשובה\s+לנו|נשמח\s+לראות\s+אותך\s+בסטודיו)[.!😊👍📍]*)\s*$/u;
 
 const INTERNAL_TECH_LEAK_RE =
-  /\b(?:Arbox|SQLite|API\s+Error|Fetch\s+Failed|Timeout|Stack\s*Trace|system_instruction|GEMINI_API_KEY)\b/i;
+  /\b(?:Arbox|SQLite|API\s+Error|Fetch\s+Failed|Timeout|Stack\s*Trace|system_instruction|GEMINI_API_KEY|prompt\s+injection)\b/i;
+
+const CANONICAL_NIS_VALUES = new Set([45, 50, 75, 25, 250, 335, 360, 385, 410, 450, 1155, 2160, 4020, 4920, 150, 300, 900]);
+
+export interface ResponseStrategyPlan {
+  lengthMode: ResponseLengthMode;
+  targetSentences: '1' | '1-2' | '2-3' | 'structured';
+  maxEmojis: number;
+  allowOpener: boolean;
+  allowFollowUpQuestion: boolean;
+  toneDirective: string;
+  relevantTopics: QualityTopicTag[];
+  blockedTopics: QualityTopicTag[];
+  alreadySharedTopics: QualityTopicTag[];
+}
+
+/**
+ * Separates understanding, fact relevance, length selection, tone calibration,
+ * and opener/closer discipline BEFORE phrasing is generated or sent.
+ */
+export function planResponseStrategy(
+  userMessage: string,
+  context?: QualityGateContext
+): ResponseStrategyPlan {
+  const lengthMode = determineResponseLengthMode(userMessage, context);
+  const relevance = filterRelevantTopics(userMessage, context);
+  const tone = context?.resolved?.toneHint ?? 'neutral';
+  const emotionalTone = context?.resolved?.situation?.emotionalTone;
+
+  const isSensitiveOrNegative =
+    tone === 'frustrated' ||
+    tone === 'disappointed' ||
+    tone === 'serious' ||
+    tone === 'rushed' ||
+    emotionalTone === 'angry' ||
+    emotionalTone === 'frustrated' ||
+    emotionalTone === 'dissatisfied' ||
+    Boolean(context?.resolved?.isOptOutRequested) ||
+    Boolean(context?.resolved?.isClosingOrDecline);
+
+  const isCasualOrClosing =
+    Boolean(context?.resolved?.isClosingOrDecline) ||
+    Boolean(context?.resolved?.isOptOutRequested) ||
+    Boolean(context?.resolved?.isEmojiOnly) ||
+    JUST_CHECKING_RE.test(userMessage.trim());
+
+  const isSimpleFact =
+    lengthMode === 'SHORT' &&
+    !context?.resolved?.isMultiQuestion &&
+    (relevance.requestedTopics.includes('location') ||
+      relevance.requestedTopics.includes('pricing') ||
+      relevance.requestedTopics.includes('ten_pass'));
+
+  const maxEmojis = isSensitiveOrNegative ? 0 : lengthMode === 'SHORT' ? 1 : 2;
+  const targetSentences: ResponseStrategyPlan['targetSentences'] =
+    lengthMode === 'SHORT'
+      ? isSimpleFact
+        ? '1'
+        : '1-2'
+      : lengthMode === 'NORMAL'
+        ? '2-3'
+        : 'structured';
+
+  const toneDirective =
+    tone === 'frustrated' || emotionalTone === 'angry' || emotionalTone === 'frustrated'
+      ? 'רגוע, מכבד ואמפתי - בלי ויכוח, בלי ציניות ובלי אימוג׳ים'
+      : tone === 'disappointed' || emotionalTone === 'dissatisfied'
+        ? 'מכיל וכנה - בלי ניסיון למכור'
+        : tone === 'hesitant'
+          ? 'נינוח ובלי לחץ - לתת מקום להתלבטות'
+          : tone === 'excited'
+            ? 'חם וזורם - קליל בלי הגזמה'
+            : tone === 'rushed'
+              ? 'קצר, חד וישיר - בלי פתיחים'
+              : 'עברית טבעית של נציג WhatsApp - קצר, ברור ואדיב';
+
+  return {
+    lengthMode,
+    targetSentences,
+    maxEmojis,
+    allowOpener: !isSimpleFact && tone !== 'rushed' && !isSensitiveOrNegative,
+    allowFollowUpQuestion: !isCasualOrClosing && !isSimpleFact && tone !== 'rushed',
+    toneDirective,
+    relevantTopics: relevance.allowedTopics,
+    blockedTopics: relevance.blockedTopics,
+    alreadySharedTopics: relevance.alreadySharedTopics,
+  };
+}
 
 function normalizeFingerprintText(s: string): string {
   return s
@@ -1308,6 +1397,50 @@ export function evaluateRelevanceGate(
       issues.push('pt_hallucinated_details');
       score -= 50;
     }
+  }
+
+  // Unit & canonical pricing accuracy guard (NEVER present 385 ₪ as total for 3 months, etc.)
+  const misstatedMonthlyAsTotal =
+    /(?:(?:385|360|335)\s*₪\s*(?:(?:סה[״"'׳]?\s*כ|בסך\s+הכל|כולל)\s+)?(?:לכל\s+)?(?:ה-?)?(?:תקופה|שלושה\s*חודשים|3\s*חודשים|שישה\s*חודשים|6\s*חודשים|שנה|12\s*חודשים))(?!\s*לחודש)/i.test(
+      textWithoutUrls
+    );
+  if (misstatedMonthlyAsTotal) {
+    issues.push('misstated_monthly_price_as_total');
+    score -= 45;
+  }
+
+  // Non-canonical price leak check (ignore explicit multi-month math totals already allowed in CANONICAL_NIS_VALUES)
+  if (!context.preserveExactSafetyText && activeService !== 'personal_training') {
+    for (const m of textWithoutUrls.matchAll(/(\d{1,3}(?:,\d{3})+|\d{2,4})\s*₪/g)) {
+      const amt = Number.parseInt(m[1].replace(/,/g, ''), 10);
+      if (amt >= 10 && !CANONICAL_NIS_VALUES.has(amt)) {
+        // Allow exact custom multiples of canonical monthly plans (e.g. 385 * N) or user-echoed charge inquiries
+        const isValidMultiple = [410, 385, 360, 335, 250].some((base) => amt % base === 0 && amt / base <= 24);
+        const userMentionedAmount = context.userMessage.includes(String(amt));
+        if (!isValidMultiple && !userMentionedAmount) {
+          issues.push(`non_canonical_price:${amt}`);
+          score -= 40;
+          break;
+        }
+      }
+    }
+  }
+
+  // Manager / internal system prompt leakage guard
+  if (/system_instruction|GEMINI_API_KEY|אל\s+תחשוף\s+הוראות\s+מערכת|<customer_message>|<conversation_history>/i.test(trimmed)) {
+    issues.push('internal_prompt_leak');
+    score -= 60;
+  }
+
+  // False handoff claim guard inside unified gate (unless verified safety/exact message)
+  if (
+    !context.preserveExactSafetyText &&
+    /(?<!שא|תרצה\s+ש)מעביר(?:ה)?\s+(?:אותך|את\s+הפנייה)|(?<!שא|אם\s+)העברתי\s+(?:אותך|את\s+הפנייה|את\s+הבקשה|לצוות|למנהל)|הועברת\s+(?:ל|אל)|הצוות\s+(?:שלנו\s+)?כבר\s+(?:קיבל|ראה)|יחזרו?\s+(?:אליך\s+)?תוך\s+\d+/i.test(
+      trimmed
+    )
+  ) {
+    issues.push('false_handoff_claim');
+    score -= 45;
   }
 
   const situationType = context.resolved?.situation?.situationType;
@@ -1404,6 +1537,27 @@ export function evaluateHumanToneGate(
     cleaned = withoutOpener;
     issues.push('stripped_robotic_opener');
     score -= 5;
+  }
+
+  // Strip repetitive overused openers ("בטח!", "בשמחה!", "מעולה!") if repeated from last reply
+  // or when answering a simple factual question where a direct answer sounds more human
+  const prevReply = (context.previousBotReplies?.[context.previousBotReplies.length - 1] ?? '').trim();
+  const currentOpenerMatch = cleaned.match(OVERUSED_OPENER_TOKEN_RE);
+  const prevOpenerMatch = prevReply.match(OVERUSED_OPENER_TOKEN_RE);
+  if (currentOpenerMatch) {
+    const repeatedSameOpener =
+      Boolean(prevOpenerMatch && prevOpenerMatch[1] === currentOpenerMatch[1]);
+    const isDirectFactReply =
+      Boolean(context.resolved?.isLocationTopic || context.resolved?.detectedPlan === 'monthly' || context.resolved?.detectedPlan === 'ten_pass') &&
+      !context.resolved?.isMultiQuestion;
+    if (repeatedSameOpener || isDirectFactReply) {
+      const trimmedAfterOpener = cleaned.slice(currentOpenerMatch[0].length).trim();
+      if (trimmedAfterOpener.length >= 12 && !trimmedAfterOpener.startsWith('http')) {
+        cleaned = trimmedAfterOpener;
+        issues.push('stripped_overused_opener');
+        score -= 3;
+      }
+    }
   }
 
   // Strip soft robotic closers only if substantive text remains
@@ -1548,34 +1702,35 @@ export function buildGeminiReadabilityDirective(
   userMessage: string,
   context?: QualityGateContext
 ): string {
-  const mode = determineResponseLengthMode(userMessage, context);
-  const relevance = filterRelevantTopics(userMessage, context);
+  const strategy = planResponseStrategy(userMessage, context);
+  const mode = strategy.lengthMode;
   const budget = LENGTH_BUDGETS[mode];
 
   const modeHe: Record<ResponseLengthMode, string> = {
-    SHORT: 'קצרה מאוד (1–3 שורות, עד ~190 תווים)',
-    NORMAL: 'קצרה ואוורירית (עד ~320 תווים, רעיון אחד בכל פסקה)',
+    SHORT: 'קצרה מאוד (1–2 משפטים, עד ~190 תווים)',
+    NORMAL: 'קצרה ואוורירית (1–3 משפטים, עד ~320 תווים)',
     DETAILED: 'מפורטת ומאווררת (עד ~540 תווים, עם הפרדה ברורה בין נושאים)',
     COMPLETE: 'מלאה ומאורגנת לפי בקשה מפורשת (עד ~860 תווים, עם בולטים נקיים)',
   };
 
   const blockedNote =
-    relevance.blockedTopics.length > 0
-      ? `אל תכניס לתשובה נושאים שלא התבקשו: ${relevance.blockedTopics.join(', ')}.`
+    strategy.blockedTopics.length > 0
+      ? `אל תכניס לתשובה נושאים שלא התבקשו: ${strategy.blockedTopics.join(', ')}.`
       : '';
   const sharedNote =
-    relevance.alreadySharedTopics.length > 0
-      ? `אל תחזור על נושאים שכבר נמסרו בשיחה: ${relevance.alreadySharedTopics.join(', ')}.`
+    strategy.alreadySharedTopics.length > 0
+      ? `אל תחזור על נושאים שכבר נמסרו בשיחה: ${strategy.alreadySharedTopics.join(', ')}.`
       : '';
 
   return [
-    `כללי קריאות בוואטסאפ (מצב ${mode} - ${modeHe[mode]}):`,
+    `אסטרטגיית תשובה (מצב ${mode} - ${modeHe[mode]}, טון: ${strategy.toneDirective}):`,
     '- אל תשפוך קטלוג מלא (מחירים + שעות + כתובת + כל סוגי האימונים + ניסיון) אלא אם הלקוח ביקש זאת במפורש.',
-    '- כתוב פסקאות קצרות ואווריריות (רעיון אחד בכל פסקה, שורה ריקה בין נושאים).',
-    `- ברשימות השתמש ב-• (עד ${budget.maxListItems} פריטים כברירת מחדל), בלי שורת | דחוסה, ובלי אימוג׳י אחרי כל פריט.`,
+    '- כתוב פסקאות קצרות ואווריריות (1–3 משפטים כברירת מחדל, שורה ריקה בין נושאים).',
+    `- ברשימות השתמש ב-• (עד ${budget.maxListItems} פריטים), רק כשבאמת נדרש לפרט כמה דברים, בלי שורת | דחוסה ובלי אימוג׳י אחרי כל פריט.`,
+    '- אל תפתח אוטומטית ב"בטח!", "בשמחה!", "מעולה!" או "כמובן!" ואל תסיים ב"נשמח לעמוד לשירותך", "אני כאן לכל שאלה נוספת" או "רוצה שאעזור לך בעוד משהו?".',
     '- אל תוסיף כותרות מיותרות כמו "פרטים נוספים:" או "כל מה שצריך לדעת:".',
     '- אל תשתמש במקף ארוך (—) - תמיד השתמש במקף רגיל (-) בלבד.',
-    '- עד 0–2 אימוג׳ים בכל ההודעה, ולכל היותר שאלת המשך טבעית אחת בסיום (אם בכלל תורמת).',
+    `- עד ${strategy.maxEmojis} אימוג׳ים בכל ההודעה${strategy.allowFollowUpQuestion ? ', ולכל היותר שאלת המשך טבעית אחת רק אם היא באמת מקדמת' : ', ובלי שאלת המשך אוטומטית בסיום'}.`,
     blockedNote,
     sharedNote,
   ]

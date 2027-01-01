@@ -1523,7 +1523,7 @@ async function main() {
       assert.ok(s.includes('ראשון') && s.includes('שישי'));
     });
     check(D_BIZ, 'STUDIO_OVERVIEW_BLOCK identifies itself as סטודיו (לא חדר כושר)', () => {
-      assert.ok(knowledge.STUDIO_OVERVIEW_BLOCK.includes('סטודיו لا'.replace(' لا', '')) && knowledge.STUDIO_OVERVIEW_BLOCK.includes('סטודיו לאימונים — לא חדר כושר'));
+      assert.ok(knowledge.STUDIO_OVERVIEW_BLOCK.includes('סטודיו לאימונים - לא חדר כושר'));
     });
     check(D_BIZ, 'NEW_CUSTOMER_ONBOARDING_BLOCK mentions 50 NIS trial', () => {
       assert.ok(knowledge.NEW_CUSTOMER_ONBOARDING_BLOCK.includes('50'));

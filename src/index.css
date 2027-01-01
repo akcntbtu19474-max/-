@@ -179,6 +179,22 @@
   100% { background-position: -200% 0; }
 }
 
+@keyframes nl-tick {
+  0% { opacity: 0.45; transform: translateY(-2px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+.nl-tick {
+  display: inline-block;
+  animation: nl-tick 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nl-tick {
+    animation: none;
+  }
+}
+
 .nl-fade-in {
   animation: nl-fade-in var(--nl-dur-fast) ease-out both;
 }

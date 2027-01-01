@@ -333,23 +333,20 @@ async function main() {
       assert.ok(saved, 'Expected inserted message');
 
       let sentCount = 0;
-      const typingMock = (whatsappService as unknown as {
-        typingPresence: {
-          waitRemainingTypingTime: (args: unknown) => Promise<void>;
-          start: (jid: string, fn: unknown) => Promise<void>;
-          stop: (jid: string, fn: unknown) => Promise<void>;
-        };
-      }).typingPresence;
-      const origWait = typingMock.waitRemainingTypingTime.bind(typingMock);
-      typingMock.waitRemainingTypingTime = async () => {
-        // Flip manual takeover DURING typing sleep!
+      const presenceEvents: string[] = [];
+      const svcAny = whatsappService as unknown as {
+        waitPreTypingDelay: (earliestReceivedMs: number, signal?: AbortSignal) => Promise<{ waitedMs: number; aborted: boolean }>;
+        executeAutoReplyBatch: (batch: unknown, nowMs: number) => Promise<{ responseSource: string; skippedReason?: string }>;
+      };
+      const origWait = svcAny.waitPreTypingDelay.bind(whatsappService);
+      svcAny.waitPreTypingDelay = async () => {
+        // Flip manual takeover DURING typing delay!
         setConversationManualTakeover(convId, true);
+        return { waitedMs: 0, aborted: false };
       };
 
       try {
-        const res = await (whatsappService as unknown as {
-          executeAutoReplyBatch: (batch: unknown, nowMs: number) => Promise<{ responseSource: string; skippedReason?: string }>;
-        }).executeAutoReplyBatch(
+        const res = await svcAny.executeAutoReplyBatch(
           {
             conversationId: convId,
             phone: '972504445566',
@@ -361,7 +358,9 @@ async function main() {
                 sentCount += 1;
                 return { key: { id: 'should_not_send' } };
               },
-              sendPresence: async () => {},
+              sendPresence: async (_jid: string, presence: string) => {
+                presenceEvents.push(presence);
+              },
             },
             completionResolvers: [],
           },
@@ -370,8 +369,10 @@ async function main() {
         assert.equal(sentCount, 0, 'Must NOT send reply after takeover during typing delay');
         assert.equal(res.responseSource, 'skipped');
         assert.equal(getMessageProcessingStatus(saved.id), 'skipped_manual');
+        assert.ok(presenceEvents.includes('composing'), `Expected composing presence before abort, got ${JSON.stringify(presenceEvents)}`);
+        assert.ok(presenceEvents.includes('paused'), `Expected paused presence in finally, got ${JSON.stringify(presenceEvents)}`);
       } finally {
-        typingMock.waitRemainingTypingTime = origWait;
+        svcAny.waitPreTypingDelay = origWait;
       }
     });
 

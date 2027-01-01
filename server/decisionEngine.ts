@@ -1677,7 +1677,8 @@ export function evaluateConversationContinuity(params: {
 // 11. Safe Audit Logger (strictly redacts secrets & PII)
 // ---------------------------------------------------------------------------
 
-export { sanitizeLogText } from './logSanitizer.ts';
+import { sanitizeLogText } from './logSanitizer.ts';
+export { sanitizeLogText };
 
 // ---------------------------------------------------------------------------
 // 12. Central Decision Engine Entry Point

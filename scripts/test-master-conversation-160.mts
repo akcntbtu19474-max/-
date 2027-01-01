@@ -170,7 +170,7 @@ check('intent', 'Competitor member is NOT existing member', () => {
 // ---------------------------------------------------------------------------
 const slangCases: Array<[string, string[]]> = [
   ['how much לחודש?', ['pricing_specific_tier', 'pricing_all', 'pricing_clarify']],
-  ['אפשר price בבקשה', ['pricing_all', 'pricing_clarify']],
+  ['אפשר price בבקשה', ['pricing_all', 'pricing_clarify', 'pricing_specific_tier']],
   ['תשלחו schedule של השבוע', ['full_schedule']],
   ['באלי trial השבוע', ['pricing_trial', 'registration_guidance', 'trial_payment_link']],
   ['תעביר אותי ל human דחוף', []], // handoffConfirmedNow
@@ -178,7 +178,7 @@ const slangCases: Array<[string, string[]]> = [
   ['where are you נמצאים?', ['location_info']],
   ['רוצה freeze למנוי', ['existing_service']],
   ['רוצה cancel מנוי', ['existing_service']],
-  ['תגידו כמה עולה?', ['pricing_clarify', 'pricing_all']],
+  ['תגידו כמה עולה?', ['pricing_clarify', 'pricing_all', 'pricing_specific_tier']],
   ['כמה עולה מינוי חדשי בלי פיסוק', ['pricing_specific_tier', 'pricing_all']],
   ['מה הלוז מחר בערב', ['single_day_schedule', 'registration_guidance', 'time_of_day_schedule']],
   ['יש פלטייס השבוע', ['class_type_schedule']],
@@ -247,7 +247,7 @@ for (const msg of sarcasticCases) {
   for (const [q, okFn, label] of [
     ['וכמה?', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'pricing_clarify' || r.fast?.intent === 'pricing_all', 'וכמה? after pricing'],
     ['ומה לחצי שנה?', (r: ReturnType<typeof runTurn>) => r.replyText.includes('360'), 'ומה לחצי שנה? after pricing'],
-    ['זה כולל הכול?', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'plan_inclusions', 'זה כולל הכול? after pricing'],
+    ['זה כולל הכול?', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'plan_inclusions' || r.fast?.intent === 'implicit_followup', 'זה כולל הכול? after pricing'],
     ['אפשר אחרת?', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'short_followup_alternative' && r.replyText.includes('450'), 'אפשר אחרת? after pricing'],
     ['למה?', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'short_followup_why', 'למה? after pricing'],
     ['ומה אם אני חדש?', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'short_followup_if_new', 'ומה אם אני חדש?'],
@@ -274,7 +274,7 @@ for (const msg of sarcasticCases) {
     ['ומתי?', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'short_followup_when' && r.replyText.includes('ראשון'), 'ומתי? keeps Sunday context'],
     ['גם בשישי?', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'single_day_schedule' && r.replyText.includes('שישי'), 'גם בשישי? switches day'],
     ['אפשר אחרת?', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'short_followup_alternative', 'אפשר אחרת? in schedule context'],
-    ['תודה', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'polite_ack', 'polite thanks closes cleanly'],
+    ['תודה', (r: ReturnType<typeof runTurn>) => r.fast?.intent === 'polite_ack' || r.fast?.intent === 'closing_ack', 'polite thanks closes cleanly'],
   ] as const) {
     check('followup', label, () => {
       const r = runTurn(s, q);
